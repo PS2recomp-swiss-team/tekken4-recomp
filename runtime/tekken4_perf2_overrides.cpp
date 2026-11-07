@@ -33,3 +33,15 @@ namespace tekken4_perf2
 
 PS2_REGISTER_GAME_OVERRIDE("Tekken 4 perf (SLUS-20328 v1.00)", "SLUS_203.28", 0x00180088u, 0xB975F704u,
                            tekken4_perf2::apply)
+
+// Hybrid-graphics laptops (NVIDIA Optimus, AMD switchable): the driver reads these two exported variables of the
+// program's exe at start and runs it on the discrete GPU instead of the integrated one. Without them a laptop with an
+// RTX/Radeon dGPU can start the OpenGL renderer on the iGPU (the player sets it per app in Windows otherwise).
+// Host only: no effect on the game state; no effect on PCs with one GPU.
+#if defined(_WIN32)
+extern "C"
+{
+    __declspec(dllexport) unsigned long NvOptimusEnablement = 1ul;
+    __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif

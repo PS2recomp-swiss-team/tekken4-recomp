@@ -272,3 +272,15 @@ New env switches: PS2X_PERF_STATS, PS2X_PERF_STATS_VU, PS2X_GS_SYNC_DRAIN, PS2X_
 PS2X_GL_VERTEX_RING, PS2X_GL_UPLOAD_SAME (default off), PS2X_GL_TEX_VERSIONS, PS2X_GL_PARTIAL_ROWS, PS2X_GL_DECODE_LOG
 (PS2X_GS_DIRECT_PRESENT existed). To make the patches part of the normal build, move `docs/perf/patches/43..56-*.patch`
 to `patches/` (or cherry-pick t4-perf onto t4-us).
+
+## 2026-11-07 (perf-015): why weak/8-thread PCs stutter (0.1.4 measurements, Ryzen 9 7950X)
+
+Method: scripted offline VS fight in `TEKKEN4_RB_MODE=measure` (Kazuya vs Paul, both pads fuzzed, same inputs every run),
+60 s window per run, per-thread CPU from an external sampler (GetThreadTimes + thread names), affinity masks for
+8 LP (0xFF = 4 cores + SMT) and 4 LP (0x55), slow-core stand-in (`tools/slow_core.py` of T5DR, 50-58 % busy per cycle of 1 ms).
+Findings: (1) fights hold 60 fps on average but have VU1-bound episodes (Parking facade view, Jungle, Arena): the VU1 worker goes
+from ~5 to ~17 ms per frame, the EE thread waits on it (~700 ms/s), sound is produced by the EE thread, so the device queue
+runs dry (`TEKKEN4_AUDIO_STATS=1`: up to 40 % silent frames in a 5 s window). (2) Lowering the VU1/GS worker spin (64/256)
+made things worse (8 LP + slow cores 57.5 -> 48 fps), spin 2000/4000 on 4 LP also worse (54.6 -> 40.9): the current
+policy (< 8 LP short spin) is right. (3) `PS2X_GS_SPLIT=0` and `PS2X_VU1_ASYNC=0` are worse on slow cores. (4) The exe now exports
+`NvOptimusEnablement` / `AmdPowerXpressRequestHighPerformance` (hybrid laptops start on the discrete GPU).
