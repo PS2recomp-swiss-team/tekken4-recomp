@@ -296,3 +296,41 @@ adds **pc 0x328: 8k -> 27-31k runs/s, 95 -> 460-510 ms/s (~16 us per run, ~55 % 
 queue only moves the stall (a deficit of 7-10 % fills any 1-2 frame slack in ~0.5 s; a burst lasts ~8 s) and would add picture
 latency; the lever is the cost of program 0x328 (and the per-run overhead of the small, very frequent ones).
 Build/run determinism: measure-mode full-state hash, original 0.1.4 exe vs this build, 4,394 frames, 0 differences.
+
+## 2026-11-07 (perf-015, step 1): the lit-facade program left the lifted code at a JR (VU lifter, no runtime patch)
+
+Target: Intel i3-3240 (2C/4T, AVX only) in slow motion. The "per-run overhead" of VU1 program 0x328 was not overhead: `PS2X_VULIFT_STATS=1`
+showed **`pc 0328: lifted 17165 bailed 209364`** (Parking, 32 LP, 10 s) -- 92 % of its runs hand the rest of the program to the
+exact engine at pc 0x1300 (`[vulift] ... handed to the exact engine at pc 1300 (why 2)`, why 2 = JR to a value that is not a
+known target). The exact engine costs 12.9 ns per VU cycle, the lifted code 3.5 ns: that tail was the 16 us per run.
+Cause: the program fills a jump table at 0x158..0x278 (`IADDIU vi2,vi0,imm` + `ISW vi2`) with 16 entries; `infer_jr_targets`
+accepted a constant only when it is a discovered program start, and 0x1010, 0xfa8 and 0x1300 are mid-image labels.
+Fix (`tools/vu/vu_lift.py`, test in `tools/vu/test_vu_lift.py`): a constant the program stores right after loading it (within two pairs)
+is a JR candidate even when it is no entry (non-empty pair in range; a group that does not lift with them is lifted again with the
+old set). The JR is still guarded by an exact equality test and the default case still hands over, so a wrong guess costs
+nothing but code size. Only the one `switch (jtv)` of the group containing 0x328 changes (+3 cases, 114 -> 120 blocks).
+Same runtime exe, only `ps2_game.dll` differs (rebuilt in 30 s: one of 37 parts).
+
+Result, Parking 32 LP: `pc 0328: lifted 200055 bailed 0`, 900 ms for 200k runs (3945 ms for 226k before; both with the
+verifier running on 300k runs, so the real cost is lower still).
+
+Proof (exe 0.1.4 + 99b, old DLL vs new DLL, scripted Kazuya vs Paul, `TEKKEN4_RB_MODE=measure`, `TEKKEN4_RB_FRAMEHASH=1`):
+- `PS2X_VULIFT_VERIFY=300000` (every verified run executes the exact engine and the lifted code from the same entry state and compares
+  registers, VU memory and the XGKICK packet bytes): **300,000 runs, 0 mismatches**, 0 bailed runs.
+- Full-state hash (RDRAM, scratchpad, VU memories, scheduler, devices) per frame, 5,981 frames old vs new: **0 differing**.
+- Presented picture hash at frames 3600/4000/4400/4800/5200/5600 (`TEKKEN4_RB_SHOTS`): all six equal.
+
+Stand-in for the i3-3240: affinity 0x0F (2 physical cores + their SMT siblings on one CCD) plus `slow_core.py` at 58 % busy per 1 ms
+(game below normal), scripted fight, game frames per second from `rb_frames.log` (frames per wall second, seconds 55..94 of
+the run, not presented fps), one run each, exe `ps2EntryRunner.exe` 0.1.4+99b, `CLEAN=1 PS2X_PERF_STATS=1`:
+
+| stage | game f/s before -> after | min (p10) before -> after | VU1 worker | GL thread | process |
+|---|---|---|---|---|---|
+| Parking | 26.1 -> **33.3** (+28 %) | 16 -> 26 (16 -> 27) | 53 % -> 48 % | 34 % -> 46 % | 1.66 -> 1.87 cores |
+| Forest (jungle) | 27.4 -> **33.4** (+22 %) | 16 -> 26 (17 -> 27) | 55 % -> 47 % | 36 % -> 48 % | 1.78 -> 1.88 cores |
+| Arena | 36.5 -> 34.7 (no bailed programs there; GL-bound, difference is run-to-run noise) | 26 -> 27 | 47 % -> 46 % | 57 % -> 56 % | 1.94 -> 1.90 cores |
+
+The stand-in is harsher than a real i3-3240 on some stages and still far from 60: the VU1 worker is no longer the longest
+chain on Parking (the GL thread rose from 34 to 46 % because the EE now gets further per second), so step 2 (GL draws) is next.
+Not tested: a real Ivy Bridge, the SSE2 DLL, other stages (Laboratory/Mall have no bailed program in the
+10 s stats of the earlier runs, not re-checked), online play (the DLL, hence the build ID, changes with the lifter output).

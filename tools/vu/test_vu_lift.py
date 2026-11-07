@@ -39,6 +39,18 @@ class IndirectTargets(unittest.TestCase):
         code = self.image(32, [(0, 0x10020020, 0x2ff), (8, 0x48001000, 0x2ff)])
         self.assertEqual(infer_jr_targets(code, 1, {256}), {})
 
+    def test_constant_stored_to_a_jump_table_is_a_target_without_being_an_entry(self):
+        # IADDIU vi2,vi0,4 ; ISW vi2 (the table fill) ; JR vi2: byte 32 is no program start, but the program stores it
+        stored = [(0, 0x10020004, 0x2ff), (8, 0x0be20000, 0x2ff), (16, 0x48001000, 0x2ff)]
+        self.assertEqual(infer_jr_targets(self.image(64, stored), 1, set()), {16: {32}})
+        self.assertEqual(infer_jr_targets(self.image(64, stored), 1, set(), tables=False), {})
+        # the same constant never stored (a plain data constant) stays out
+        plain = [(0, 0x10020004, 0x2ff), (16, 0x48001000, 0x2ff)]
+        self.assertEqual(infer_jr_targets(self.image(64, plain), 1, set()), {})
+        # an empty pair at the target is no candidate
+        code = bytearray(self.image(64, stored)); code[32:40] = bytes(8)
+        self.assertEqual(infer_jr_targets(bytes(code), 1, set()), {})
+
     def test_unknown_runtime_target_keeps_exact_state_handover(self):
         code = self.image(64, [(0, 0x48001000, 0x2ff), (32, 0x8000033c, 0x400002ff)])
         group = Group(1, code, {0}, {0: {32}}, 'synthetic_indirect')

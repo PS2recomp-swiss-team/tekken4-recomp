@@ -988,7 +988,7 @@ def load_images(paths):
     return imgs
 
 
-def infer_jr_targets(code, unit, entries):
+def infer_jr_targets(code, unit, entries, tables=True):
     """Conservative candidates for register jumps from immediate VI assignments.
 
     A candidate is used only behind an exact run-time target equality test. It need
@@ -996,12 +996,21 @@ def infer_jr_targets(code, unit, entries):
     the current timing context. Restrict to already discovered program entries to
     avoid treating arbitrary addresses/data constants as instruction boundaries.
     This derives game-specific targets from the player's image, never a source map.
+
+    tables=True (perf-015): a constant that the program itself stores to VU data memory right after loading it
+    (IADDIU vi, vi0, imm; ISW vi, ... within the next two pairs: the way a program fills its jump table) is a
+    candidate even when it is no program start. Tekken 4's lit-facade program (MSCAL 0x328) fills such a table and
+    jumps through it into the middle of the image; without those targets 92 % of its runs left the lifted code at the
+    JR and ran the rest on the exact engine (3.7x slower per cycle). The candidate must be a non-empty pair in range;
+    a group that does not lift with them is lifted again without them (see main()).
     """
     mask = 0x3FFF if unit == 1 else 0xFFF
     constants = {}
     jumps = []
-    for pc in range(0, len(code), 8):
-        lo, up = struct.unpack_from('<II', code, pc)
+    n = len(code) // 8
+    words = [struct.unpack_from('<II', code, i * 8) for i in range(n)]
+    for i, (lo, up) in enumerate(words):
+        pc = i * 8
         if up & 0x80000000:  # I-bit: lower word is a float literal
             continue
         op = (lo >> 25) & 0x7F
@@ -1011,6 +1020,13 @@ def infer_jr_targets(code, unit, entries):
             target = (immediate * 8) & mask
             if target < len(code) and target in entries:
                 constants.setdefault(dest, set()).add(target)
+            elif tables and target < len(code) and words[target // 8] != (0, 0):
+                for j in (i + 1, i + 2):
+                    if j < n and not (words[j][1] & 0x80000000):
+                        l2 = words[j][0]
+                        if (l2 >> 25) & 0x7F == 0x05 and (l2 >> 16) & 15 == dest:  # ISW vi, ...
+                            constants.setdefault(dest, set()).add(target)
+                            break
         elif op in (0x24, 0x25):  # JR / JALR
             jumps.append((pc, source))
     return {pc: set(constants[reg]) for pc, reg in jumps if reg in constants}
@@ -1066,8 +1082,10 @@ def main(argv):
                 continue
             tag = f'u{unit}_{fnv32(code):08x}'
             entries = sorted(default_entries(code, unit) | extra[unit])
+            strict = infer_jr_targets(code, unit, set(entries), tables=False)
             targets = infer_jr_targets(code, unit, set(entries))
             for pc, values in jr[unit].items():
+                strict.setdefault(pc, set()).update(values)
                 targets.setdefault(pc, set()).update(values)
             reach_of = {e: reach(code, unit, e, targets) for e in entries}
             # groups: union entries whose reachable pairs overlap
@@ -1084,14 +1102,22 @@ def main(argv):
             for k, (ents, _pcs) in enumerate(sorted(groups, key=lambda x: min(x[0]))):
                 name = f'{tag}_{k}'
                 try:
-                    grp = Group(unit, code, ents, targets, name)
-                    fn = grp.generate()
+                    try:
+                        grp = Group(unit, code, ents, targets, name)
+                        fn = grp.generate()
+                    except Unliftable as ex0:
+                        if targets == strict:
+                            raise
+                        # the jump-table targets of infer_jr_targets did not lift: the old target set
+                        log.append(f'{name}: not liftable with jump-table targets ({ex0}); old targets')
+                        grp = Group(unit, code, ents, strict, name)
+                        fn = grp.generate()
                 except Unliftable as ex:
                     # try the entries one by one: one bad program must not take the others with it
                     log.append(f'{name}: group not liftable ({ex}); entries one by one')
                     for e in sorted(ents):
                         try:
-                            grp = Group(unit, code, {e}, targets, f'{name}_{e:x}')
+                            grp = Group(unit, code, {e}, strict, f'{name}_{e:x}')
                             fn = grp.generate()
                         except Unliftable as ex2:
                             log.append(f'  VU{unit} {e:#06x}: not lifted ({ex2})')
