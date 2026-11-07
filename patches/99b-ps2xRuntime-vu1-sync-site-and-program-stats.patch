@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: t5dr <t5dr@users.noreply.github.com>
+Date: Sat, 7 Nov 2026 02:00:00 +0100
+Subject: [PATCH 101/101] VU1 async: PS2X_SYNC_SITES=1 prints per-call-site sync waits and per-VU1-program time
+
+Diagnostics only, off by default (one static bool): every ps2_vu1_async::sync() records its caller (file:line via
+__builtin_FILE/LINE default arguments) and the wait; the VU1 worker times each MSCAL/MSCNT by start PC and the UNPACKs.
+Once a second: "[sync-sites] ..." and "[vu1-prog] ..." on stdout. ps2_rollback_cuts.h includes ps2_vu1_async.h instead of
+redeclaring sync(). No game state is touched.
+---
+
+diff --git a/ps2xRuntime/include/runtime/ps2_rollback_cuts.h b/ps2xRuntime/include/runtime/ps2_rollback_cuts.h
+index cf318d0..e0be9cd 100644
+--- a/ps2xRuntime/include/runtime/ps2_rollback_cuts.h
++++ b/ps2xRuntime/include/runtime/ps2_rollback_cuts.h
+@@ -18,10 +18,7 @@ namespace ps2x::iop
+     struct RpcResult;
+ }
+ 
+-namespace ps2_vu1_async
+-{
+-    void sync() noexcept;
+-}
++#include "runtime/ps2_vu1_async.h"
+ 
+ namespace ps2_rollback
+ {
+diff --git a/ps2xRuntime/include/runtime/ps2_vu1_async.h b/ps2xRuntime/include/runtime/ps2_vu1_async.h
+index ef9b736..22d6c4b 100644
+--- a/ps2xRuntime/include/runtime/ps2_vu1_async.h
++++ b/ps2xRuntime/include/runtime/ps2_vu1_async.h
+@@ -56,7 +56,7 @@ namespace ps2_vu1_async
+     // True when work may be queued now: enabled, called on the producer (EE) thread, no rollback cut active.
+     bool active() noexcept;
+     // Waits until everything queued so far has run (no-op when disabled, idle or on the worker itself).
+-    void sync() noexcept;
++    void sync(const char *file = __builtin_FILE(), unsigned line = __builtin_LINE()) noexcept;
+     // sync() before an UNPACK form that reads VU1 memory on the EE thread (counted in stats().fallbacks).
+     void syncForFallback() noexcept;
+ 
+diff --git a/ps2xRuntime/src/lib/ps2_vu1_async.cpp b/ps2xRuntime/src/lib/ps2_vu1_async.cpp
+index b54d520..54d8859 100644
+--- a/ps2xRuntime/src/lib/ps2_vu1_async.cpp
++++ b/ps2xRuntime/src/lib/ps2_vu1_async.cpp
+@@ -4,6 +4,7 @@
+ //                             --(GS queue)--> GS worker: every GIF packet (PATH1 XGKICKs and the EE's PATH2/3) in the
+ //                                             order the EE thread would have processed them.
+ // With one worker (PS2X_GS_SPLIT=0, or fewer than 3 logical processors) the VU1 worker runs the GS packets itself.
++#include <string>
+ #include "runtime/ps2_vu1_async.h"
+ #include "runtime/gs/ps2_gif_arbiter.h"
+ #include "runtime/ps2_rollback_cuts.h"
+@@ -222,6 +223,34 @@ namespace ps2_vu1_async
+             }
+         }
+ 
++        struct ProgStat { uint32_t pc; uint64_t n, ns; };
++        ProgStat g_prog[40];
++        uint64_t g_progOther[8]; // ns by record type (unpack, gif, data, code)
++        uint64_t g_progT0 = 0;
++        const bool g_progLog = std::getenv("PS2X_SYNC_SITES") != nullptr;
++        inline void progAdd(uint32_t pc, uint64_t ns)
++        {
++            for (auto &x : g_prog)
++                if (x.n && x.pc == pc) { ++x.n; x.ns += ns; return; }
++                else if (!x.n) { x.pc = pc; x.n = 1; x.ns = ns; return; }
++        }
++        void progReport(uint64_t now)
++        {
++            std::string out = "[vu1-prog]";
++            char buf[96];
++            for (auto &x : g_prog)
++            {
++                if (!x.n) break;
++                if (x.ns > 300000ull) { std::snprintf(buf, sizeof buf, " pc=%x n=%llu %.1fms", x.pc, (unsigned long long)x.n, x.ns / 1e6); out += buf; }
++                x.n = 0; x.ns = 0;
++            }
++            std::snprintf(buf, sizeof buf, " | unpack %.1f gif %.1f data %.1f code %.1f", g_progOther[0] / 1e6, g_progOther[1] / 1e6, g_progOther[2] / 1e6, g_progOther[3] / 1e6);
++            out += buf;
++            for (auto &v : g_progOther) v = 0;
++            std::fprintf(stdout, "%s%c", out.c_str(), 10);
++            g_progT0 = now;
++        }
++
+         void vu1WorkerMain()
+         {
+             t_vu1Worker = true;
+@@ -243,11 +272,19 @@ namespace ps2_vu1_async
+                                       k.codeModified();
+                                   break;
+                               case kMscal:
++                              {
++                                  const uint64_t t0 = g_progLog ? ps2_perf_stats::nowNs() : 0;
+                                   k.mscal(h.a, h.b, h.c);
++                                  if (g_progLog) progAdd(h.a, ps2_perf_stats::nowNs() - t0);
+                                   break;
++                              }
+                               case kMscnt:
++                              {
++                                  const uint64_t t0 = g_progLog ? ps2_perf_stats::nowNs() : 0;
+                                   k.mscnt(h.b, h.c);
++                                  if (g_progLog) progAdd(0xFFFFu, ps2_perf_stats::nowNs() - t0);
+                                   break;
++                              }
+                               case kGif:
+                                   if (s.split)
+                                       s.gs.put(kGif, payload, h.bytes, h.a, 0u, 0u); // keeps its place behind earlier XGKICKs
+@@ -261,11 +298,19 @@ namespace ps2_vu1_async
+                               {
+                                   Vif1Unpack u;
+                                   std::memcpy(&u, payload, sizeof u);
++                                  const uint64_t t0 = g_progLog ? ps2_perf_stats::nowNs() : 0;
+                                   applyVif1Unpack(k.vu1Data, u, payload + sizeof u, u.row);
++                                  if (g_progLog) g_progOther[0] += ps2_perf_stats::nowNs() - t0;
+                                   break;
+                               }
+                               default:
+                                   break;
++                              }
++                              if (g_progLog)
++                              {
++                                  const uint64_t now = ps2_perf_stats::nowNs();
++                                  if (!g_progT0) g_progT0 = now;
++                                  if (now - g_progT0 > 1000000000ull) progReport(now);
+                               } });
+         }
+ 
+@@ -375,7 +420,15 @@ namespace ps2_vu1_async
+         sync();
+     }
+ 
+-    void sync() noexcept
++    namespace
++    {
++        struct SiteStat { const char *file; unsigned line; uint64_t n, waits, ns; };
++        SiteStat g_sites[48];
++        uint64_t g_siteT0 = 0;
++        const bool g_siteLog = std::getenv("PS2X_SYNC_SITES") != nullptr;
++    }
++
++    void sync(const char *file, unsigned line) noexcept
+     {
+         // Only the producer waits: other threads (presenter, debug panel) already ran beside the GS work before.
+         if (!g_enabled || !t_producer || !g_s)
+@@ -390,6 +443,32 @@ namespace ps2_vu1_async
+             ++s.stats.syncWaits;
+             s.stats.syncWaitNs += waited;
+         }
++        if (g_siteLog)
++        {
++            SiteStat *e = nullptr;
++            for (auto &x : g_sites)
++                if (x.file == file && x.line == line) { e = &x; break; }
++                else if (!x.file) { e = &x; e->file = file; e->line = line; break; }
++            if (e) { ++e->n; if (waited) { ++e->waits; e->ns += waited; } }
++            const uint64_t now = ps2_perf_stats::nowNs();
++            if (!g_siteT0) g_siteT0 = now;
++            if (now - g_siteT0 > 1000000000ull)
++            {
++                std::string out = "[sync-sites]";
++                for (auto &x : g_sites)
++                {
++                    if (!x.file) break;
++                    if (x.ns > 200000ull) {
++                        const char *b = x.file; for (const char *p = x.file; *p; ++p) if (*p == '/' || *p == (char)92) b = p + 1;
++                        char buf[96]; std::snprintf(buf, sizeof buf, " %s:%u n=%llu w=%llu %.1fms", b, x.line, (unsigned long long)x.n, (unsigned long long)x.waits, x.ns / 1e6);
++                        out += buf;
++                    }
++                    x.n = x.waits = x.ns = 0;
++                }
++                std::fprintf(stdout, "%s" "\n", out.c_str());
++                g_siteT0 = now;
++            }
++        }
+     }
+ 
+     void writeVu1Data(uint32_t offset, const void *source, uint32_t bytes)

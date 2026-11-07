@@ -284,3 +284,15 @@ runs dry (`TEKKEN4_AUDIO_STATS=1`: up to 40 % silent frames in a 5 s window). (2
 made things worse (8 LP + slow cores 57.5 -> 48 fps), spin 2000/4000 on 4 LP also worse (54.6 -> 40.9): the current
 policy (< 8 LP short spin) is right. (3) `PS2X_GS_SPLIT=0` and `PS2X_VU1_ASYNC=0` are worse on slow cores. (4) The exe now exports
 `NvOptimusEnablement` / `AmdPowerXpressRequestHighPerformance` (hybrid laptops start on the discrete GPU).
+
+### VU1 bursts: where the EE waits, which program costs (perf-015, patch 99b, `PS2X_SYNC_SITES=1`)
+
+Parking, 32 LP, scripted fight, 1 s samples. Outside a burst the EE waits ~1 ms/s in total. In a burst (50 of 50 frames) **all**
+of the ~700 ms/s wait is the VBlankStart sync (`EeScheduler.cpp:2068`, ~14 ms per frame); the other five syncs per frame
+(`ps2_memory.cpp:1196`, GS register access) cost ~1 ms/s together. The VU1 worker is at ~100 % (890 ms/s of VU1 time for ~50 frames):
+the queue is not full (`full=0`), the VU1 chain is simply slower than a frame. Per program (start PC, time per second): burst
+adds **pc 0x328: 8k -> 27-31k runs/s, 95 -> 460-510 ms/s (~16 us per run, ~55 % of the VU1 time in a burst)** and pc 0x14a8
+100 -> 150 ms/s; steady costs: 0x2c68 ~120 ms/s (3.6k runs, 34 us each), 0x32a0 ~80, 0x14a8 ~80-100, UNPACK ~30-45. So a deeper
+queue only moves the stall (a deficit of 7-10 % fills any 1-2 frame slack in ~0.5 s; a burst lasts ~8 s) and would add picture
+latency; the lever is the cost of program 0x328 (and the per-run overhead of the small, very frequent ones).
+Build/run determinism: measure-mode full-state hash, original 0.1.4 exe vs this build, 4,394 frames, 0 differences.
