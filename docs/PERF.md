@@ -334,3 +334,20 @@ The stand-in is harsher than a real i3-3240 on some stages and still far from 60
 chain on Parking (the GL thread rose from 34 to 46 % because the EE now gets further per second), so step 2 (GL draws) is next.
 Not tested: a real Ivy Bridge, the SSE2 DLL, other stages (Laboratory/Mall have no bailed program in the
 10 s stats of the earlier runs, not re-checked), online play (the DLL, hence the build ID, changes with the lifter output).
+
+## 2026-11-07 (perf-015, step 2): GL thread measurements, WIP (no runtime change, nothing proven)
+
+Stopped by the coordinator before any change to the GL backend; this is what was measured, so the next session starts from it.
+Stand-in as in step 1 (affinity 0x0F + slow_core 58 %), Parking, exe `rt_new` (0.1.4 + 99b + step 1 DLL), `GOW_GS_HW_STATS=1`:
+- Per frame about 460 GL batches for about 10k primitives (25 per batch). The batches end on `state` (95-116k per 5 s = 92-96 %),
+  and of the state diffs 92-98 % are `tex0` and `clamp` (a texture change), `texsize` ~50 %, `abe` ~20 %. Primitives with the same
+  state are already merged; the remaining splits are real texture changes, so "merge more draws" would need texture arrays or an
+  atlas (large, changes the shader), not a key tweak.
+- GL thread sampling (`TEKKEN4_PROFILE=56:20`, `TEKKEN4_PROFILE_THREADS=GSThread`, 12k samples): 38 % ZwDelayExecution + 11 %
+  NtWaitForSingleObject + 1 % wait = idle; busy work is `GSMem::WriteRun` 10.5 % (VRAM writes of uploads), `ReadCT32` 4.5 %,
+  `GSTextureStore::LoadClut` 3.9 % + `ClutHash` 1.8 %, `ReadIndexRun` 2.4 %, readPixel 2.0 %; the draw path itself
+  (`draw` 1.6, `addVertex` 1.4, `submit` 1.3, state cache `uniformChanged` 1.3, `batchKey` 0.8 %) is small. So fewer binds/draws
+  would gain little; the levers are the upload/CLUT/texture-decode work (WriteRun, LoadClut/ClutHash, ReadCT32) -- not tried.
+- Run-to-run spread is large on this PC (same stand-in, Parking: 52 game f/s in `g2_park_base` against 33 in the step 1 run, other
+  load differs), so only interleaved A/B pairs count.
+Left: step 2 (upload/CLUT work above), step 3. Logs: D:\t4-night\perf015\runs\g2_park_base, g2_park_prof.
