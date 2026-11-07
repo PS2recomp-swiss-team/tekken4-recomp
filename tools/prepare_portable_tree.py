@@ -29,4 +29,10 @@ def prepare(root, tree):
     text, count = re.subn(r"^[ \t]*/Qspectre-[^\n]*\n", "", text, flags=re.M)
     if count != 1:
         raise ValueError("pinned ReleaseMode.cmake changed; review before packaging")
+    # The host tools (bin\tools\ps2_recomp.exe) must run on every PC that can play: upstream's Release options have
+    # /arch:AVX2, and the tool died with 0xC000001D (illegal instruction) at the recomp step on Ivy Bridge and older
+    # (i3-3240, 0.1.4). Without it the generated code is byte-identical (generated/ compared: 0 differences).
+    text, count = re.subn(r"^[ \t]*/arch:AVX2\b[^\n]*\n", "", text, flags=re.M)
+    if count != 1:
+        raise ValueError("pinned ReleaseMode.cmake changed (/arch:AVX2); review before packaging")
     release_mode.write_text(text, encoding="utf-8", newline="\n")

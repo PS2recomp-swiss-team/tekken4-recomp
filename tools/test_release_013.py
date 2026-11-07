@@ -103,11 +103,12 @@ class PortableTree(unittest.TestCase):
             (tree / "cmake").mkdir(parents=True)
             (tree / "CMakeLists.txt").write_text('set(FFMPEG_PREBUILT_URL\n "https://x/y.zip")\n'.replace("\n ", " "),
                                                  encoding="utf-8")
-            (tree / "cmake" / "ReleaseMode.cmake").write_text("    /GS- # a\n    /Qspectre- # b\n    /O2\n",
+            (tree / "cmake" / "ReleaseMode.cmake").write_text("    /GS- # a\n    /Qspectre- # b\n    /arch:AVX2 # c\n    /O2\n",
                                                               encoding="utf-8")
             prepare_portable_tree.prepare(root, root / "deps" / "ps2recomp")
             text = (tree / "cmake" / "ReleaseMode.cmake").read_text(encoding="utf-8")
             self.assertNotIn("Qspectre", text)
+            self.assertNotIn("AVX2", text)      # the host tools run on PCs without AVX2 (i3-3240)
             self.assertIn("/GS-", text)
 
 
