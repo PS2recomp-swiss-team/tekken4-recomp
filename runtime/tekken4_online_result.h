@@ -116,7 +116,7 @@ namespace tekken4_online_result
         return result;
     }
 
-    // base with `tag` put before its extension: C:\x\t4_result.json + "-m2" -> C:\x\t4_result-m2.json
+    // base with `tag` put before its extension: out/t4_result.json + "-m2" -> out/t4_result-m2.json
     inline std::string taggedPath(const std::string &base, const std::string &tag)
     {
         if (base.empty())
