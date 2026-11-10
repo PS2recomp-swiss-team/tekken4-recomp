@@ -142,6 +142,7 @@
 #if __has_include("tekken4_net.h") && defined(PS2X_ROLLBACK_IOP_STATE)
 #include "tekken4_net.h"
 #include "tekken4_online_result.h"
+#include "tekken4_rematch.h"
 #define TEKKEN4_NETPLAY 1
 #include <cmath>
 #include <condition_variable>
@@ -1431,6 +1432,25 @@ namespace tekken4_rollback
     };
     NetplayState g_np;
 
+    // The rematch question in the game (tekken4_rematch.h, docs/DIRECTFIGHT_T4.md). Session state outside the
+    // rollback snapshots on purpose: it only ever changes on confirmed frames, in frame order, so no rollback can
+    // reach a frame it already used.
+    struct RematchState
+    {
+        bool wanted = false;  // TEKKEN4_INGAME_REMATCH=1 here
+        bool on = false;      // both games have it (t4net::agreedFeatures)
+        tekken4_rematch::Question q;
+        int winner = -1;
+        bool ending = false;  // no rematch (or the peer left during the question): the session ends
+        uint64_t stopAt = 0;  // ... at this live frame
+        bool stopped = false;
+        uint64_t pollNext = 0; // next live frame the launcher's "next match" file is read
+        // TEKKEN4_REMATCH_TEST: this side's answer per match of the session ('y', 'n', '-' none, 'm' = the script's
+        // own input, e.g. fuzz) and how many frames after the opening it is pressed
+        std::vector<std::pair<char, uint32_t>> test;
+    };
+    RematchState g_rm;
+
     // ---- the desync hash off the game thread (phase 3b): ~4 ms per hashed frame (+ the 32 MB dump copy) made one
     // frame in 30 late. A hashed frame is final, so no rollback writes its ring slot again; a capture into that slot
     // (maxpred + 3 frames later) waits for the job.
@@ -1775,7 +1795,22 @@ namespace tekken4_rollback
 
     bool npLockstepAt(uint64_t f)
     {
-        return f < g_np.rbStart || (f >= g_np.guardFrom && f < g_np.guardUntil);
+        return f < g_np.rbStart || (f >= g_np.guardFrom && f < g_np.guardUntil) || (g_rm.on && g_rm.q.gated(f));
+    }
+
+    // TEKKEN4_REMATCH_TEST: while the question is open this side's pad is the test's answer and nothing else.
+    void rmTestInput(uint64_t frame, t4net::PadInput &in)
+    {
+        if (!g_rm.on || g_rm.test.empty() || !g_rm.q.gated(frame))
+            return;
+        const size_t i = std::min<size_t>(g_rm.q.matchIndex() ? g_rm.q.matchIndex() - 1u : 0u, g_rm.test.size() - 1u);
+        const char what = g_rm.test[i].first;
+        if (what == 'm')
+            return;
+        in = t4net::PadInput{};
+        const uint64_t at = g_rm.q.openFrame() + g_rm.test[i].second;
+        if ((what == 'y' || what == 'n') && frame >= at && frame < at + 4u)
+            in.buttons = what == 'y' ? tekken4_rematch::kYesButton : tekken4_rematch::kNoButton;
     }
 
     t4net::PadInput npSampleLocal(uint64_t frame)
@@ -1823,13 +1858,19 @@ namespace tekken4_rollback
                     in.axes[i] = quantizeAxis(axes[i]);
             }
         }
+        rmTestInput(frame, in);
         return in;
     }
 
     uint64_t npSendLocal(uint64_t f)
     {
         uint64_t sampled = 0;
-        const uint64_t ahead = static_cast<uint64_t>(f < g_np.rbStart ? g_np.lockDelay : g_np.delay);
+        // The question's frames run in lockstep like the boot: this side's input must be at the peer before the
+        // frame comes, so it is sampled lockDelay frames ahead from shortly before the opening (else every frame
+        // would wait a one-way trip minus the rollback delay, and the countdown would run slow at a high ping).
+        const bool wide = f < g_np.rbStart || (g_rm.on && g_rm.q.have() && !g_rm.q.over() &&
+                                               f + static_cast<uint64_t>(g_np.lockDelay) >= g_rm.q.openFrame());
+        const uint64_t ahead = static_cast<uint64_t>(wide ? g_np.lockDelay : g_np.delay);
         for (uint64_t u = t4net::localMax(); u <= f + ahead; ++u)
         {
             t4net::setLocal(static_cast<uint32_t>(u), npSampleLocal(u));
@@ -1888,6 +1929,11 @@ namespace tekken4_rollback
             ++g_np.predicted;
         g_np.inputs[g_np.slot] = local;
         g_np.inputs[1 - g_np.slot] = remote;
+        // The rematch question: the game sees no pad while it is asked (the answer buttons are read from the
+        // exchanged inputs by rmTick, they must not pick a fighter or skip a win pose). A function of the frame
+        // number alone, the same in a re-simulated frame.
+        if (g_rm.on && g_rm.q.gated(g))
+            g_np.inputs[0] = g_np.inputs[1] = t4net::PadInput{};
     }
 
     // First frame g < min(f, rc) whose confirmed remote input differs from the prediction it ran with.
@@ -2658,6 +2704,9 @@ namespace tekken4_rollback
         }
         g_np.delay = t4net::agreeDelay(1500);
         g_np.sessionSeed = t4net::sessionSeed();
+        g_rm.on = (t4net::agreedFeatures() & t4net::kFeatRematchQuestion) != 0;
+        std::fprintf(g_log, "REMATCH question in the game: %s (this game %s)\n", g_rm.on ? "on" : "off",
+                     g_rm.wanted ? "offers it" : "has it switched off");
         // the lockstep's input delay: this side's input for frame f leaves at boundary f - lockDelay and must be at
         // the peer by its boundary f: one way + jitter margin, plus one frame. Each side picks its own (frames before
         // base are neutral on both sides; the inputs between base and f + lockDelay are sampled now).
@@ -2854,6 +2903,117 @@ namespace tekken4_rollback
         std::fflush(g_log);
         if (!atSelect)
             RUNTIME_LOG("[rollback] automatic VS did not reach character select; use the pad\n");
+    }
+
+    void rmUi(uint64_t f)
+    {
+        const tekken4_rematch::Question &q = g_rm.q;
+        tekken4_rematch::Ui ui;
+        ui.visible = q.have() && !q.over() && f >= q.openFrame() && !g_rm.stopped;
+        if (ui.visible)
+        {
+            ui.localSlot = g_np.slot;
+            ui.winner = g_rm.winner;
+            ui.secondsLeft = q.secondsLeft(f);
+            const uint32_t total = q.timing().answerFrames;
+            ui.fraction = q.decided() || f >= q.deadline() ? 0.0f : static_cast<float>(q.deadline() - f) / static_cast<float>(total);
+            ui.locked = f < q.openFrame() + q.timing().inputLock;
+            ui.answer[0] = q.answer(0);
+            ui.answer[1] = q.answer(1);
+            ui.outcome = q.outcome();
+            ui.peerLeft = g_rm.ending && !q.decided();
+        }
+        std::lock_guard<std::mutex> lock(tekken4_rematch::uiMutex());
+        tekken4_rematch::uiState() = ui;
+    }
+
+    // Live boundary f, after the lockstep wait: rc = the peer's inputs are known for frames < rc.
+    void rmTick(uint64_t f, uint64_t rc, bool matchEnded)
+    {
+        if (!g_rm.on || g_rm.stopped)
+            return;
+        tekken4_rematch::Question &q = g_rm.q;
+        if (matchEnded && !g_rm.ending && !g_np.ended)
+        {
+            const tekken4_match::MatchEnd &end = g_match.endEvent();
+            const uint32_t index = static_cast<uint32_t>(g_match.matches());
+            if (q.open(end.frame, index))
+            {
+                g_rm.winner = end.winner;
+                std::fprintf(g_log, "REMATCH question match=%u end=%" PRIu64 " open=%" PRIu64 " deadline=%" PRIu64 "%s\n", index,
+                             end.frame, q.openFrame(), q.deadline(), f + 1u >= q.openFrame() ? " LATE" : "");
+                tekken4_online_result::rematchState(index, "pending");
+            }
+        }
+        if (q.wantsInput())
+        {
+            // inputs of both players, confirmed, in frame order; never ahead of the frame about to run
+            const uint64_t upto = std::min(rc, f + 1u);
+            for (uint64_t g = q.nextFrame(); g < upto && q.wantsInput(); ++g)
+            {
+                t4net::PadInput mine{}, theirs{};
+                if (!t4net::local(static_cast<uint32_t>(g), &mine) || !t4net::remote(static_cast<uint32_t>(g), &theirs))
+                    break;
+                const uint16_t p1 = g_np.slot == 0 ? mine.buttons : theirs.buttons;
+                const uint16_t p2 = g_np.slot == 0 ? theirs.buttons : mine.buttons;
+                if (!q.input(g, p1, p2))
+                    continue;
+                const char *outcome = tekken4_rematch::outcomeName(q.outcome());
+                std::fprintf(g_log, "REMATCH decided match=%u f=%" PRIu64 " outcome=%s p1=%s@%" PRIu64 " p2=%s@%" PRIu64
+                                    " gate_end=%" PRIu64 " live=%" PRIu64 "\n",
+                             q.matchIndex(), q.decisionFrame(), outcome, tekken4_rematch::answerName(q.answer(0)),
+                             q.answerFrame(0), tekken4_rematch::answerName(q.answer(1)), q.answerFrame(1), q.gateEnd(), f);
+                t4net::note("rematch question after match %u: %s (decided on frame %llu)", q.matchIndex(), outcome,
+                            static_cast<unsigned long long>(q.decisionFrame()));
+                tekken4_online_result::rematchState(q.matchIndex(), outcome);
+                if (q.outcome() != tekken4_rematch::Outcome::Rematch)
+                {
+                    g_rm.ending = true;
+                    g_rm.stopAt = q.gateEnd();
+                    npFinishResult(q.outcome() == tekken4_rematch::Outcome::Declined ? "rematch_declined" : "rematch_timeout", f);
+                }
+                std::fflush(g_log);
+            }
+        }
+        if (q.have() && !q.over() && !q.decided() && !g_rm.ending && t4net::peerLost())
+        {
+            // nobody can answer any more: say so and end
+            g_rm.ending = true;
+            g_rm.stopAt = f + q.timing().closeEnd;
+            std::fprintf(g_log, "REMATCH aborted match=%u f=%" PRIu64 ": peer lost\n", q.matchIndex(), f);
+            tekken4_online_result::rematchState(q.matchIndex(), "declined");
+        }
+        if (q.decided() && !q.over() && !g_rm.ending && f >= q.gateEnd())
+        {
+            q.finishAt(f);
+            std::fprintf(g_log, "REMATCH go match=%u f=%" PRIu64 ": the players have their pads again\n", q.matchIndex(), f);
+            std::fflush(g_log);
+        }
+        if (g_rm.ending && f >= g_rm.stopAt)
+        {
+            // Both games reach this frame by the same rule. The first one to get here says goodbye; the other one
+            // runs its last frames without waiting (a lost peer ends every wait) and its "peer lost" changes
+            // nothing: the session report is closed.
+            g_rm.stopped = true;
+            std::fprintf(g_log, "REMATCH session end f=%" PRIu64 " (%s)\n", f, tekken4_rematch::outcomeName(q.outcome()));
+            npSummary("NETSUMMARY final");
+            std::fflush(g_log);
+            t4net::note("the session ends after the rematch question (%s)", tekken4_rematch::outcomeName(q.outcome()));
+            t4net::bye();
+            g_runtime->requestStop();
+        }
+        if (f >= g_rm.pollNext)
+        {
+            g_rm.pollNext = f + 30u;
+            uint32_t index = 0;
+            std::string id;
+            if (tekken4_online_result::readNext(&index, &id))
+            {
+                std::fprintf(g_log, "REMATCH next f=%" PRIu64 ": match %u of the session is lobby match %s\n", f, index, id.c_str());
+                std::fflush(g_log);
+            }
+        }
+        rmUi(f);
     }
 
     void npBoundary(uint64_t cycle)
@@ -3106,12 +3266,14 @@ namespace tekken4_rollback
         }
         g_np.hashNext = std::max(g_np.hashNext, upto + 1u);
         // Round / match decisions on the same confirmed frames (no rollback can reach them any more).
-        if (g_match.confirm(upto, g_log))
+        const bool matchEnded = g_match.confirm(upto, g_log);
+        if (matchEnded)
         {
             npMatchEnded(g_match.endEvent());
             std::fflush(g_log);
         }
         npMatchResultTick(f);
+        rmTick(f, rc, matchEnded);
         uint32_t badFrame = 0;
         uint64_t mine = 0, theirs = 0;
         while (t4net::takeMismatch(&badFrame, &mine, &theirs))
@@ -3294,6 +3456,17 @@ namespace tekken4_rollback
         if (const char *timeout = std::getenv("TEKKEN4_NET_TIMEOUT"))
             c.timeoutS = std::atoi(timeout);
         c.buildId = parseBuildId();
+        g_rm.wanted = tekken4_rematch::wantedByEnv();
+        if (g_rm.wanted)
+            c.features |= t4net::kFeatRematchQuestion;
+        if (const char *v = std::getenv("TEKKEN4_REMATCH_TEST"))
+            for (const std::string &item : split(v, ','))
+            {
+                const auto parts = split(item, '@');
+                const char what = parts.empty() || parts[0].empty() ? '-' : parts[0][0];
+                g_rm.test.emplace_back(what == 'y' || what == 'n' || what == 'm' ? what : '-',
+                                       parts.size() > 1 ? static_cast<uint32_t>(parseNumber(parts[1])) : 90u);
+            }
         if (const char *sim = std::getenv("TEKKEN4_NET_SIM"))
             for (const std::string &item : split(sim, ','))
             {
