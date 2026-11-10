@@ -90,7 +90,7 @@ is pending, not a pass. Record an evidence file or test note beside each box.
   host/join role swap and disconnect/exit recovery worked. No persistent
   opponent, warm rematch, automatic result or ranked promise appears in notes.
 - [ ] [Beta notes](BETA_RELEASE_NOTES.md) and
-  [known issues](KNOWN_ISSUES.md) match actual results: rough intro music,
+  [known issues](KNOWN_ISSUES.md) match actual results: intro music ahead of the intro video,
   measured one-PC stalls, loading pauses and boot per online match are disclosed.
   Launcher, download/source links and checksums point to the exact candidate.
 - [ ] The owner checked the exact draft asset on VirusTotal under the procedure

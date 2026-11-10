@@ -7,9 +7,11 @@ The owner's two-PC test is still pending in the evidence available here.
 
 ## Reported issues
 
-* **Intro-movie music is rough.** Sound and background music were reported
-  working in the developer build, but the intro is not clean. Lower volume is
-  not an audio fix; sound-on testing of the release build is still required.
+* **The intro's music starts before the intro video.** Sound and picture of
+  the intro movie are not in sync: the music begins before the first picture.
+  Sound and background music were reported working in the developer build.
+  Lower volume is not a fix; sound-on testing of the release build, with a
+  check of the intro's sync, is still required.
 * **One side can stall.** The supplied simulated-network pairs ran two games
   on one PC and GPU. Some runs had deep prediction and seconds of waiting on
   one side; other runs of the same build were balanced. Coalescing reduced

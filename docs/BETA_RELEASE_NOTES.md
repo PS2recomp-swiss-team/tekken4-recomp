@@ -60,7 +60,7 @@ docs/DIRECTFIGHT_T4.md "Online boot". Older beta builds keep manual menus.
 
 ## Limits players should know
 
-- Intro-movie music is still rough.
+- The intro's music starts before the intro video (sound and picture not in sync).
 - Online stalls can be much worse on one side. Two games on one PC showed this;
   whether it persists on two physical PCs is still an acceptance question.
 - Online uses a fresh boot for each match. Allow time for boot, menus, character

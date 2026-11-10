@@ -23,7 +23,7 @@ still needs the owner's hands-on check.
 
 See the [beta notes](docs/BETA_RELEASE_NOTES.md),
 [known issues](docs/KNOWN_ISSUES.md) and
-[announcement drafts](docs/BETA_ANNOUNCEMENTS.md). Intro music is rough;
+[announcement drafts](docs/BETA_ANNOUNCEMENTS.md). The intro's music starts before its video;
 one-sided stalls occurred with two games on one PC and are not proved fixed.
 Online still boots a new game for each match; persistent sessions and automatic
 VS entry are not release promises. `TEKKEN4_NET_AUTO_VS` stays off without its
@@ -59,7 +59,7 @@ historical reports; their logs and game data are absent from this review copy:
 | Function map (headless Ghidra, 4454 + 359 functions), 40 jump tables, recompiles with 0 errors | done |
 | Boot, Namco logo, intro movie, difficulty, mode select, character select, Story prologue | done |
 | A fight (Story Battle, Kazuya vs Paul), native VU1, OpenGL renderer | reported working; the E2E run reached a fight but did not measure frame-accurate speed |
-| Sound incl. background music (real Namco driver on the emulated IOP) | done (confirmed by ear); intro movie music still rough |
+| Sound incl. background music (real Namco driver on the emulated IOP) | done (confirmed by ear); the intro movie's music starts before its video |
 | Other modes, stability | mode checks and a 7-minute run reported; long sessions remain unproved; all fighters unlocked by default |
 | PC picture: progressive, resolution steps to 4K, FXAA, fullscreen; XInput pads | developer checks reported; the [stage sweep](docs/PERF.md) records 60 fps on its test machine, not a minimum-PC guarantee |
 | Build from the player's own ISO (no BIOS): `tools/build_game.ps1` | [developer E2E steps](docs/E2E_BUILD.md) reached a fight using installed VS Build Tools; a single invocation of all steps was not checked in that run |

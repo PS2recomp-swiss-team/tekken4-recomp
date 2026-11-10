@@ -12,6 +12,7 @@ unchanged. Nothing was pushed, tagged or released.
 | 2 | toaster-018 (72cb20a) | c393222 | none | 183 OK (3 skipped) |
 | 3 | honmaru-018 (8b2be09) | 4ff69c4 | none | 183 OK (3 skipped) |
 | 4 | t4-ingame-rematch-018 (c5f83d4, 6 commits) | 4cdaeeb | none in the text; one test error, see below | 184: 1 error -> 184 OK (3 skipped) after bac9a2d |
+| 5 | legal-audit-018 (0a3e4ef; ce6350c, feaab12, 0a3e4ef) | cac22ad | none | 197 OK (3 skipped) |
 
 Suite: `python -B -m unittest discover -s tools -p "test_*.py"` with a venv of its own
 (`D:\t4-night\w018\venv-int`, standard library only), never an installed launcher's Python.
@@ -37,6 +38,17 @@ Suite: `python -B -m unittest discover -s tools -p "test_*.py"` with a venv of i
    branch's own builds (it would anyway: other merged files are in it).
 6. docs/status.md still says the rematch branch is "not merged" (the branch's own text, kept as it came); this
    file is the record of the merge.
+7. **legal-audit-018 (merge 5), added later the same day.** The first integration left it out because the branch
+   was still empty; it now has three commits (licence and content audit, packaging clean-up, the VU1 generator under
+   GPL-3.0 with its author's permission). Merged whole, no conflict: the packaging clean-up keeps game pictures,
+   internal logs and Vita modules out of the player zip, ships only the 14 loaded DLLs and adds the notices for the
+   FFmpeg bundle (`tools/release_notices/`, `tools/release_payload.py`, `tools/test_release_cleanup.py`: 13 new
+   tests). No player zip was built from the merged tree here.
+8. **Known issue corrected.** The intro item said "rough music". What is wrong is the order: the intro's music
+   starts before the intro video, sound and picture are not in sync. docs/KNOWN_ISSUES.md says so now, and the same
+   words replace "rough" in README.md, docs/BETA_RELEASE_NOTES.md, docs/BETA_GO_NO_GO.md and
+   docs/BETA_ANNOUNCEMENTS.md. The other known-issue items are unchanged. Whether the release build still shows it
+   is a sound-on check on the owner's PC.
 
 ## Left out
 
@@ -52,8 +64,6 @@ Suite: `python -B -m unittest discover -s tools -p "test_*.py"` with a venv of i
   - the opponent's launcher and game having it too; a casual match outside a running set;
   - its default is ON (`T4_INGAME_REMATCH=0` turns it off): once that launcher ships, the question is on for
     players although the game's own default is off. That is a decision for the launcher's release.
-- **Licence audit and no-SDK plan** (`D:\t4-night\w018\t4-legal`, branch legal-audit-018): the branch is still at
-  fc79730 with a clean worktree, no document says it is finished. Nothing copied, no code merged.
 - widescreen-edge-018 and playtime-old: not in the list for this integration.
 
 ## Game pairs (integrated build)

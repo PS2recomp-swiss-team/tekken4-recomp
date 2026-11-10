@@ -20,7 +20,7 @@ ranked in this beta. Both players need the same build and their own Tekken 4 USA
 v1.00 ISO (SLUS-20328). No game data or BIOS is included.
 T5DR 1.2.0 is outside this release.
 
-It's an early beta. Intro music is still rough, and earlier tests with two games
+It's an early beta. The intro's music still starts before its video, and earlier tests with two games
 on one PC had one-sided stalls. Start a fresh game session on both PCs for each
 online match; seamless rematches aren't promised. The release notes say which
 two-PC route passed and what wasn't tested. Please read those before jumping in.
