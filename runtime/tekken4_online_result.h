@@ -454,6 +454,7 @@ namespace tekken4_online_result
         if (std::atexit(atExit) != 0)
             std::fprintf(stderr, "[T4 result] cannot register process-exit report\n");
         write(first); // Supersede a stale report even if this process is later killed.
+        drain(2000);  // at start-up the caller waits for the file, as it always did (nothing is running yet)
     }
 
     inline void started(int slot)
@@ -465,6 +466,7 @@ namespace tekken4_online_result
         s.connected = true;
         s.reason = "session_started";
         writeLatest();
+        drain(2000); // the handshake's end, before the first frame: wait for the file as before
     }
 
     inline void liveFrame(uint64_t frame, double fps)
