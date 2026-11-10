@@ -26,6 +26,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FETCH = ("raylib", "imgui", "rlimgui", "sse2neon", "elfio", "toml11", "fmt", "libdwarf", "rabbitizer")
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+# The DLLs ps2EntryRunner.exe loads, directly (avcodec, avutil, swscale) or through another DLL. The FFmpeg prebuilt
+# zip has 14 more (avformat, avfilter, avdevice, SDL2, FreeType, HarfBuzz, OpenEXR/Imath, two WebP helpers) that nothing
+# loads: they are not shipped. package_release.py checks the import tables against this list (prebuilt_check).
+RUNTIME_DLLS = (
+    "avcodec-61.dll", "avutil-59.dll", "swscale-8.dll", "swresample-5.dll", "zlib1.dll",
+    "jxl.dll", "jxl_cms.dll", "jxl_threads.dll", "brotlicommon.dll", "brotlidec.dll", "brotlienc.dll",
+    "libwebp.dll", "libwebpmux.dll", "libsharpyuv.dll",
+)
 
 
 def link_dir(link, target):
@@ -121,9 +129,13 @@ def main(argv=None):
     (out / "tools").mkdir(parents=True)
     shutil.copy2(built["sse41"] / "ps2EntryRunner.exe", out / "runtime" / "ps2EntryRunner.exe")
     shutil.copy2(built["sse2"] / "ps2EntryRunner.exe", out / "runtime" / "ps2EntryRunner-sse2.exe")
-    dlls = sorted(p.name for p in built["sse41"].glob("*.dll"))
-    if dlls != sorted(p.name for p in built["sse2"].glob("*.dll")):
+    have = {p.name.lower(): p.name for p in built["sse41"].glob("*.dll")}
+    if sorted(have) != sorted(p.name.lower() for p in built["sse2"].glob("*.dll")):
         raise SystemExit("ERROR: the two runtime variants ship different DLLs")
+    missing = [name for name in RUNTIME_DLLS if name.lower() not in have]
+    if missing:
+        raise SystemExit("ERROR: the build has no " + ", ".join(missing))
+    dlls = [have[name.lower()] for name in RUNTIME_DLLS]
     for name in dlls:
         shutil.copy2(built["sse41"] / name, out / "runtime" / name)
     shutil.copy2(recomp / "ps2_recomp.exe", out / "tools" / "ps2_recomp.exe")

@@ -24,7 +24,8 @@ import zipfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_payload import checked_input, digest, files, safe_name, tree_digest
+from release_payload import checked_input, digest, files, pe_imports, safe_name, tree_digest
+from build_release_runtime import RUNTIME_DLLS
 
 ROOT = Path(__file__).resolve().parent.parent
 PS2_HEAD = "eb8688b2fd191129f103a39543002c005b33409c"
@@ -45,7 +46,17 @@ TOOLS = (
 BAD_PARTS = {"game", "generated", "logs", "save", "saves", "bios", "keys", "screenshots", ".git", "__pycache__", "out", "sysroot-cache", "sysroot-work"}
 BAD_NAMES = {"data.bin", "system.cnf", "ioprp243.img", "slus_203.28", "sces_508.78", "ps2entryrunner.exe",
              "register_functions.cpp", "ps2_recompiled_functions.h", "ps2_recompiled_stubs.h", "settings.json"}
-BAD_SUFFIXES = {".iso", ".elf", ".irx", ".cso", ".chd", ".mcd", ".ps2", ".sav", ".log", ".gpr", ".rep", ".obj", ".o", ".pdb", ".ilk", ".key", ".keys", ".pem"}
+BAD_SUFFIXES = {".iso", ".elf", ".irx", ".cso", ".chd", ".mcd", ".ps2", ".sav", ".log", ".gpr", ".rep", ".obj", ".o", ".pdb", ".ilk", ".key", ".keys", ".pem",
+                ".suprx", ".skprx", ".self", ".vpk"}          # console modules/packages (PS2Recomp's tree carries Vita driver binaries)
+# Pictures and sound/video belong to dependencies only (their logos, Tk's images), never to our own folders: a frame
+# of the running game is game material.
+MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tga", ".webp", ".dds", ".tif", ".tiff", ".wav", ".ogg", ".mp3", ".mp4", ".avi", ".mkv", ".pss"}
+MEDIA_PREFIXES = ("python/", "toolchain/", "source/fetch/", "source/ps2recomp/", "deps/fetch/", "deps/ps2recomp/")
+# Not release inputs: docs\img (pictures of the running game) and docs\ai (internal work logs).
+DOCS_SKIP = {"__pycache__", "img", "ai"}
+# Windows' own DLLs the shipped programs and DLLs may import; anything else must be in bin\runtime.
+SYSTEM_DLLS = {"kernel32.dll", "user32.dll", "gdi32.dll", "shell32.dll", "winmm.dll", "ws2_32.dll", "opengl32.dll", "imm32.dll",
+               "ole32.dll", "bcrypt.dll"}
 GAME_SYMBOL = re.compile(rb"(?:func_[0-9a-fA-F]{6,8}|[A-Za-z_]\w*_0x[0-9a-fA-F]{6,8})")
 KNOWN_GAME_SHA256 = {"ad6526bdeb68fd741d3a35ed5cd26dec2cf611cbaaf364b89102fbe831579eb0"}
 # Reviewed handwritten PAL reference source has many named guest entry points.
@@ -76,6 +87,10 @@ def scan_name(name, size):
         raise ValueError("BIOS/microcode name: " + name)
     if "screenshot" in parts[-1] or parts[-1] in {"id_rsa", "id_ed25519"}:
         raise ValueError("private/test artifact name: " + name)
+    if parts[:2] in (["docs", "img"], ["docs", "ai"]):
+        raise ValueError("not a release input (game pictures / internal logs): " + name)
+    if p.suffix.lower() in MEDIA_SUFFIXES and not "/".join(parts).startswith(MEDIA_PREFIXES):
+        raise ValueError("picture or media file outside the dependency trees: " + name)
     if re.search(r"(?:func_[0-9a-f]{6,8}|_0x[0-9a-f]{6,8})\.(?:cpp|c|h|hpp)$", parts[-1]):
         raise ValueError("lifted game source filename: " + name)
     if any(parts[i:i + 2] in (["toolchain", "msvc"], ["toolchain", "winsdk"]) for i in range(len(parts) - 1)):
@@ -111,8 +126,8 @@ def scan_stream(name, size, stream, reference_hashes, depth=0):
         tail = block[-256:]
         if archive is not None:
             archive.write(block)
-    if first.startswith((b"\x7fELF", b"\x7fPKG")) or first[0x8001:0x8006] == b"CD001":
-        raise ValueError("disc/ELF/PKG content: " + name)
+    if first.startswith((b"\x7fELF", b"\x7fPKG", b"SCE\0")) or first[0x8001:0x8006] == b"CD001":
+        raise ValueError("disc/ELF/PKG/console module content: " + name)
     if first.startswith((b"MZ", b"!<arch>\n")) and Path(name).suffix.lower() not in {".exe", ".dll", ".pyd", ".lib", ".a"}:
         raise ValueError("disguised compiled binary: " + name)
     if h.hexdigest() in reference_hashes | KNOWN_GAME_SHA256:
@@ -172,10 +187,10 @@ def scan(path):
                 scan_stream(name, file.stat().st_size, stream, references)
 
 
-def copy_tree(src, dst, skip=()):
+def copy_tree(src, dst, skip=(), skip_suffixes=()):
     for path in files(src):
         rel = path.relative_to(src)
-        if any(part.lower() in skip for part in rel.parts):
+        if any(part.lower() in skip for part in rel.parts) or path.suffix.lower() in skip_suffixes:
             continue
         target = dst / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -227,6 +242,24 @@ def prebuilt_check(bin_dir):
             raise ValueError(f"bin/runtime/{name} is too large for a runtime without game code")
     if not (bin_dir / "tools" / "ps2_recomp.exe").is_file():
         raise ValueError("bin/tools/ps2_recomp.exe is missing")
+    # Exactly the DLLs the program loads: none missing (it would not start), none extra (each needs its notice).
+    have = {p.name.lower(): p for p in (bin_dir / "runtime").glob("*.dll")}
+    want = {name.lower() for name in RUNTIME_DLLS}
+    if set(have) != want:
+        raise ValueError("bin/runtime DLLs differ from RUNTIME_DLLS: missing " + (", ".join(sorted(want - set(have))) or "none")
+                         + "; extra " + (", ".join(sorted(set(have) - want)) or "none"))
+    for path in [bin_dir / "runtime" / "ps2EntryRunner.exe", bin_dir / "runtime" / "ps2EntryRunner-sse2.exe", *have.values()]:
+        unknown = pe_imports(path) - want - SYSTEM_DLLS
+        if unknown:
+            raise ValueError(f"bin/runtime/{path.name} loads a DLL that is not shipped: " + ", ".join(sorted(unknown)))
+
+
+def prune_dlls(bin_dir):
+    """A bin folder reused from an earlier package (--bin) had all 28 DLLs of the FFmpeg zip: keep the ones loaded."""
+    want = {name.lower() for name in RUNTIME_DLLS}
+    for path in (bin_dir / "runtime").glob("*.dll"):
+        if path.name.lower() not in want:
+            path.unlink()                      # a copy inside the new staging folder, never an input
 
 
 def llvm_subset(src, dst):
@@ -262,7 +295,13 @@ def package(a):
     licenses = {name: checked_input(record) for name, record in lock["licenses"].items()}
     # cmake/ninja build the program here and are not shipped; the program links Microsoft's static C/C++ runtime
     # (their texts stay in LICENSES); LLVM's clang-cl/lld-link are shipped.
-    required_licenses = {"project", "python", "llvm", "ps2recomp", "ffmpeg", "sdl2", "openexr", "microsoft-build-tools", "microsoft-windows-sdk", *FETCH}
+    # The notices of the libraries inside the FFmpeg bundle are ours to keep right: tools/release_notices (they replace
+    # a lock entry of the same name; SDL2 is no longer shipped).
+    notices = {p.stem: p for p in sorted((ROOT / "tools" / "release_notices").glob("*.txt"))}
+    required_notices = {"ffmpeg-bundle", "zlib", "libjxl", "highway", "brotli", "libwebp", "libvpx", "openexr", "freetype", "harfbuzz", "fribidi", "libass"}
+    if not required_notices.issubset(notices):
+        raise ValueError("missing tools/release_notices texts: " + ", ".join(sorted(required_notices - notices.keys())))
+    required_licenses = {"project", "python", "llvm", "ps2recomp", "ffmpeg", "microsoft-build-tools", "microsoft-windows-sdk", *FETCH}
     if not required_licenses.issubset(licenses):
         raise ValueError("missing licence texts: " + ", ".join(sorted(required_licenses - licenses.keys())))
     pins = json.loads((ROOT / "tools" / "release_toolchain.json").read_text(encoding="utf-8"))
@@ -286,7 +325,7 @@ def package(a):
         shutil.copy2(ROOT / name, stage / name)
     for name in ("config", "runtime", "patches", "docs"):
         # runtime/pal is the PAL cousin's reference source; the US build never stages it (0.1.2 zip had none).
-        copy_tree(ROOT / name, stage / name, {"__pycache__", "pal"} if name == "runtime" else {"__pycache__"})
+        copy_tree(ROOT / name, stage / name, {"__pycache__", "pal"} if name == "runtime" else DOCS_SKIP if name == "docs" else {"__pycache__"})
     for name in ("t4core.py", "t4_launcher.pyw", "COPIED_FROM_T5DR.txt"):
         target = stage / "launcher" / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -297,19 +336,24 @@ def package(a):
         shutil.copy2(ROOT / "tools" / name, target)
     copy_tree(ROOT / "tools" / "vu", stage / "tools" / "vu", {"__pycache__"})
     copy_tree(ROOT / "tools" / "gamedll", stage / "tools" / "gamedll", {"__pycache__"})
+    copy_tree(ROOT / "tools" / "release_notices", stage / "tools" / "release_notices", {"__pycache__"})
     private_python(dirs["python"], stage / "python")
     llvm_subset(dirs["llvm"], stage / "toolchain" / "llvm")
     # Omit checkout metadata/build directories without modifying the supplied tree.
     # A source tree contaminated with staged game code still fails the final scan.
-    copy_tree(dirs["ps2recomp"], stage / "source" / "ps2recomp", {".git", "out", "generated", "__pycache__"})
+    # PS2Recomp's tree carries five prebuilt PS Vita driver modules (ps2xRuntime/vita/module/*.suprx): unused on
+    # Windows, no licence text with them -- never copied (the scanner refuses them too).
+    copy_tree(dirs["ps2recomp"], stage / "source" / "ps2recomp", {".git", "out", "generated", "__pycache__"}, {".suprx", ".skprx"})
     for name, path in sources.items():
         copy_tree(path, stage / "source" / "fetch" / name, {".git", "out", "build", "__pycache__"})
     (stage / "LICENSES").mkdir()
     for name, path in licenses.items():
         if not re.fullmatch(r"[a-z0-9_-]+", name):
             raise ValueError("invalid licence component name: " + name)
-        if name in ("cmake", "ninja", "vu1_generator"):
-            continue                       # not shipped any more (0.1.4)
+        if name in ("cmake", "ninja", "vu1_generator", "sdl2") or name in notices:
+            continue                       # not shipped any more (0.1.4; SDL2: this clean-up), or our own text below
+        shutil.copy2(path, stage / "LICENSES" / (name + ".txt"))
+    for name, path in notices.items():
         shutil.copy2(path, stage / "LICENSES" / (name + ".txt"))
     from prepare_portable_tree import prepare
     prepare(stage, stage / "source" / "ps2recomp")
@@ -318,6 +362,7 @@ def package(a):
         # The program of an earlier package of the same runtime sources (its build is not byte-reproducible: PE time
         # stamps), reused so a fix outside the program keeps every player's build id. Checked like a fresh one.
         copy_tree(Path(a.bin), stage / "bin")
+        prune_dlls(stage / "bin")
         prebuilt_check(stage / "bin")
     import build_release_runtime
     lic = work / "licenses"

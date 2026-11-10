@@ -1,5 +1,26 @@
 # Microsoft sysroot for the portable T4 build
 
+## Current state (since 0.1.4, corrected 2026-11-10)
+
+**The player's PC downloads nothing from Microsoft, and there is no Microsoft licence step.** The release zip carries
+the game program ready-made (`bin\runtime\ps2EntryRunner.exe` and its SSE2 twin, `bin\tools\ps2_recomp.exe`). The
+player's PC compiles only the code made from their own disc into `ps2_game.dll`, with the bundled clang-cl and
+lld-link, clang's own headers and the few headers in `tools/gamedll/include` (`tools/build_game_dll.py`). No Visual
+Studio, no Windows SDK, no Git, no CMake, no Ninja, no network.
+
+Microsoft's headers and libraries are now a **maintainer** input only: `tools/build_release_runtime.py` compiles the
+game program against a sysroot fetched with `tools/fetch_msvc_sysroot.py`, and the programs contain Microsoft's
+static C/C++ runtime. Both Microsoft licence texts stay in `LICENSES\` for that reason. Open questions about those
+terms: `docs/LICENCE_AUDIT.md`, section 5. A build with no Microsoft file at all: `docs/NO_SDK_PLAN.md`.
+
+Also since this clean-up: `docs\img` and `docs\ai` are not release inputs, the PS Vita modules of the PS2Recomp tree
+are not copied, only the 14 DLLs the program loads are shipped (`RUNTIME_DLLS`), and the notices of the libraries in
+the FFmpeg bundle come from `tools/release_notices` (`ffmpeg-bundle.txt` is the index).
+
+So this page now describes a **maintainer** tool. The sections "Player downloads and consent" and the shared cache
+on players' PCs describe 0.1.3 and older; a sysroot cached then stays on those PCs until "Uninstall OpenRecomp
+completely".
+
 `tools/fetch_msvc_sysroot.py` is a Windows-only, standard-library Python fetcher.
 It writes the layout used by `toolchain_env.cmd`. It never installs Visual Studio
 and does not execute downloaded MSI installers. It reads their `Directory`,
@@ -39,7 +60,7 @@ initial metadata trust is HTTPS to Microsoft's service plus maintainer review of
 the resulting lock. Every downloaded VSIX/MSI/CAB is checked against its locked
 SHA-256 **and** exact size before extraction. Unknown layouts stop with an error.
 
-## Player downloads and consent
+## Player downloads and consent (0.1.3 and older only)
 
 The launcher must show the applicable Microsoft licence terms and obtain an
 explicit acceptance before invoking:

@@ -52,6 +52,36 @@ def checked_input(record, directory=False):
     return path
 
 
+def pe_imports(path):
+    """Lower-case names of the DLLs a 64-bit PE file imports (normal and delay-load tables)."""
+    import struct
+    d = Path(path).read_bytes()
+    pe = struct.unpack_from("<I", d, 0x3C)[0] if len(d) > 0x40 else 0
+    if d[:2] != b"MZ" or d[pe:pe + 4] != b"PE\0\0" or struct.unpack_from("<H", d, pe + 24)[0] != 0x20B:
+        raise ValueError("not a 64-bit PE file: " + str(path))
+    count, opt_size = struct.unpack_from("<H", d, pe + 6)[0], struct.unpack_from("<H", d, pe + 20)[0]
+    sections = [struct.unpack_from("<IIII", d, pe + 24 + opt_size + i * 40 + 8) for i in range(count)]
+
+    def offset(rva):
+        for vsize, va, rsize, raw in sections:
+            if va <= rva < va + max(vsize, rsize):
+                return rva - va + raw
+        raise ValueError("bad import table in " + str(path))
+
+    names = set()
+    for index, step, name_at in ((1, 20, 12), (13, 32, 4)):
+        rva = struct.unpack_from("<I", d, pe + 24 + 112 + index * 8)[0]
+        at = offset(rva) if rva else None
+        while at is not None:
+            name = struct.unpack_from("<I", d, at + name_at)[0]
+            if not name:
+                break
+            start = offset(name)
+            names.add(d[start:d.index(b"\0", start)].decode("ascii").lower())
+            at += step
+    return names
+
+
 def safe_name(name):
     name = name.replace("\\", "/")
     p = PurePosixPath(name)
