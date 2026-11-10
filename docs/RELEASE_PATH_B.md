@@ -1,5 +1,26 @@
 # Path B: release preparation and proof still needed
 
+## Current state (since 0.1.4, corrected 2026-11-10)
+
+**The player's PC downloads nothing from Microsoft, and there is no Microsoft licence step.** The release zip carries
+the game program ready-made (`bin\runtime\ps2EntryRunner.exe` and its SSE2 twin, `bin\tools\ps2_recomp.exe`). The
+player's PC compiles only the code made from their own disc into `ps2_game.dll`, with the bundled clang-cl and
+lld-link, clang's own headers and the few headers in `tools/gamedll/include` (`tools/build_game_dll.py`). No Visual
+Studio, no Windows SDK, no Git, no CMake, no Ninja, no network.
+
+Microsoft's headers and libraries are now a **maintainer** input only: `tools/build_release_runtime.py` compiles the
+game program against a sysroot fetched with `tools/fetch_msvc_sysroot.py`, and the programs contain Microsoft's
+static C/C++ runtime. Both Microsoft licence texts stay in `LICENSES\` for that reason. Open questions about those
+terms: `docs/LICENCE_AUDIT.md`, section 5. A build with no Microsoft file at all: `docs/NO_SDK_PLAN.md`.
+
+Also since this clean-up: `docs\img` and `docs\ai` are not release inputs, the PS Vita modules of the PS2Recomp tree
+are not copied, only the 14 DLLs the program loads are shipped (`RUNTIME_DLLS`), and the notices of the libraries in
+the FFmpeg bundle come from `tools/release_notices` (`ffmpeg-bundle.txt` is the index).
+
+Everything below is the 0.1.3 plan ("path B": the player's PC built the whole program and fetched Microsoft's
+files). It is kept as a record; where it speaks of a Microsoft download or licence prompt on the player's PC, that
+applied to 0.1.3 and older only.
+
 2026-11-02: scripts implemented, no download, build, package or game run performed in this working copy.
 The old E2E result is a developer/MSVC build, not proof of this release path.
 
@@ -46,8 +67,8 @@ that a patch was actually applied. Review the source before signing off the lock
 The private Python input must include tkinter, `_tkinter`, Tcl/Tk and its licence texts. The embeddable Python zip alone
 does not suffice. The tool payload helper checks pinned archive SHA-256 before extraction and retains notices.
 The packager tests the staged Python with a bare PATH during a future packaging run.
-Microsoft headers and libraries must not be provided as package inputs: the player fetches them after acceptance.
-Keep the reviewed Microsoft payload lock in the release; it prevents the player from resolving a changing manifest.
+Microsoft headers and libraries never go into the zip. (0.1.3: the player fetched them after acceptance, with the
+reviewed payload lock in the release. Since 0.1.4 only the maintainer fetches them, to build the game program.)
 
 The path-B backend zip includes `Tekken4.cmd` as its standalone starter. The beta
 must also prove the new launcher's T4 install/build/offline/direct-IP/VPN path;
@@ -85,8 +106,8 @@ static MSVC CRT/STL so our executables do not require a separately installed VC 
 DLLs and Python dependencies on the clean PC too. The bundled CMake/Ninja take
 priority over installed tools; VU1 generation uses the private Python explicitly. Netplay build IDs work without Git.
 
-BUILD GAME presents the complete owner-reviewed, hash-locked Microsoft licence texts before passing `-AcceptMicrosoftLicense` to the build script.
-For the command line, review the linked terms first and explicitly pass that switch to authorize the fetch.
+0.1.3 only: BUILD GAME presented the complete owner-reviewed, hash-locked Microsoft licence texts before passing `-AcceptMicrosoftLicense` to the build script;
+on the command line that switch authorized the fetch. Since 0.1.4 BUILD GAME shows no licence prompt and fetches nothing.
 Dry run never authorizes or performs downloads. A partial or corrupt sysroot must fail the offline integrity check.
 
 Developer experiment helpers also use script-relative checkout paths and explicit overrides. Historical docs and patch

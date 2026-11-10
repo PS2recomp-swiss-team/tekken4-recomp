@@ -1,0 +1,34 @@
+FFmpeg and the libraries that come with it in this release (bin\runtime)
+
+Where the files come from
+  Prebuilt archive: ffmpeg-n7.1-241205-lgpl-amd64-shared.zip
+  From:             https://github.com/System233/ffmpeg-msvc-prebuilt/releases/download/n7.1-241205/ffmpeg-n7.1-241205-lgpl-amd64-shared.zip
+  SHA-256:          b985887dbca8c0a9a4c47f9d2bac7ec3ab994335b1b7fe7000bdb1dcd772ac68
+  FFmpeg version:   n7.1 (source: https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz, git tag n7.1 of https://git.ffmpeg.org/ffmpeg.git)
+  Build scripts:    the ffmpeg-msvc-prebuilt project above, tag n7.1-241205
+  Configuration (as recorded inside the DLLs):
+    --toolchain=msvc --arch=amd64 --enable-shared --enable-zlib --enable-libfreetype --enable-libharfbuzz
+    --enable-libass --enable-sdl --enable-libjxl --enable-libvpx --enable-libwebp
+  The DLLs are used unchanged. FFmpeg is a separate, replaceable set of DLLs: the game program loads
+  avcodec-61.dll, avutil-59.dll and swscale-8.dll by name.
+  This file states facts. Whether more is needed to meet the LGPL (a written source offer, a copy of the
+  source) is an open question in docs/LICENCE_AUDIT.md, section 5.
+
+Shipped (14 DLLs: everything the game program loads, directly or through another DLL)
+  avcodec-61.dll, avutil-59.dll, swscale-8.dll, swresample-5.dll   FFmpeg, LGPL-2.1 or later    ffmpeg.txt
+    libvpx is linked into avcodec-61.dll                           BSD-3-Clause                 libvpx.txt
+  zlib1.dll                                                        zlib licence                 zlib.txt
+  jxl.dll, jxl_cms.dll, jxl_threads.dll                            libjxl, BSD-3-Clause         libjxl.txt
+    Highway is linked into jxl.dll                                 Apache-2.0                   highway.txt
+    skcms is linked into jxl_cms.dll                               BSD-3-Clause                 (notice not collected yet)
+  brotlicommon.dll, brotlidec.dll, brotlienc.dll                   brotli, MIT                  brotli.txt
+  libwebp.dll, libwebpmux.dll, libsharpyuv.dll                     libwebp, BSD-3-Clause        libwebp.txt
+
+In the prebuilt archive but NOT shipped (nothing the game program loads uses them)
+  avformat-61.dll, avfilter-10.dll, avdevice-61.dll                FFmpeg; avfilter holds libass (libass.txt) and FriBidi (fribidi.txt)
+  freetype.dll, harfbuzz.dll                                       freetype.txt, harfbuzz.txt
+  OpenEXR-3_3.dll, OpenEXRCore-3_3.dll, OpenEXRUtil-3_3.dll,
+  Iex-3_3.dll, IlmThread-3_3.dll, Imath-3_1.dll                    openexr.txt
+  libwebpdecoder.dll, libwebpdemux.dll                             libwebp.txt
+  SDL2.dll                                                         zlib licence (no longer shipped)
+Releases 0.1.0 to 0.1.4 shipped all 28 DLLs with only ffmpeg.txt and sdl2.txt.

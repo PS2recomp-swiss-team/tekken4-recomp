@@ -1,9 +1,29 @@
 # Path B: inputs, downloads and release gates
 
+## Current state (since 0.1.4, corrected 2026-11-10)
+
+**The player's PC downloads nothing from Microsoft, and there is no Microsoft licence step.** The release zip carries
+the game program ready-made (`bin\runtime\ps2EntryRunner.exe` and its SSE2 twin, `bin\tools\ps2_recomp.exe`). The
+player's PC compiles only the code made from their own disc into `ps2_game.dll`, with the bundled clang-cl and
+lld-link, clang's own headers and the few headers in `tools/gamedll/include` (`tools/build_game_dll.py`). No Visual
+Studio, no Windows SDK, no Git, no CMake, no Ninja, no network.
+
+Microsoft's headers and libraries are now a **maintainer** input only: `tools/build_release_runtime.py` compiles the
+game program against a sysroot fetched with `tools/fetch_msvc_sysroot.py`, and the programs contain Microsoft's
+static C/C++ runtime. Both Microsoft licence texts stay in `LICENSES\` for that reason. Open questions about those
+terms: `docs/LICENCE_AUDIT.md`, section 5. A build with no Microsoft file at all: `docs/NO_SDK_PLAN.md`.
+
+Also since this clean-up: `docs\img` and `docs\ai` are not release inputs, the PS Vita modules of the PS2Recomp tree
+are not copied, only the 14 DLLs the program loads are shipped (`RUNTIME_DLLS`), and the notices of the libraries in
+the FFmpeg bundle come from `tools/release_notices` (`ffmpeg-bundle.txt` is the index).
+
+The rest of this page is the 0.1.3 plan, kept as a record. The maintainer inputs and the lock format still apply
+(`cmake`, `ninja` and the Microsoft sysroot are build inputs now, not shipped).
+
 Status 2026-10-30: scripts written; no payload downloaded, packaged, built or run here.
 The package tool takes reviewed local inputs. It never clones, builds or installs software.
 The player gets their own private Python with Tk, compiler, CMake, Ninja and source dependencies.
-Only Microsoft's headers/libraries are fetched on the player's PC, after licence acceptance.
+0.1.3 only: Microsoft's headers/libraries were fetched on the player's PC, after licence acceptance (since 0.1.4: nothing is fetched).
 No game data, BIOS, translated code or built game executable may enter the zip.
 
 ## Maintainer downloads (become zip inputs)
@@ -32,7 +52,7 @@ These commands are instructions for a future maintainer run, not operations perf
 | libdwarf | [davea42/libdwarf-code](https://github.com/davea42/libdwarf-code/tree/v2.2.0), `v2.2.0` | Not measured | [LGPL-2.1 library, GPL-2.0 dwarfdump, BSD and public-domain files](https://github.com/davea42/libdwarf-code/blob/v2.2.0/COPYING); retain all notices, not only top COPYING |
 | Rabbitizer | [Decompollaborate/rabbitizer](https://github.com/Decompollaborate/rabbitizer/tree/1.14.3), `1.14.3` | Not measured | MIT; keep exact upstream notices |
 | FFmpeg shared prebuilt | [System233 n7.1-241205 LGPL amd64 zip](https://github.com/System233/ffmpeg-msvc-prebuilt/releases/download/n7.1-241205/ffmpeg-n7.1-241205-lgpl-amd64-shared.zip) | Plan estimate 25 MB zip / 45 MB unpacked, not measured | LGPL shared build; exact build source/relink information and bundled notices must accompany it |
-| SDL2 / OpenEXR | Included by upstream/prebuilt dependencies if present, not a new player download | No separate size documented | zlib / BSD-3-Clause respectively; exact component versions/notices must be recorded from supplied inputs |
+| Libraries inside the FFmpeg zip | zlib, libjxl (with Highway, skcms), brotli, libwebp, libvpx are shipped; SDL2, OpenEXR/Imath, FreeType, HarfBuzz, libass, FriBidi are in the zip but not shipped (`tools/release_notices/ffmpeg-bundle.txt`) | No separate size documented | zlib / BSD-3-Clause respectively; exact component versions/notices must be recorded from supplied inputs |
 | VU1 generator | Existing `tools/vu1/vu1n_gen.py`, origin noted in its header | Already source in this checkout | **Unresolved: header says upstream GoW copy has no licence. Owner must settle permission before publication. Required `vu1_generator` licence input is a release gate.** |
 
 The three archive SHA-256 values are in `tools/release_toolchain.json` with official
@@ -49,6 +69,8 @@ remain maintainer work before packaging; hashes for those inputs have not been i
 There is no shipped prebuilt `ps2_recomp.exe` in this implementation: the player builds it from source.
 
 ## Player downloads
+
+**Since 0.1.4 the only download is the release zip.** The Microsoft rows below applied to 0.1.3 and older.
 
 | Download | Source | Size | Licence |
 |---|---|---|---|
@@ -89,12 +111,14 @@ plus `fetch` and `licenses` maps:
 
 This is an abbreviated schema example, deliberately not a usable release lock. Add all required
 records, all nine `fetch` names from the table, and licence keys `project`, `python`, `llvm`, `cmake`,
-`ninja`, `ps2recomp`, `ffmpeg`, `sdl2`, `openexr`, `vu1_generator` and all nine dependency names.
+`ninja`, `ps2recomp`, `ffmpeg`, `vu1_generator` and all nine dependency names. (`sdl2` and `openexr` are no longer
+lock entries: SDL2 is not shipped, and the texts for the libraries in the FFmpeg bundle are in `tools/release_notices`.)
 Also require `microsoft-build-tools` and `microsoft-windows-sdk` with the actual reviewed terms.
 The Microsoft lock must set `license_reviewed: true`; its `license_terms["microsoft-build-tools"]` and
 `license_terms["microsoft-windows-sdk"]` records must have `path` exactly `LICENSES/microsoft-build-tools.txt`
 and `LICENSES/microsoft-windows-sdk.txt`, the matching licence file `sha256`, and applicable HTTPS `url`.
-Packaging copies those exact texts into the zip, so the launcher can show the terms before acceptance.
+Packaging copies those exact texts into the zip (0.1.3: so the launcher could show them before acceptance; since
+0.1.4: because the shipped programs contain Microsoft's static runtime).
 A licence record may point to a collected text containing all notices for that component.
 Existing source notices stay in place too. LLVM/CMake/Ninja directories must have the helper's
 `.t4-payload.json` receipt matching both the official archive pin and current tree digest.

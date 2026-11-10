@@ -1,5 +1,6 @@
 # From the God of War native port (https://github.com/Waffle565/God-Of-War-Native-Port, tools/vu1/vu1n_gen.py on
-# main at b76921c). That branch has no LICENSE file (its runtime branch is GPL-3.0): settle the licence before
+# main at b76921c). Licence: GPL-3.0, with permission from the author (Waffle565), given in a chat message on
+# 2026-11-10 (use allowed; GPL-3.0 confirmed when asked). The repository itself has no LICENSE file.
 # publishing. The micro memories it reads and the C++ it writes are game code: never commit them.
 # Tekken 4 change: OPMULA / OPMSUB with dest xyz are generated natively (cross products whose MAC flags the game tests
 # for backface culling); as interpreter callouts their flags were missing from the block's flag selection.
