@@ -48,13 +48,13 @@ class UsTreeRuleTests(unittest.TestCase):
         probe = self.base / "probe.cmd"
         probe.write_text(f'@echo off\r\ncall "{self.repo / "tools" / "us_tree.cmd"}" || exit /b 1\r\necho TREE=%TEKKEN4_SRC%\r\n',
                          encoding="ascii")
-        r = subprocess.run(["cmd", "/d", "/c", str(probe)], capture_output=True, text=True, env=CLEAN_ENV)
+        r = subprocess.run(["cmd", "/d", "/c", str(probe)], capture_output=True, text=True, encoding="utf-8", errors="replace", env=CLEAN_ENV)
         m = re.search(r"TREE=(.*)", r.stdout)
         return os.path.normcase(os.path.abspath(m.group(1).strip())) if r.returncode == 0 and m else None
 
     def via_ps1(self):
         cmd = f". '{self.repo / 'tools' / 'us_tree.ps1'}'; Resolve-UsTree '{self.repo}'"
-        r = subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, text=True, env=CLEAN_ENV)
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", cmd], capture_output=True, text=True, encoding="utf-8", errors="replace", env=CLEAN_ENV)
         return os.path.normcase(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
 
     def via_py(self):

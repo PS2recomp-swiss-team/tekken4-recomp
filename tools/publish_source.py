@@ -161,8 +161,8 @@ def scan_file(name, data):
             address = ipaddress.ip_address(match.group().split("%", 1)[0])
         except ValueError:
             continue
-        # C++ and PowerShell scope operators such as "ad::" parse as short IPv6: a real one has more groups.
-        if ":" in match.group() and match.group().count(":") < 4:
+        # C++ and PowerShell scope operators such as "ad::" parse as short IPv6: a real one has more groups, or digits and letters (slices like 2::3 have only digits).
+        if ":" in match.group() and match.group().count(":") < 4 and not (re.search(r"\d", match.group()) and re.search(r"[a-fA-F]", match.group())):
             continue
         # Bind-any and loopback constants are not a player's or server's address.
         if address.is_loopback or address.is_unspecified:

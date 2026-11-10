@@ -28,9 +28,15 @@ def added_file(patch_text, name):
 
 
 class PadBindingsPatch(unittest.TestCase):
-    def test_patch_is_last_in_name_order(self):
-        names = sorted(p.name for p in (ROOT / "patches").glob("*.patch"))
-        self.assertEqual(names[-1], PATCH.name)
+    def test_no_later_patch_touches_the_pad_files(self):
+        # The pad bindings patch is 99-; later patches (99a, 99b, ...) apply after it in name order, which is fine
+        # as long as they do not edit the files it adds or changes (their hunks would be made against other text).
+        def touched(path):
+            return set(re.findall(r"^diff --git a/(\S+) b/", path.read_text(encoding="utf-8"), re.M))
+        mine = touched(PATCH)
+        later = [p for p in sorted((ROOT / "patches").glob("*.patch")) if p.name > PATCH.name]
+        for p in later:
+            self.assertFalse(mine & touched(p), p.name + " edits files of " + PATCH.name)
 
     def test_patch_touches_only_the_pad_files(self):
         text = PATCH.read_text(encoding="utf-8")

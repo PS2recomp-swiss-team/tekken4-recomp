@@ -435,7 +435,7 @@ class WrapperTests(unittest.TestCase):
         script = ". '" + str(ROOT / "tools/net_preflight.ps1") + "'; "
         payload = json.dumps(IDENTITY).replace("'", "''")
         script += "$v = '" + payload + "' | ConvertFrom-Json; ConvertTo-T4NetIdentity $v | ConvertTo-Json -Compress"
-        result = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True)
+        result = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stdout), IDENTITY)
 
