@@ -5,10 +5,12 @@
 #include "../runtime/tekken4_online_result.h"
 #include "../runtime/tekken4_rematch.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -206,12 +208,26 @@ namespace
         std::printf("two sides: rematch %d, declined %d, timeout %d\n", outcomes[1], outcomes[2], outcomes[3]);
     }
 
+    // The files are written by the result writer's own thread: wait for it, then read.
     std::string slurp(const std::string &path)
     {
+        tekken4_online_result::drain();
         std::ifstream in(path, std::ios::binary);
         std::ostringstream all;
         all << in.rdbuf();
         return all.str();
+    }
+
+    // The launcher's -next file is read by the same thread four times a second: poll like the game does.
+    bool nextWithin(int ms, uint32_t *k, std::string *id)
+    {
+        for (int waited = 0; waited <= ms; waited += 20)
+        {
+            if (tekken4_online_result::readNext(k, id))
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return false;
     }
 
     void testResultFiles(const std::string &dir)
@@ -273,8 +289,8 @@ namespace
             std::ofstream next(r::nextPath(base), std::ios::binary);
             next << "{\"index\": 2, \"match\": \"second\"}";
         }
-        CHECK(r::readNext(&k, &id) && k == 2 && id == "second");
-        CHECK(!r::readNext(&k, &id)); // the same name again is not news
+        CHECK(nextWithin(3000, &k, &id) && k == 2 && id == "second");
+        CHECK(!nextWithin(600, &k, &id)); // the same name again is not news
         std::string two = slurp(second);
         CHECK(two.find("\"match\": \"second\"") != std::string::npos && two.find("\"score\": [0, 2]") != std::string::npos);
         CHECK(two.find("\"match_index\": 2") != std::string::npos && two.find("\"winner\": 1") != std::string::npos);
@@ -285,7 +301,7 @@ namespace
             std::ofstream next(r::nextPath(base), std::ios::binary);
             next << "{\"index\": 3, \"match\": \"third\"}";
         }
-        CHECK(r::readNext(&k, &id) && k == 3);
+        CHECK(nextWithin(3000, &k, &id) && k == 3);
         CHECK(slurp(r::pathFor(base, 3)).find("\"match\": \"third\"") != std::string::npos);
         r::rematchState(2, "declined");
         r::finish("rematch_declined", 9500);

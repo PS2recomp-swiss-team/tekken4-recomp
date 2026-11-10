@@ -6,6 +6,9 @@
 // its lobby id comes later from the launcher (readNext()). A result is written once the match's deciding frame is
 // confirmed and the state hash of the first hashed frame at or after it has been compared with the peer's (or after
 // a bound). A session that plays one match writes what it always wrote, plus match_index and rematch.
+// No disk access on the caller's thread: a "t4-result" thread writes the files and reads the launcher's -next file
+// (a single result write with MOVEFILE_WRITE_THROUGH held the game thread for 0.4-6 s on a busy PC, and the peer
+// waited for this side's input meanwhile). At process exit the queued files are written out (up to 3 s).
 #pragma once
 
 #include "tekken4_match_state.h"
@@ -13,10 +16,14 @@
 
 #include <cmath>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <fstream>
+#include <mutex>
+#include <thread>
 #include <iomanip>
 #include <locale>
 #include <sstream>
@@ -130,6 +137,152 @@ namespace tekken4_online_result
     // Where the launcher names the lobby match of a later match of the session: <stem>-next<ext> (readNext()).
     inline std::string nextPath(const std::string &base) { return taggedPath(base, "-next"); }
 
+    // {"index": k, "match": "<id>"}; the id is letters, digits, '-' and '_' only (it goes into a file as it is).
+    inline bool parseNext(const std::string &text, uint32_t *index, std::string *matchId)
+    {
+        const size_t ik = text.find("\"index\"");
+        const size_t mk = text.find("\"match\"");
+        if (ik == std::string::npos || mk == std::string::npos)
+            return false;
+        size_t p = text.find(':', ik);
+        if (p == std::string::npos)
+            return false;
+        const unsigned long k = std::strtoul(text.c_str() + p + 1u, nullptr, 10);
+        p = text.find(':', mk);
+        const size_t q0 = p == std::string::npos ? p : text.find('"', p);
+        const size_t q1 = q0 == std::string::npos ? q0 : text.find('"', q0 + 1u);
+        if (q1 == std::string::npos || k < 2u || k > 64u)
+            return false;
+        const std::string id = text.substr(q0 + 1u, q1 - q0 - 1u);
+        if (id.empty() || id.size() > 64u)
+            return false;
+        for (unsigned char c : id)
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_'))
+                return false;
+        *index = static_cast<uint32_t>(k);
+        *matchId = id;
+        return true;
+    }
+
+    // ---- the file thread
+    struct Io
+    {
+        std::mutex mu;
+        std::condition_variable work, idle;
+        std::deque<std::pair<std::string, std::string>> queue; // path, text (in order)
+        bool started = false, busy = false;
+        std::string nextFile;                                   // "" = not asked for yet
+        bool haveNext = false;
+        uint32_t nextIndex = 0, seenIndex = 0;
+        std::string nextId, seenId;
+    };
+    inline Io &io()
+    {
+        static Io *x = new Io; // never destroyed: the exit callback and the detached thread use it
+        return *x;
+    }
+
+    // Write beside the destination, then replace it. A failed replacement leaves the previous report intact and
+    // retains the temporary file.
+    inline bool writeFile(const std::string &path, const std::string &text)
+    {
+        const std::string temporary = path + ".tmp";
+        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+        file << text;
+        file.close();
+        if (!file)
+        {
+            std::fprintf(stderr, "[T4 result] cannot write %s\n", temporary.c_str());
+            return false;
+        }
+#ifdef _WIN32
+        const bool replaced = MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+        const bool replaced = std::rename(temporary.c_str(), path.c_str()) == 0;
+#endif
+        if (!replaced)
+            std::fprintf(stderr, "[T4 result] cannot replace %s (temporary retained)\n", path.c_str());
+        return replaced;
+    }
+
+    inline std::string readSmall(const std::string &path)
+    {
+        std::string text;
+#ifdef _WIN32
+        // Shared for delete as well: the launcher replaces the file while the game may be reading it.
+        const HANDLE h = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                     nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE)
+            return text;
+        char buffer[512];
+        DWORD got = 0;
+        if (ReadFile(h, buffer, sizeof buffer, &got, nullptr))
+            text.assign(buffer, got);
+        CloseHandle(h);
+#else
+        std::ifstream in(path, std::ios::binary);
+        std::ostringstream all;
+        all << in.rdbuf();
+        text = all.str().substr(0, 512);
+#endif
+        return text;
+    }
+
+    inline void ioLoop()
+    {
+        Io &x = io();
+        std::unique_lock<std::mutex> lk(x.mu);
+        for (;;)
+        {
+            x.work.wait_for(lk, std::chrono::milliseconds(250), [&x] { return !x.queue.empty(); });
+            while (!x.queue.empty())
+            {
+                const std::pair<std::string, std::string> job = std::move(x.queue.front());
+                x.queue.pop_front();
+                x.busy = true;
+                lk.unlock();
+                writeFile(job.first, job.second);
+                lk.lock();
+                x.busy = false;
+            }
+            x.idle.notify_all();
+            if (!x.nextFile.empty())
+            {
+                const std::string path = x.nextFile;
+                lk.unlock();
+                uint32_t k = 0;
+                std::string id;
+                const bool ok = parseNext(readSmall(path), &k, &id);
+                lk.lock();
+                if (ok && (k != x.seenIndex || id != x.seenId))
+                {
+                    x.seenIndex = x.nextIndex = k;
+                    x.seenId = x.nextId = id;
+                    x.haveNext = true;
+                }
+            }
+        }
+    }
+
+    inline void ioStartLocked(Io &x)
+    {
+        if (x.started)
+            return;
+        x.started = true;
+        std::thread(ioLoop).detach();
+    }
+
+    // Everything queued so far is on disk (or ms passed).
+    inline bool drain(uint32_t ms = 3000)
+    {
+        Io &x = io();
+        std::unique_lock<std::mutex> lk(x.mu);
+        if (!x.started)
+            return true;
+        x.work.notify_all();
+        return x.idle.wait_for(lk, std::chrono::milliseconds(ms), [&x] { return x.queue.empty() && !x.busy; });
+    }
+
     inline MatchRec &rec(uint32_t index)
     {
         State &s = state();
@@ -222,25 +375,13 @@ namespace tekken4_online_result
                "  \"reason\": " << jsonString(s.reason) << ",\n"
                "  \"reason_detail\": " << jsonString(s.detail) << "\n}\n";
 
-        // Write beside the destination, then replace it. A failed replacement
-        // leaves the previous report intact and retains the temporary file.
-        const std::string temporary = r.path + ".tmp";
-        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-        file << out.str();
-        file.close();
-        if (!file)
-        {
-            std::fprintf(stderr, "[T4 result] cannot write %s\n", temporary.c_str());
-            return false;
-        }
-#ifdef _WIN32
-        const bool replaced = MoveFileExA(temporary.c_str(), r.path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-        const bool replaced = std::rename(temporary.c_str(), r.path.c_str()) == 0;
-#endif
-        if (!replaced)
-            std::fprintf(stderr, "[T4 result] cannot replace %s (temporary retained)\n", r.path.c_str());
-        return replaced;
+        // The text is complete here; the file thread puts it on disk (in the order queued).
+        Io &x = io();
+        std::lock_guard<std::mutex> lk(x.mu);
+        ioStartLocked(x);
+        x.queue.emplace_back(r.path, out.str());
+        x.work.notify_all();
+        return true;
     }
 
     // The file a session-level change belongs in: the newest match's (the only one in a one-match session).
@@ -287,6 +428,7 @@ namespace tekken4_online_result
                     write(r);
             }
         writeLatest();
+        drain(3000); // the process is ending: nothing may stay in the queue
     }
 
     inline void configure(int slot)
@@ -433,62 +575,30 @@ namespace tekken4_online_result
         return true;
     }
 
-    // {"index": k, "match": "<id>"}; the id is letters, digits, '-' and '_' only (it goes into a file as it is).
-    inline bool parseNext(const std::string &text, uint32_t *index, std::string *matchId)
-    {
-        const size_t ik = text.find("\"index\"");
-        const size_t mk = text.find("\"match\"");
-        if (ik == std::string::npos || mk == std::string::npos)
-            return false;
-        size_t p = text.find(':', ik);
-        if (p == std::string::npos)
-            return false;
-        const unsigned long k = std::strtoul(text.c_str() + p + 1u, nullptr, 10);
-        p = text.find(':', mk);
-        const size_t q0 = p == std::string::npos ? p : text.find('"', p);
-        const size_t q1 = q0 == std::string::npos ? q0 : text.find('"', q0 + 1u);
-        if (q1 == std::string::npos || k < 2u || k > 64u)
-            return false;
-        const std::string id = text.substr(q0 + 1u, q1 - q0 - 1u);
-        if (id.empty() || id.size() > 64u)
-            return false;
-        for (unsigned char c : id)
-            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_'))
-                return false;
-        *index = static_cast<uint32_t>(k);
-        *matchId = id;
-        return true;
-    }
-
-    // Reads <stem>-next<ext>. Host file I/O only, no game state: call it from live frame boundaries. True when a
-    // new name was taken.
+    // The launcher's <stem>-next<ext>, read by the file thread four times a second from the first call on. No disk
+    // access and no game state here: call it from live frame boundaries. True when a new name was taken.
     inline bool readNext(uint32_t *index = nullptr, std::string *matchId = nullptr)
     {
         State &s = state();
         if (!enabled() || s.ended)
             return false;
-        std::string text;
-#ifdef _WIN32
-        // Shared for delete as well: the launcher replaces the file while the game may be reading it.
-        const HANDLE h = CreateFileA(nextPath(s.path).c_str(), GENERIC_READ,
-                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                                     FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE)
-            return false;
-        char buffer[512];
-        DWORD got = 0;
-        if (ReadFile(h, buffer, sizeof buffer, &got, nullptr))
-            text.assign(buffer, got);
-        CloseHandle(h);
-#else
-        std::ifstream in(nextPath(s.path), std::ios::binary);
-        std::ostringstream all;
-        all << in.rdbuf();
-        text = all.str().substr(0, 512);
-#endif
         uint32_t k = 0;
         std::string id;
-        if (!parseNext(text, &k, &id) || !assign(k, id))
+        {
+            Io &x = io();
+            std::lock_guard<std::mutex> lk(x.mu);
+            if (x.nextFile.empty())
+            {
+                x.nextFile = nextPath(s.path);
+                ioStartLocked(x);
+            }
+            if (!x.haveNext)
+                return false;
+            x.haveNext = false;
+            k = x.nextIndex;
+            id = x.nextId;
+        }
+        if (!assign(k, id))
             return false;
         if (index)
             *index = k;
