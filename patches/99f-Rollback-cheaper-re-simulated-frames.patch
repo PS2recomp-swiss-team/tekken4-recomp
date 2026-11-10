@@ -1,0 +1,608 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: t5dr <t5dr@users.noreply.github.com>
+Date: Tue, 10 Nov 2026 12:00:00 +0100
+Subject: [PATCH 103/103] Rollback: cheaper re-simulated frames (VU1 data
+ UNPACKs kept aside, MSCNT cut, VU1 queue sync shortcut, EE timer checkpoints
+ summed)
+
+Netplay (resim-015). A re-simulated (rollback) frame cost ~85-90 % of a live frame on the EE thread. Host work in it
+that only feeds the picture, or that can be done less often with the same result:
+
+- CutVuData (new cut, set by the Tekken 4 driver for re-simulated frames): VIF1 UNPACKs into VU1 data memory are kept
+  aside (VIF registers + source bytes) instead of written. Before anything can see VU1 data memory (getVU1Data(): VU1
+  runs, snapshot capture/restore, hash; EE loads/stores through mapVuMemory; the first VIF1 transfer of a frame
+  without the cut) the kept ones are written in order, skipping each one whose qwords are all overwritten by a later
+  whole-qword UNPACK: the memory ends up byte for byte as with every UNPACK written. ROW is updated at once (mode 2 with
+  a partial vector, which reads VU1 memory for ROW, writes everything kept and runs as before). In fights 0.8-1.7 % of
+  the kept UNPACKs are written. PS2X_RB_VUDATA_VERIFY=1 writes every kept UNPACK into a copy as well and compares at
+  each flush ([vudata] VERIFY MISMATCH on stderr).
+- CutMscnt (new cut): with CutVu1, MSCNT does not run the VU1 either (MSCAL was cut, MSCNT continued a stale program:
+  lifted VU1 code + XGKICK GS packets in every re-simulated frame). VU1 registers are not part of the hash.
+- ps2_vu1_async::sync(): when neither queue head moved since a sync found both queues empty, return without touching
+  the tails (every UNPACK/MSCAL of a cut frame synced).
+- EE timers: checkpoints are summed (m_eeTimerDebt, the existing patch-15 field) until the checkpoint that reaches the
+  next compare/overflow interrupt (m_eeTimerLimit, exact EE cycles, recomputed after every apply and every timer
+  register write; patch 15's batching left it stale after writes) or a timer register read/write or a device-state
+  save (snapshot/hash) flushes them. Counts, flags, remainders and the interrupt checkpoint are those of one update per
+  checkpoint; cyclesUntilNextEeTimerInterrupt() returns limit - debt. PS2X_EE_TIMER_VERIFY=1 runs the per-checkpoint
+  update on a shadow copy and compares the interrupt mask at every checkpoint and the timers at every apply/flush.
+  PS2X_EE_TIMER_BATCH=0: per checkpoint as before.
+
+TEKKEN4_RB_RESIM_FAST=0 turns all of it off (the driver then sets the old cut set).
+---
+ ps2xRuntime/include/runtime/ps2_memory.h      |  51 ++++++-
+ .../include/runtime/ps2_rollback_cuts.h       |  11 ++
+ ps2xRuntime/src/lib/ps2_memory.cpp            | 120 +++++++++++++++-
+ ps2xRuntime/src/lib/ps2_rollback.cpp          |  10 ++
+ ps2xRuntime/src/lib/ps2_runtime.cpp           |   4 +
+ ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp  | 131 +++++++++++++++++-
+ ps2xRuntime/src/lib/ps2_vu1_async.cpp         |  16 +++
+ 7 files changed, 332 insertions(+), 11 deletions(-)
+
+diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
+index 91451a8..ce305b4 100644
+--- a/ps2xRuntime/include/runtime/ps2_memory.h
++++ b/ps2xRuntime/include/runtime/ps2_memory.h
+@@ -13,6 +13,7 @@
+ #include <mutex>
+ 
+ #include "gs/ps2_gif_arbiter.h"
++#include "runtime/ps2_vu1_async.h"
+ #endif
+ #if defined(_MSC_VER)
+ #include <intrin.h>
+@@ -363,6 +364,15 @@ public:
+     uint32_t applyEeTimerTicks(uint64_t eeCycles) noexcept;
+     // Guest timer reads and writes must see counts from every checkpoint, including ones that were batched.
+     void flushEeTimerDebt() noexcept;
++    // resim-015: checkpoints are summed (m_eeTimerDebt) until the next timer interrupt is due (m_eeTimerLimit, exact
++    // EE cycles) or anything reads/writes/saves the timers, then applied at once: the same counts, flags and interrupt
++    // checkpoints as one update per checkpoint (TEKKEN4_RB_RESIM_FAST=0: one per checkpoint as before).
++    // PS2X_EE_TIMER_VERIFY=1 runs the one-per-checkpoint update on a copy beside it and compares.
++    struct EeTimerBatchStats
++    {
++        uint64_t calls = 0, applies = 0, verifyChecks = 0, verifyMismatches = 0;
++    };
++    static EeTimerBatchStats eeTimerBatchStats() noexcept;
+ 
+     using GifPacketCallback = std::function<void(const uint8_t *, uint32_t)>;
+     void setGifPacketCallback(GifPacketCallback cb) { m_gifPacketCallback = std::move(cb); }
+@@ -375,8 +385,28 @@ public:
+ 
+     uint8_t *getVU1Code() { return m_vu1Code; }
+     const uint8_t *getVU1Code() const { return m_vu1Code; }
+-    uint8_t *getVU1Data() { return m_vu1Data; }
+-    const uint8_t *getVU1Data() const { return m_vu1Data; }
++    // Every reader of VU1 data memory goes through here: UNPACKs kept aside in a CutVuData frame are written first.
++    uint8_t *getVU1Data()
++    {
++        if (!m_vu1Deferred.empty())
++            flushDeferredVu1Unpacks();
++        return m_vu1Data;
++    }
++    const uint8_t *getVU1Data() const
++    {
++        if (!m_vu1Deferred.empty())
++            flushDeferredVu1Unpacks();
++        return m_vu1Data;
++    }
++    // CutVuData (ps2_rollback_cuts.h): writes the UNPACKs kept aside whose bytes are not all overwritten by a later
++    // one, in their order. No-op when none are kept.
++    void flushDeferredVu1Unpacks() const;
++    struct DeferredVu1Stats
++    {
++        uint64_t kept = 0, written = 0, keptBytes = 0, flushes = 0;
++        uint64_t verified = 0, verifyMismatches = 0; // PS2X_RB_VUDATA_VERIFY=1
++    };
++    static DeferredVu1Stats deferredVu1Stats() noexcept;
+     uint8_t *getVU0Code() { return m_vu0Code; }
+     const uint8_t *getVU0Code() const { return m_vu0Code; }
+     uint8_t *getVU0Data() { return m_vu0Data; }
+@@ -516,6 +546,11 @@ public:
+     uint64_t m_eeTimerDebt = 0;
+     uint64_t m_eeTimerLimit = 1;
+     uint32_t m_latchedTimerIrq = 0;
++    static uint32_t applyEeTimerTicksTo(std::array<EeTimer, 4> &timers, uint64_t eeCycles) noexcept;
++    uint64_t nextEeTimerEventCycles() const noexcept; // from the applied state (no debt)
++    void refreshEeTimerLimit() noexcept;             // after a flush or a timer register write (debt 0)
++    void verifyEeTimers(const char *where) noexcept;  // PS2X_EE_TIMER_VERIFY: shadow == timers (debt 0)
++    std::array<EeTimer, 4> m_eeTimerShadow{};
+     bool m_gifFqcPending = false;
+     bool tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr);
+     bool processSprToChain(uint32_t chcr);
+@@ -535,6 +570,18 @@ public:
+     uint32_t m_mfifoWaitingChannel = 0u;
+     // Reused across drains. clear() keeps the capacity so a fight does not reallocate the VIF packet.
+     std::vector<uint8_t> m_mfifoPacket;
++    // CutVuData: UNPACKs into VU1 data memory not written yet (with the VIF registers they read and their source
++    // bytes). Host-side only: flushed before anything reads VU1 data memory, so never part of a snapshot or hash.
++    struct DeferredVu1Unpack
++    {
++        ps2_vu1_async::Vif1Unpack u;
++        uint32_t offset = 0, bytes = 0;
++    };
++    mutable std::vector<DeferredVu1Unpack> m_vu1Deferred;
++    mutable std::vector<uint8_t> m_vu1DeferredBytes;
++    // PS2X_RB_VUDATA_VERIFY=1: every kept UNPACK is also written at once into this copy of VU1 data memory (the old
++    // path); each flush compares the memory with it.
++    mutable std::vector<uint8_t> m_vu1DeferredShadow;
+ };
+ 
+ #endif // !PS2X_GAME_DLL_VIEW
+diff --git a/ps2xRuntime/include/runtime/ps2_rollback_cuts.h b/ps2xRuntime/include/runtime/ps2_rollback_cuts.h
+index e0be9cd..e1cb52b 100644
+--- a/ps2xRuntime/include/runtime/ps2_rollback_cuts.h
++++ b/ps2xRuntime/include/runtime/ps2_rollback_cuts.h
+@@ -31,8 +31,19 @@ namespace ps2_rollback
+         CutIop = 1u << 2,     // IOP frozen: no IOP cycles, sound RPCs answered by the gate (see IopGate)
+         CutPresent = 1u << 3, // the presenter keeps showing the last live frame (no latch on vsync ticks)
+         CutVu1 = 1u << 4,     // EXPERIMENT: VU1 microprograms (MSCAL) not run; VU1 data/regs then differ
++        // Re-simulated frames only (Tekken 4 resim-015; never set by run-ahead):
++        CutMscnt = 1u << 5,   // with CutVu1: MSCNT (continue a stopped microprogram) is not run either
++        CutVuData = 1u << 6,  // VIF1 UNPACKs into VU1 data memory are kept aside instead of written; before anything
++                              // can see VU1 data memory (VU1 run, EE access, snapshot, hash, a frame without this cut)
++                              // the ones whose bytes survive are written in order: the memory ends up byte for byte as
++                              // if every UNPACK had been written. The ROW register is updated at once.
+     };
+ 
++    // TEKKEN4_RB_RESIM_FAST=0: the resim-015 changes off (no CutMscnt/CutVuData from the Tekken 4 driver, VU1 queue
++    // sync without its empty-queue shortcut, EE timers updated at every checkpoint instead of summed up to the next
++    // timer interrupt or access), for A/B runs with one exe. Read once.
++    bool resimFast() noexcept;
++
+     // Host time per subsystem on the executor thread (rollback profiling; off unless a driver turns it on).
+     struct HostProfile
+     {
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 51d5acc..51ea75d 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -2,6 +2,7 @@
+ #include "runtime/ps2_address.h"
+ #include "runtime/gs/gs_frontend.h"
+ #include "runtime/ps2_vu1_async.h"
++#include "runtime/ps2_rollback_cuts.h"
+ #include "ps2_log.h"
+ #include <atomic>
+ #include <cstdio>
+@@ -540,18 +541,49 @@ bool PS2Memory::initialize(size_t ramSize)
+ void PS2Memory::resetEeTimers() noexcept
+ {
+     m_eeTimers = {};
++    m_eeTimerShadow = {};
+     m_eeTimerDebt = 0;
+     m_eeTimerLimit = 1;
+     m_latchedTimerIrq = 0;
+     m_gifFqcPending = false;
+ }
+ 
++namespace
++{
++    // resim-015 (see ps2_memory.h, flushEeTimerDebt): EE timer checkpoints summed up to the next interrupt.
++    bool eeTimerBatchOn() noexcept
++    {
++        static const bool on = []
++        {
++            const char *env = std::getenv("PS2X_EE_TIMER_BATCH");
++            return ps2_rollback::resimFast() && !(env && env[0] == '0');
++        }();
++        return on;
++    }
++    const bool g_eeTimerVerify = []
++    {
++        const char *env = std::getenv("PS2X_EE_TIMER_VERIFY");
++        return env && env[0] == '1';
++    }();
++    PS2Memory::EeTimerBatchStats g_eeTimerBatch;
++}
++
++PS2Memory::EeTimerBatchStats PS2Memory::eeTimerBatchStats() noexcept
++{
++    return g_eeTimerBatch;
++}
++
+ uint32_t PS2Memory::applyEeTimerTicks(uint64_t eeCycles) noexcept
++{
++    return applyEeTimerTicksTo(m_eeTimers, eeCycles);
++}
++
++uint32_t PS2Memory::applyEeTimerTicksTo(std::array<EeTimer, 4> &timers, uint64_t eeCycles) noexcept
+ {
+     uint32_t interruptMask = 0u;
+-    for (size_t index = 0; index < m_eeTimers.size(); ++index)
++    for (size_t index = 0; index < timers.size(); ++index)
+     {
+-        EeTimer &timer = m_eeTimers[index];
++        EeTimer &timer = timers[index];
+         if ((timer.mode & kEeTimerModeCue) == 0u)
+         {
+             continue;
+@@ -611,17 +643,45 @@ uint32_t PS2Memory::applyEeTimerTicks(uint64_t eeCycles) noexcept
+     return interruptMask;
+ }
+ 
++void PS2Memory::refreshEeTimerLimit() noexcept
++{
++    const uint64_t next = nextEeTimerEventCycles();
++    m_eeTimerLimit = (next == std::numeric_limits<uint64_t>::max()) ? next : std::max<uint64_t>(1u, next);
++}
++
++void PS2Memory::verifyEeTimers(const char *where) noexcept
++{
++    ++g_eeTimerBatch.verifyChecks;
++    for (size_t i = 0; i < m_eeTimers.size(); ++i)
++    {
++        const EeTimer &a = m_eeTimers[i], &b = m_eeTimerShadow[i];
++        if (a.count != b.count || a.mode != b.mode || a.compare != b.compare || a.hold != b.hold ||
++            a.clockRemainder != b.clockRemainder)
++        {
++            if (g_eeTimerBatch.verifyMismatches++ < 20u)
++                std::fprintf(stderr, "[ee-timer] VERIFY MISMATCH (%s) timer %zu: count %x/%x mode %x/%x rem %llu/%llu\n",
++                             where, i, a.count, b.count, a.mode, b.mode,
++                             static_cast<unsigned long long>(a.clockRemainder),
++                             static_cast<unsigned long long>(b.clockRemainder));
++            m_eeTimerShadow = m_eeTimers;
++            return;
++        }
++    }
++}
++
+ void PS2Memory::flushEeTimerDebt() noexcept
+ {
+     if (m_eeTimerDebt == 0u)
+         return;
++    // Batched: the debt never reaches the next interrupt (that checkpoint applies it), so no IRQ is found here.
+     const uint32_t mask = applyEeTimerTicks(m_eeTimerDebt);
+     m_eeTimerDebt = 0;
+-    const uint64_t next = cyclesUntilNextEeTimerInterrupt();
+-    m_eeTimerLimit = (next == std::numeric_limits<uint64_t>::max()) ? next : std::max<uint64_t>(1u, next);
++    refreshEeTimerLimit();
+     g_gtStats.noteFlush(mask);
+     if (mask != 0u)
+         m_latchedTimerIrq |= mask;
++    if (g_eeTimerVerify)
++        verifyEeTimers("flush");
+ }
+ 
+ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+@@ -642,8 +702,36 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+         m_gifFqcPending = false;
+     }
+ 
+-    // Ticks are applied on every call: batching them up to the next compare/overflow broke the EE Timer2
+-    // compare-IRQ tests (patch 15 review), so m_eeTimerDebt stays 0 and flushEeTimerDebt has nothing to do.
++    if (eeTimerBatchOn())
++    {
++        // resim-015: the checkpoints are summed until the one that reaches the next compare/overflow interrupt
++        // (m_eeTimerLimit, exact EE cycles: refreshEeTimerLimit after every apply and every timer register write);
++        // that checkpoint applies the whole sum: counts, flags and the interrupt checkpoint as per-checkpoint updates.
++        // (Patch 15's batching left the limit stale after timer register writes; flushes are before reads/writes.)
++        ++g_eeTimerBatch.calls;
++        m_eeTimerDebt += eeCycles;
++        uint32_t interruptMask = m_latchedTimerIrq;
++        m_latchedTimerIrq = 0u;
++        if (m_eeTimerDebt >= m_eeTimerLimit)
++        {
++            ++g_eeTimerBatch.applies;
++            interruptMask |= applyEeTimerTicks(m_eeTimerDebt);
++            m_eeTimerDebt = 0;
++            refreshEeTimerLimit();
++        }
++        if (g_eeTimerVerify)
++        {
++            const uint32_t reference = applyEeTimerTicksTo(m_eeTimerShadow, eeCycles);
++            if (reference != interruptMask && g_eeTimerBatch.verifyMismatches++ < 20u)
++                std::fprintf(stderr, "[ee-timer] VERIFY MISMATCH interrupt mask %x (per checkpoint %x)\n", interruptMask,
++                             reference);
++            if (m_eeTimerDebt == 0u)
++                verifyEeTimers("apply");
++        }
++        g_gtStats.noteTimer(eeCycles, interruptMask);
++        return interruptMask;
++    }
++    // TEKKEN4_RB_RESIM_FAST=0 / PS2X_EE_TIMER_BATCH=0: ticks applied on every call.
+     m_eeTimerDebt += eeCycles;
+     uint32_t interruptMask = m_latchedTimerIrq;
+     m_latchedTimerIrq = 0u;
+@@ -654,6 +742,15 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+ }
+ 
+ uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() const noexcept
++{
++    // Batched checkpoints not applied yet: the limit was exact when the debt was 0, so the event is limit - debt
++    // cycles away (always >= 1: a checkpoint reaching the limit applies the debt).
++    if (m_eeTimerDebt != 0u)
++        return m_eeTimerLimit == std::numeric_limits<uint64_t>::max() ? m_eeTimerLimit : m_eeTimerLimit - m_eeTimerDebt;
++    return nextEeTimerEventCycles();
++}
++
++uint64_t PS2Memory::nextEeTimerEventCycles() const noexcept
+ {
+     uint64_t nearest = std::numeric_limits<uint64_t>::max();
+     for (const EeTimer &timer : m_eeTimers)
+@@ -738,7 +835,10 @@ const uint8_t *PS2Memory::mapVuMemory(uint32_t physAddr, uint32_t size, uint32_t
+     }
+     const uint8_t *vu1Data = mapRange(PS2_VU1_DATA_BASE, PS2_VU1_DATA_SIZE, m_vu1Data);
+     if (vu1Data)
++    {
++        flushDeferredVu1Unpacks(); // the EE reads/writes VU1 data memory: UNPACKs kept aside are written first
+         ps2_vu1_async::sync();
++    }
+     return vu1Data;
+ }
+ 
+@@ -1337,6 +1437,10 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+         default:
+             return false;
+         }
++        if (eeTimerBatchOn())
++            refreshEeTimerLimit(); // the debt is 0 here (flushed above): next interrupt from the written state
++        if (g_eeTimerVerify)
++            m_eeTimerShadow = m_eeTimers; // the per-checkpoint copy gets the same write
+         return true;
+     }
+ 
+@@ -3222,6 +3326,7 @@ void PS2Memory::saveDeviceState(PS2DeviceState &out)
+         std::lock_guard<std::mutex> lock(m_completedDmacMutex);
+         out.completedDmacCauses = m_completedDmacCauses;
+     }
++    flushEeTimerDebt(); // snapshots and hashes see the timers as after per-checkpoint updates
+     for (size_t i = 0; i < 4u; ++i)
+     {
+         out.timers[i] = PS2DeviceState::Timer{m_eeTimers[i].count, m_eeTimers[i].mode, m_eeTimers[i].compare,
+@@ -3269,6 +3374,9 @@ void PS2Memory::loadDeviceState(const PS2DeviceState &in)
+     m_eeTimerDebt = in.eeTimerDebt;
+     m_eeTimerLimit = in.eeTimerLimit;
+     m_latchedTimerIrq = in.latchedTimerIrq;
++    if (m_eeTimerDebt == 0u && eeTimerBatchOn())
++        refreshEeTimerLimit(); // a state saved by a build without batching keeps limit 1
++    m_eeTimerShadow = m_eeTimers;
+     m_gifFqcPending = in.gifFqcPending;
+     m_mfifoDraining = in.mfifoDraining;
+     m_mfifoWaitingChannel = in.mfifoWaitingChannel;
+diff --git a/ps2xRuntime/src/lib/ps2_rollback.cpp b/ps2xRuntime/src/lib/ps2_rollback.cpp
+index 96391ea..e2bdac9 100644
+--- a/ps2xRuntime/src/lib/ps2_rollback.cpp
++++ b/ps2xRuntime/src/lib/ps2_rollback.cpp
+@@ -476,6 +476,16 @@ namespace ps2_rollback
+     std::atomic<uint32_t> g_activeCuts{0u};
+     HostProfile g_hostProfile;
+ 
++    bool resimFast() noexcept
++    {
++        static const bool on = []
++        {
++            const char *env = std::getenv("TEKKEN4_RB_RESIM_FAST");
++            return !(env && env[0] == '0');
++        }();
++        return on;
++    }
++
+     namespace
+     {
+         IopGate *g_iopGate = nullptr;
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 787af37..c152515 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -939,6 +939,10 @@ bool PS2Runtime::syncCoreSubsystems()
+                                          (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
+     m_memory.setVu1MscntCallback([this](uint32_t top, uint32_t itop)
+                                  {
++                                     // re-simulated frame without VU1 (CutVu1 + CutMscnt): as a cut MSCAL
++                                     if ((ps2_rollback::activeCuts() & (ps2_rollback::CutVu1 | ps2_rollback::CutMscnt)) ==
++                                         (ps2_rollback::CutVu1 | ps2_rollback::CutMscnt))
++                                         return;
+                                      R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
+                                      if (!cpuContext)
+                                      {
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index 00632ea..0c67b0a 100644
+--- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
++++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+@@ -2,6 +2,7 @@
+ #include "runtime/ps2_memory.h"
+ #include "runtime/ps2_rollback_cuts.h"
+ #include "runtime/ps2_vu1_async.h"
++#include <cinttypes>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -671,6 +672,100 @@ void ps2_vu1_async::applyVif1Unpack(uint8_t *vu1, const Vif1Unpack &u, const uin
+     }
+ }
+ 
++namespace
++{
++    PS2Memory::DeferredVu1Stats g_deferredVu1Stats;
++    const bool g_vuDataVerify = []
++    {
++        const char *env = std::getenv("PS2X_RB_VUDATA_VERIFY");
++        return env && env[0] == '1';
++    }();
++
++    // VU1 data qword written by write number w of u (as applyVif1Unpack places it).
++    inline uint32_t unpackDestVec(const ps2_vu1_async::Vif1Unpack &u, uint32_t w)
++    {
++        if (u.cl >= u.wl)
++            return (u.vuAddr + (w / u.wl) * u.cl + (w % u.wl)) & 0x3FFu;
++        return (u.vuAddr + w) & 0x3FFu;
++    }
++
++    // True when every qword u writes gets all four lanes from the source, ROW or COL alone (never from the qword's
++    // old bytes): a later such UNPACK makes an earlier write of that qword invisible. Conservative: masks and
++    // partial vectors never count.
++    inline bool unpackWritesWholeQwords(const ps2_vu1_async::Vif1Unpack &u)
++    {
++        if (u.maskEnable || u.cl < u.wl)
++            return false;
++        if (u.vn == 3u)
++            return true; // V4-32/16/8 and V4-5: four lanes decoded
++        return u.vn == 0u && u.vl != 3u; // S-32/16/8: one value in all four lanes
++    }
++}
++
++PS2Memory::DeferredVu1Stats PS2Memory::deferredVu1Stats() noexcept
++{
++    return g_deferredVu1Stats;
++}
++
++void PS2Memory::flushDeferredVu1Unpacks() const
++{
++    const size_t n = m_vu1Deferred.size();
++    if (n == 0u)
++        return;
++    // Backwards: an UNPACK is needed when one of its qwords is not covered by a later whole-qword UNPACK. Then the
++    // needed ones forwards, each with the ROW/COL/MASK it was issued with: the memory ends up as if all were written.
++    uint64_t covered[PS2_VU1_DATA_SIZE / 16u / 64u] = {};
++    std::vector<uint8_t> needed(n, 0u);
++    for (size_t i = n; i-- > 0u;)
++    {
++        const ps2_vu1_async::Vif1Unpack &u = m_vu1Deferred[i].u;
++        bool need = false;
++        for (uint32_t w = 0; w < u.writes && !need; ++w)
++        {
++            const uint32_t q = unpackDestVec(u, w);
++            need = ((covered[q >> 6u] >> (q & 63u)) & 1u) == 0u;
++        }
++        needed[i] = need ? 1u : 0u;
++        if (need && unpackWritesWholeQwords(u))
++            for (uint32_t w = 0; w < u.writes; ++w)
++            {
++                const uint32_t q = unpackDestVec(u, w);
++                covered[q >> 6u] |= 1ull << (q & 63u);
++            }
++    }
++    uint64_t written = 0;
++    for (size_t i = 0; i < n; ++i)
++    {
++        if (!needed[i])
++            continue;
++        const DeferredVu1Unpack &d = m_vu1Deferred[i];
++        uint32_t row[4];
++        std::memcpy(row, d.u.row, sizeof row); // ROW itself was already updated when the UNPACK was issued
++        ps2_vu1_async::applyVif1Unpack(m_vu1Data, d.u, m_vu1DeferredBytes.data() + d.offset, row);
++        ++written;
++    }
++    g_deferredVu1Stats.kept += n;
++    g_deferredVu1Stats.written += written;
++    g_deferredVu1Stats.keptBytes += m_vu1DeferredBytes.size();
++    ++g_deferredVu1Stats.flushes;
++    if (g_vuDataVerify && m_vu1DeferredShadow.size() == PS2_VU1_DATA_SIZE)
++    {
++        ++g_deferredVu1Stats.verified;
++        if (std::memcmp(m_vu1Data, m_vu1DeferredShadow.data(), PS2_VU1_DATA_SIZE) != 0)
++        {
++            uint32_t first = 0u;
++            while (first < PS2_VU1_DATA_SIZE && m_vu1Data[first] == m_vu1DeferredShadow[first])
++                ++first;
++            if (g_deferredVu1Stats.verifyMismatches++ < 20u)
++                std::fprintf(stderr, "[vudata] VERIFY MISMATCH after %zu UNPACKs (%" PRIu64 " written): first byte 0x%x\n",
++                             n, written, first);
++        }
++        m_vu1DeferredShadow.clear();
++    }
++    m_vu1Deferred.clear();
++    m_vu1DeferredBytes.clear();
++}
++
+ void PS2Memory::processVIF1Data(uint32_t srcPhys, uint32_t sizeBytes)
+ {
+     if (sizeBytes == 0u || srcPhys >= PS2_RAM_SIZE)
+@@ -688,6 +783,11 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+     if (sizeBytes == 0u)
+         return;
+     ps2_rollback::ProfileScope profile(ps2_rollback::g_hostProfile.vif1Ns);
++    // CutVuData (re-simulated frames): UNPACKs into VU1 data memory are kept aside (flushDeferredVu1Unpacks).
++    // Outside it nothing may be kept: the first transfer of a frame without the cut writes them first.
++    const bool deferVuData = ps2_rollback::cutActive(ps2_rollback::CutVuData);
++    if (!deferVuData && !m_vu1Deferred.empty())
++        flushDeferredVu1Unpacks();
+ 
+     // A command cut off at the end of the previous transfer continues here: parse it again, whole.
+     std::vector<uint8_t> joined;
+@@ -1011,8 +1111,33 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+                 std::memcpy(u.col, vif1_regs.col, sizeof u.col);
+                 // VU1 worker: the UNPACK is queued with its registers; the EE keeps the ROW register right at once
+                 // (mode 2 adds to ROW; only a full vector makes that independent of the VU1 memory's old lanes).
+-                const bool queued = ps2_vu1_async::active() && (u.mode != 2u || u.vn == 3u);
+-                if (queued)
++                // Kept aside under CutVuData unless it reads VU1 memory to update ROW (mode 2, partial vector): then
++                // everything kept is written first and this one runs as before.
++                const bool keep = deferVuData && (u.mode != 2u || u.vn == 3u);
++                const bool queued = !keep && ps2_vu1_async::active() && (u.mode != 2u || u.vn == 3u);
++                if (keep)
++                {
++                    if (g_vuDataVerify)
++                    {
++                        if (m_vu1Deferred.empty())
++                            m_vu1DeferredShadow.assign(m_vu1Data, m_vu1Data + PS2_VU1_DATA_SIZE);
++                        uint32_t row[4];
++                        std::memcpy(row, u.row, sizeof row);
++                        ps2_vu1_async::applyVif1Unpack(m_vu1DeferredShadow.data(), u, srcBase, row);
++                    }
++                    DeferredVu1Unpack d;
++                    d.u = u;
++                    d.offset = static_cast<uint32_t>(m_vu1DeferredBytes.size());
++                    d.bytes = totalBytes;
++                    m_vu1DeferredBytes.insert(m_vu1DeferredBytes.end(), srcBase, srcBase + totalBytes);
++                    m_vu1Deferred.push_back(d);
++                    if (u.mode == 2u)
++                    {
++                        static uint8_t scratch[PS2_VU1_DATA_SIZE];
++                        ps2_vu1_async::applyVif1Unpack(scratch, u, srcBase, vif1_regs.row);
++                    }
++                }
++                else if (queued)
+                 {
+                     ps2_vu1_async::unpack(u, srcBase, totalBytes);
+                     if (u.mode == 2u)
+@@ -1024,7 +1149,7 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+                 else
+                 {
+                     ps2_vu1_async::syncForFallback();
+-                    ps2_vu1_async::applyVif1Unpack(m_vu1Data, u, srcBase, vif1_regs.row);
++                    ps2_vu1_async::applyVif1Unpack(getVU1Data(), u, srcBase, vif1_regs.row); // kept ones first
+                 }
+             }
+             pos += totalBytes;
+diff --git a/ps2xRuntime/src/lib/ps2_vu1_async.cpp b/ps2xRuntime/src/lib/ps2_vu1_async.cpp
+index 54d8859..b1733a2 100644
+--- a/ps2xRuntime/src/lib/ps2_vu1_async.cpp
++++ b/ps2xRuntime/src/lib/ps2_vu1_async.cpp
+@@ -205,6 +205,9 @@ namespace ps2_vu1_async
+             bool split = false;
+             Hooks hooks;
+             Stats stats; // EE side
++            // Heads of both queues when the last sync() saw them empty (TEKKEN4_RB_RESIM_FAST): unchanged heads =
++            // nothing published since, so the queues are still empty and sync() returns without touching the tails.
++            uint64_t vu1SyncedHead = ~0ull, gsSyncedHead = ~0ull;
+         };
+ 
+         State *g_s = nullptr;
+@@ -435,9 +438,22 @@ namespace ps2_vu1_async
+             return;
+         State &s = *g_s;
+         ++s.stats.syncs;
++        // Only this thread publishes to the VU1 queue, and only the VU1 worker (running that queue) or this thread to
++        // the GS queue: when neither head moved since a sync emptied both, both are still empty.
++        const bool fast = ps2_rollback::resimFast();
++        const uint64_t vu1Head = s.vu1.head.load(std::memory_order_relaxed);
++        if (fast && vu1Head == s.vu1SyncedHead &&
++            (!s.split || s.gs.head.load(std::memory_order_acquire) == s.gsSyncedHead))
++            return;
+         uint64_t waited = s.vu1.drain(); // the VU1 worker forwards GS packets before it moves past them
++        uint64_t gsHead = ~0ull;
+         if (s.split)
++        {
++            gsHead = s.gs.head.load(std::memory_order_acquire); // final: the VU1 queue is empty now
+             waited += s.gs.drain();
++        }
++        s.vu1SyncedHead = vu1Head;
++        s.gsSyncedHead = gsHead;
+         if (waited)
+         {
+             ++s.stats.syncWaits;
+-- 
+2.55.0.windows.3
+

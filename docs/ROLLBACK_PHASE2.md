@@ -79,6 +79,9 @@ work it causes ~3-4 %.
 - **tail** (`TEKKEN4_RB_CUT_TAIL=1`): the last re-simulated frame runs with draw and VU1 (T5's cut tail): the game
   flips to the picture drawn in the previous frame, so the first live frame after a rollback shows the corrected
   timeline. Without it the mispredicted picture would stay one frame.
+- **mscnt**, **vudata** (resim-015, patch 99f, default on, docs/PERF.md "2026-11-10 (resim-015)"): MSCNT is cut with
+  the VU1 too; VIF1 UNPACKs into VU1 data memory are kept aside and only the ones whose bytes survive are written
+  before anything reads that memory (byte-identical VU1 memory, `PS2X_RB_VUDATA_VERIFY=1`). Off: `TEKKEN4_RB_RESIM_FAST=0`.
 
 ### Idle loop
 

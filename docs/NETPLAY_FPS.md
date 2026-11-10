@@ -108,6 +108,12 @@ pairs each, p99 39-180 vs 76-117 ms, no consistent change under this GPU load, a
 6 ms earlier (more input latency). `TEKKEN4_NET_DEFER_RESIM_FLUSH=1`: removes only the replay flushes; the live
 flushes still stalled 0.4-1.4 s.
 
+**Update (resim-015, patch 99f, docs/PERF.md "2026-11-10 (resim-015)"):** VIF1 UNPACKs into VU1 data memory kept
+aside in re-simulated frames (only the 0.8-1.7 % whose bytes survive are written), MSCNT cut with the VU1, VU1 queue
+syncs and EE timer updates done only when needed: resim 90-94 % -> 78-82 % of a live frame (-13 to -15 % cycles),
+RTT 150 pair p99 24.6 -> 22.4 ms, frames >25 ms 2.2 -> 0.1 %; same game (0 mismatches, NETHASH equal to integ-015).
+`TEKKEN4_RB_RESIM_FAST=0` = old.
+
 **Next (biggest first):** (1) re-simulation cost: resim is ~85 % of a live frame, so at RTT 120-150 with delay 2
 every rollback overruns the frame; candidates: skip VIF1 unpacks into VU1 memory in VU1-cut frames (~5 %, needs a
 picture check of the first live frame after a rollback), cheaper EE timer/checkpoint work, or delay 3 above

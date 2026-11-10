@@ -24,6 +24,12 @@
 //                          (sound RPCs answered from the live frames' log, async IOP->EE writes replayed by EE cycle),
 //                          present = the presenter keeps the last live frame, vu1 = no VU1 microprogram runs (VU1
 //                          data memory is then output state and left out of the hash unless TEKKEN4_RB_HASHVU1=1).
+//                          Also (resim-015, patch 99f, docs/PERF.md "resim-015"): mscnt = no VU1 MSCNT either (with vu1),
+//                          vudata = VIF1 UNPACKs into VU1 data memory kept aside and only the ones whose bytes survive
+//                          written before anything reads that memory; both in the default unless TEKKEN4_RB_RESIM_FAST=0
+//                          (which also turns off the runtime's VU1-sync shortcut and EE timer batching of patch 99f).
+//                          TEKKEN4_RB_RESIM_AB=1: every other rollback / test cycle without mscnt and vudata (A/B in one
+//                          process; the cut column of rb_frames.log shows which).
 //                          TEKKEN4_RB_CUT_TAIL=<n> (default 1, in netplay 0):
 //                          the last n re-simulated frames draw again (the picture the next vblank shows).
 // TEKKEN4_RB_SND           what a frozen-IOP RPC does when the re-simulated call differs from the logged one:
@@ -286,6 +292,7 @@ namespace tekken4_rollback
         bool iopState = false;   // TEKKEN4_RB_IOPSTATE / netplay: the IOP is in every snapshot
         bool audioTimeline = false; // TEKKEN4_RB_AUDIO_TIMELINE: host output only, independent of render cuts
         bool frameHash = true;   // TEKKEN4_RB_FRAMEHASH
+        bool resimAb = false;    // TEKKEN4_RB_RESIM_AB: every other rollback without the resim-015 cuts
         uint64_t hashEvery = 0;  // NETHASH every N frames (netplay; measure with TEKKEN4_NET_HASH_EVERY)
     };
 
@@ -464,6 +471,7 @@ namespace tekken4_rollback
 #ifdef TEKKEN4_NETPLAY
     bool npPadInput(int port, uint16_t &buttons, uint8_t (&axes)[4]); // netplay section below
     bool npResimulating(uint64_t *liveFrame);
+    uint64_t npRollbackCount();
 #endif
 
     bool padProvider(int port, uint16_t &buttons, uint8_t (&axes)[4])
@@ -918,9 +926,22 @@ namespace tekken4_rollback
         if (!resim)
             return 0;
         uint32_t cuts = g_cfg.cuts;
+        // TEKKEN4_RB_RESIM_AB=1 (measurement): odd test cycles / rollbacks run with the cut set from before resim-015,
+        // so one process measures both under the same load (the cut column of rb_frames.log tells them apart)
+        if (g_cfg.resimAb)
+        {
+            uint64_t episode = g_cfg.mode == Mode::Test ? g_test.cycle : g_net.rollbacks;
+#ifdef TEKKEN4_NETPLAY
+            if (g_cfg.mode == Mode::Net)
+                episode = npRollbackCount();
+#endif
+            if (episode & 1u)
+                cuts &= ~static_cast<uint32_t>(ps2_rollback::CutMscnt | ps2_rollback::CutVuData);
+        }
         // frame g_frame ends at boundary g_frame+1; the last cutTail frames before the target draw again
         if (tailAllowed && g_frame + g_cfg.cutTail >= target)
-            cuts &= ~static_cast<uint32_t>(ps2_rollback::CutDraw | ps2_rollback::CutUpload | ps2_rollback::CutVu1);
+            cuts &= ~static_cast<uint32_t>(ps2_rollback::CutDraw | ps2_rollback::CutUpload | ps2_rollback::CutVu1 |
+                                           ps2_rollback::CutMscnt | ps2_rollback::CutVuData);
         return cuts;
     }
 
@@ -1549,6 +1570,11 @@ namespace tekken4_rollback
                 k.ram = std::move(job.ram);
             }
         }
+    }
+
+    uint64_t npRollbackCount()
+    {
+        return g_np.rollbacks;
     }
 
     bool npResimulating(uint64_t *liveFrame)
@@ -3566,6 +3592,19 @@ namespace tekken4_rollback
             std::fprintf(g_log, "WAKES after %" PRIu64 " wall frames:%s\n", g_wallFrames, wakes.c_str());
             std::fprintf(g_log, "COST ee ms per executed frame by pass:%s\n", costText().c_str());
             std::fprintf(g_log, "IOP %s\n", iopText().c_str());
+            if (g_cfg.cuts & ps2_rollback::CutVuData)
+            {
+                const PS2Memory::DeferredVu1Stats v = PS2Memory::deferredVu1Stats();
+                std::fprintf(g_log, "VUDATA unpacks kept %" PRIu64 " written %" PRIu64 " (%.1f%%), %" PRIu64
+                                    " KB kept, %" PRIu64 " flushes, verified %" PRIu64 " mismatches %" PRIu64 "\n",
+                             v.kept, v.written, v.kept ? 100.0 * static_cast<double>(v.written) / v.kept : 0.0,
+                             v.keptBytes / 1024u, v.flushes, v.verified, v.verifyMismatches);
+            }
+            if (const PS2Memory::EeTimerBatchStats t = PS2Memory::eeTimerBatchStats(); t.calls != 0u)
+                std::fprintf(g_log, "EETIMER checkpoints %" PRIu64 " applied %" PRIu64 " (%.2f%%), verified %" PRIu64
+                                    " mismatches %" PRIu64 "\n",
+                             t.calls, t.applies, 100.0 * static_cast<double>(t.applies) / static_cast<double>(t.calls),
+                             t.verifyChecks, t.verifyMismatches);
         }
 #ifdef TEKKEN4_NETPLAY
         // Use the state AFTER npBoundary: the restore boundary may start replay, and the catch-up boundary
@@ -3818,7 +3857,19 @@ namespace tekken4_rollback
                     g_cfg.cuts |= ps2_rollback::CutPresent;
                 else if (item == "vu1")
                     g_cfg.cuts |= ps2_rollback::CutVu1;
+                else if (item == "mscnt")
+                    g_cfg.cuts |= ps2_rollback::CutMscnt;
+                else if (item == "vudata")
+                    g_cfg.cuts |= ps2_rollback::CutVuData;
             }
+        }
+        else if (ps2_rollback::resimFast())
+        {
+            // resim-015: no VU1 run at all in a re-simulated frame (MSCNT too) and no VU1 data memory writes that a
+            // later UNPACK overwrites before anything reads it. TEKKEN4_RB_RESIM_FAST=0: the cut set before it.
+            if (g_cfg.cuts & ps2_rollback::CutVu1)
+                g_cfg.cuts |= ps2_rollback::CutMscnt;
+            g_cfg.cuts |= ps2_rollback::CutVuData;
         }
         // IOP in the state: re-simulated frames run it, so no IOP cut (and no gate, below)
         if (g_cfg.iopState)
@@ -3834,6 +3885,8 @@ namespace tekken4_rollback
         // 100: fight 48 -> 55 fps, displayed p99 ~115 -> ~75 ms (docs/ROLLBACK_PHASE3B.md). TEKKEN4_RB_CUT_TAIL=1: as before.
         if (g_cfg.mode == Mode::Net)
             g_cfg.cutTail = 0;
+        if (const char *ab = std::getenv("TEKKEN4_RB_RESIM_AB"))
+            g_cfg.resimAb = parseNumber(ab) != 0;
         if (const char *tail = std::getenv("TEKKEN4_RB_CUT_TAIL"))
             g_cfg.cutTail = parseNumber(tail);
         if (const char *snd = std::getenv("TEKKEN4_RB_SND"))

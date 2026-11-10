@@ -351,3 +351,74 @@ Stand-in as in step 1 (affinity 0x0F + slow_core 58 %), Parking, exe `rt_new` (0
 - Run-to-run spread is large on this PC (same stand-in, Parking: 52 game f/s in `g2_park_base` against 33 in the step 1 run, other
   load differs), so only interleaved A/B pairs count.
 Left: step 2 (upload/CLUT work above), step 3. Logs: D:\t4-night\perf015\runs\g2_park_base, g2_park_prof.
+
+## 2026-11-10 (resim-015): cheaper re-simulated frames (patch 99f)
+
+Branch `resim-015` (on integ-015 14e5f66). Problem (docs/NETPLAY_FPS.md 2026-11-10): one re-simulated (rollback) frame
+cost ~85-90 % of a live frame on the EE thread, so a depth-3 rollback adds 13-15 ms. T5DR gets ~27 % by skipping its
+draw entry points; T4's live frame is already lean on the EE thread (VU1 and GS run on workers since patch 89, and
+re-simulated frames already cut GS draws, VU1 MSCAL runs and the presenter), so the rest is mostly work that feeds the
+game state.
+
+**Where a re-simulated frame went** (netplay pair RTT 150, `TEKKEN4_STACKPROF_PASS=resim`, raw samples split by the first
+runtime function on the stack, integ-015 exe): game code 30.5 %, IOP (in the rollback state since phase 3, so it
+re-runs) 12.2 %, EE timer update at every checkpoint 7.5 %, guest branch dispatch 7.0 %, **VIF1 UNPACKs into VU1 data
+memory 6.7 %**, MFIFO tag walk/copy 4.1 %, other checkpoint work 4.0 %, snapshot capture 4.0 %, VIF1 parsing 3.4 % (of it
+**MSCNT still running the VU1**, lifted code + XGKICK, ~2.2 %), DMAC handlers 2.8 %, SPR->MFIFO copy 2.7 %, IO reads
+2.7 %, **VU1 queue syncs 2.6 %**, GS PATH2 packets 2.6 %, idle-loop skip 2.3 %. Picture-only host work left in a cut
+frame: ~14 %; the GS part (2 %) was not cut (its register state carries into the next live frame and the GS frontend is
+not in the snapshot).
+
+**Patch 99f** (runtime + driver; game state unchanged; `TEKKEN4_RB_RESIM_FAST=0` turns all of it off):
+1. `CutVuData` (re-simulated frames): UNPACKs into VU1 data memory are kept aside (VIF registers + source bytes) instead
+   of written. Before anything can see VU1 data memory (VU1 run, EE access, snapshot capture/restore, hash, the first
+   VIF1 transfer of a frame without the cut) they are written in order, skipping each one whose qwords are all
+   overwritten by a later whole-qword UNPACK: the memory is byte for byte what writing every UNPACK gives. ROW is
+   updated at once; mode 2 with a partial vector (ROW reads VU1 memory) writes everything kept and runs as before.
+   In fights only **0.8-1.7 % of the kept UNPACKs are written**. `PS2X_RB_VUDATA_VERIFY=1` checks every flush.
+2. `CutMscnt`: with the VU1 cut, MSCNT does not run the VU1 either (MSCAL was cut, so MSCNT continued a stale program).
+3. `ps2_vu1_async::sync()` returns at once when neither queue head moved since a sync found both empty.
+4. EE timers: checkpoints are summed until the checkpoint that reaches the next compare/overflow interrupt (exact EE
+   cycles, recomputed after every apply and timer register write) or until a timer read/write or a device-state save
+   (snapshot/hash) applies them; counts, flags and interrupt checkpoints as one update per checkpoint
+   (`PS2X_EE_TIMER_VERIFY=1` runs the old update on a copy and compares every checkpoint; `PS2X_EE_TIMER_BATCH=0` off).
+   T4 reads a timer register about once per 2.5 checkpoints, so this saves ~60 % of the updates, not all.
+5. Driver: `TEKKEN4_RB_CUT` knows `mscnt` and `vudata` (default on; off for the drawn tail), `VUDATA` / `EETIMER` lines
+   every 600 frames, `TEKKEN4_RB_RESIM_AB=1` = every other rollback / test cycle with the old cut set (one process
+   measures both; the `cut` column tells them apart).
+
+**Cost, interleaved A/B, same exe** (old = `TEKKEN4_RB_RESIM_FAST=0`; pairs as in NETPLAY_FPS.md: host LPs 16-23,
+joiner 24-31, BelowNormal, sound on, IOP in the state, 3 % loss, jitter 5 ms, Kazuya vs Paul, frames 3300-6000; 2 pairs
+per cell = 4 side-runs; a T5DR game shared the GPU at ~70 %):
+
+| RTT | build | game f/s | frame p50 / p99 / max ms | frames >25 ms | rollbacks/s, depth | resim ms/frame p50 | Mcycles resim / live | resim / live | hash mismatches |
+|---|---|---|---|---|---|---|---|---|---|
+| 60 | old | 60.0 | 16.7 / 18.2 / 21 | 0.0 % | 15.5, 1.11 | 5.0 | 19.8 / 21.1 | 94 % | 0 |
+| 60 | new | 60.0 | 16.7 / 18.1 / 19 | 0.0 % | 16.4, 1.07 | 4.3 | **16.8** / 20.5 | **82 %** | 0 |
+| 150 | old | 59.8 | 16.7 / 24.6 / 418 | 2.2 % | 17.2, 2.81 | 4.7 | 19.6 / 21.7 | 90 % | 0 |
+| 150 | new | 60.0 | 16.9 / **22.4** / 31 | **0.1 %** | 17.3, 2.83 | 4.2 | **17.0** / 21.8 | **78 %** | 0 |
+
+- Re-simulated frame -13 to -15 % EE cycles (~0.5 ms); live frames unchanged (-3 / +0.5 %). Self-test in one process
+  with the cut set alternating per cycle (`TEKKEN4_RB_RESIM_AB=1`, two processes): cut frames 18.90 -> 17.10 and 22.72 ->
+  20.68 Mcycles (-9.5 / -9.0 %) from items 1-2 alone.
+- After the patch (resim profile): UNPACKs 6.7 -> 1.0-1.3 % (the copy), VU1 syncs and MSCNT runs gone, EE timers 7.5 ->
+  4.3 %. Left: game code ~30 %, IOP ~13 %, dispatch ~7 %, capture ~6 %, IO reads 4-6 %, MFIFO/SPR copies ~7 %.
+- Not reached: T5DR's 27 %. What is left feeds the game state (guest code, IOP, timers, DMA); going further needs
+  game-level draw cuts, which change RDRAM packet buffers and EE cycles (both in the netplay hash), so not without a
+  gameplay hash.
+
+**Same game:**
+- Rollback self-test (`TEKKEN4_RB_MODE=test`, `start=2800,every=25,depth=6,mispredict=1`, sound on, IOP in the state,
+  full state hash per boundary vs the first, uncut pass): new cuts 6 runs, 3,947 + 2,274 (alternating) re-simulated
+  frames compared, **0 mismatches**, every restore ok; old mode 0 too.
+- Pairs: 0 hash mismatches between host and joiner in all 13 (RTT 60/150, old and new mode, verify and profile runs);
+  NETHASH (final state every 30th frame) of the 12 pairs of the new exe against a run of the integ-015 exe: **4,866
+  frames compared, 0 differ** (`hashcmp.py`).
+- `PS2X_RB_VUDATA_VERIFY=1`: 7,913 flushes in two pairs + 465 in a self-test, 0 differences. `PS2X_EE_TIMER_VERIFY=1`:
+  ~530 M timer checks (self-test + RTT 60 pair), 0 differences.
+- Picture: self-test with `TEKKEN4_RB_SHOTS` at frames 3300-3420 (121 distinct pictures, 159 shots incl. the live frames
+  right after each test rollback): old exe and new exe identical.
+- Python suite: 183 tests OK (3 skipped).
+
+Logs and scripts (local): `D:\t4-night\w015\resim015` (`runs/`, `abpair.sh`, `abtable.py`, `tools/profcat.py`,
+`tools/passcost.py`).
