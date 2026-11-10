@@ -33,6 +33,78 @@ picture `TEKKEN4_INTERNAL_RES=1440p` + `TEKKEN4_AA=ssaa2+fxaa` (draws at 2880 li
 | Automatic Versus bound | `TEKKEN4_NET_AUTO_VS_END` | **3000**, integer 1..3600 | Logical frame at which the players take over if VS select was not reached (unknown screen). Peers must agree. |
 | Online memory card | `TEKKEN4_NET_CARD` | **session**, shared | Netplay only: session = mc0/mc1 in the game's working folder (an empty card per match); shared = the game folder's card (offline save; both PCs need the same save). Peers must agree. |
 
+## 2026-11-10 (gfx-015): flicker on AMD -- Shinjuku, Building (PS2Recomp patch 99c)
+
+Player report (AMD PCs, owner confirms): walls, reflective door frames, doors, paintings and phone booths flicker or pop
+in on Shinjuku and the Building stage, worse in widescreen; the Building backdrop shows scattered dark dots and
+see-through glass. No AMD card here (the 7950X iGPU drives a monitor, but Windows gives the process the ICD of the
+primary display: an OpenGL context on it was not possible without changing a Windows graphics setting), so the cause
+was found by making this PC behave like another GPU (test hook below) and by finding every place where the picture
+depended on undefined or vendor-specific GL behaviour. Three of them, all in `gs_hw_backend.cpp`:
+
+1. **Depth ties (the walls/doors/booths/HUD flicker).** The fight scenes use Z16 (PSMZ16S, Z values 0..~3,700 here).
+   The game draws many layers at the same Z with ZTST GEQUAL: the stage backdrop over the layer before it, door frames,
+   paintings and glass on their walls, reflection passes, HUD bars and names. On the GS they compare equal (integer Z).
+   The renderer kept depth in a 32-bit float buffer, so who won came from the last bits of the GPU's depth
+   interpolation, which differ between vendors (the 16:9 squeeze changes every triangle's slopes, so likely also which
+   pixels lose -- not measured on AMD).
+   `PS2X_GL_ZBIAS_TEST=<steps>` moves each draw's depth by +-that many Z steps (sign per draw), a stand-in for another
+   GPU's rounding. At 0.005 steps the old renderer changes up to 91,129 of 286,720 pixels of a frame (Building: the
+   backdrop building vanishes; Shinjuku: up to 24,144, the HUD bars, timer and names vanish, lighting passes change);
+   picture: `logs\gfx015\evidence\depth_noise_*.png` (old | old + noise | new + noise). Fix: depth buffers in the GS's
+   format, fixed point (Z16 -> `GL_DEPTH_COMPONENT16`, Z24 -> `GL_DEPTH_COMPONENT24`, Z32 stays 32-bit float): the GPU
+   rounds the incoming depth to the same integer steps before the test, so equal layers are equal on every GPU. The
+   format follows ZBUF.PSM of draws that test or write Z (the game also sets Z24 on HUD draws without a Z test; those
+   leave it alone, else the buffer would be recreated mid-frame). With the fix the same noise changes at most 134
+   (Building) / 203 (Shinjuku) pixels a frame: single pixels where a sloped surface crosses a step, which another GPU
+   only meets when two layers have different vertices. `PS2X_GL_ZFORMAT=float` = old buffers.
+   A first try rounded the depth in the shader (`gl_FragDepth`): same robustness, but it switches off early depth
+   rejection; the 4K fight fell from 39.7 to 18.2 fps. Not used.
+2. **Overlapping triangles in a draw that reads its own target (the dots; likely the see-through glass).** Shader blends with Ad
+   (`Cs*Ad + Cd`: the glass / reflection quads; `Cd*As` decals), DATE, Z in colour memory and sampling the target get
+   one `glTextureBarrier` before the draw. It only makes EARLIER draws visible: a triangle drawn over an earlier
+   triangle of the same batch read an undefined value -- NVIDIA returns the old pixel (the earlier layer is lost), AMD
+   returns garbage. `PS2X_GL_FBREAD_STATS=1`: in fights 30-85 such draws a frame, about one of them with overlaps:
+   on Building the large reflective glass panels of the backdrop (`PS2X_GL_FBREAD_TINT=1` paints them magenta:
+   `logs\gfx015\evidence\overlapping_glass_draws_building.png`, the panel of the player's screenshot), on Shinjuku the bank sign.
+   Fix: those batches are drawn in runs of non-overlapping triangles (separating axis test, shared edges do not count;
+   at most 512 triangles a run) with a barrier between runs; the alpha-test fail pass gets its own barrier.
+   On NVIDIA the bank sign gets its glow back (`logs\gfx015\evidence\sign_overlap_before_after.png`). `PS2X_GL_FBREAD_SPLIT=0` =
+   old single draw.
+3. **Discard before derivatives.** The Z-in-colour and DATE tests discarded before the texture lookup took `dFdx/dFdy`
+   (undefined in a 2x2 quad with a discarded fragment; AMD's compiler ends those lanes): the anisotropic/sharp
+   footprint of neighbouring pixels was garbage there. They now discard after the lookup. No picture change on NVIDIA.
+
+**Widescreen, not fixed (host-only cannot):** the game culls stage objects against its own 4:3 view, so at the 16:9
+sides objects (a floor piece, a wall, a booth) appear only once they reach the 4:3 frustum and disappear again (most
+likely the black wedge at the right edge of the player's Mall video, where no floor is drawn; not traced to the culling
+code). Fixing it needs the game's culling widened, a guest change (docs/WIDESCREEN.md). This part of "worse in
+widescreen" remains.
+
+Checks (exe = 0.1.4 runtime + 99a/99b + 99c, same `ps2_game.dll`; scripted Kazuya vs Paul, `TEKKEN4_RB_MODE=measure`,
+LP 16-31, below normal, muted; runner and scripts in `logs\gfx015`):
+- Game state: `TEKKEN4_RB_FRAMEHASH=1` full state hash, 4,848 of 4,848 frames identical old vs new exe (Building 16:9).
+- Pictures, old exe vs new exe, same script, 4 frames each
+  (pixels changed by more than 24 levels per frame, of 286,720):
+
+  | stage | 4:3 | 16:9 | what changes |
+  |---|---|---|---|
+  | Parking | max 338 | max 359 | single pixels on window and door frame edges (depth ties now integer) |
+  | Arena | max 23 | max 20 | nothing visible |
+  | Laboratory | max 60 | max 41 | pipe edges |
+  | Forest (jungle) | max 2,067 | max 2,772 | sunlight patches on the ground: overlapping light layers now add up (fix 2). With `PS2X_GL_FBREAD_SPLIT=0` the difference falls to 809, about what two runs of the old exe differ by here (886: this stage is not frame-exact) |
+  | Building (16:9, 60 frames) | | max 223 | frame edges |
+  | Shinjuku (16:9, 60 frames) | | max 2,214 | the bank sign's glow (fix 2), booth frame edges |
+
+  Pictures (old | new | changed pixels): `logs\gfx015\evidence\old_new_*_nvidia.png`.
+
+  The new exe with `PS2X_GL_ZFORMAT=float` + `PS2X_GL_FBREAD_SPLIT=0` gives the old picture (Building 16:9, 30 frames,
+  byte-identical).
+- Speed (Building fight, frames 3600-4400): native 60.0 fps both; 4K 59.3 (float buffer) vs 60.0 (16-bit buffer).
+- Rollback self-test (`TEKKEN4_RB_MODE=test`): not usable on this setup -- the old exe too ends at the test's first
+  snapshot (`logs\gfx015\runs\rbtest_base`); the measure-mode state hash above stands in for it.
+- Not proven: a real AMD card (none usable here), Intel GPUs, the player's exact frames.
+
 ## What was wrong and what changed
 
 ### 1. Interlace lines -> the game's own progressive mode (runtime/tekken4_overrides.cpp)
