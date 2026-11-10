@@ -120,3 +120,63 @@ picture check of the first live frame after a rollback), cheaper EE timer/checkp
 ~120 ms until resim is cheaper (fewer, shallower rollbacks for +1 frame of input delay). (2) GPU time of the GL
 renderer (two games on one GPU stall each other; on two PCs this goes away, t4-gfx). (3) Measure on two real PCs:
 on this PC the GPU decides the result.
+
+## 2026-11-10 (perf-016): the rollback gets the frame's idle part (10 ms window, patch 99g)
+
+Branch `perf-016` (on integ-015 fc79730). Goal: steady 59.94 Hz frame time, smoother rollback, no added input delay.
+
+**Measured first (this PC, quiet moments; pairs as above, Laboratory, both pads mashing = 17 rollbacks/s):**
+RTT 60 / delay 1 is already even (frame p99 18.0 ms, 0 frames over 20 ms, depth 1). RTT 150 / delay 2: 18 % of live
+frames over 20 ms, all of them rollbacks of depth 3-4. A frame is EE ~5.6 ms, but the VU1 worker needs ~7.5-8 ms of
+it, and a depth-3 rollback ~13.5 ms (restore 0.26 + 3 x 4.4). The boundary arrived 4 ms before its vblank time, so a
+rollback could start at most 4 ms early (measured p50 2.9) and ended 8-10 ms after the vblank time in 57-91 % of the
+cases; the 7-8 ms the game thread idles before that were not used.
+
+**Change (driver + patch 99g, on by default, nothing to set):**
+1. `TEKKEN4_NET_EARLY_MS` default 4 -> 10: the boundary arrives up to 10 ms before its vblank time (in practice
+   ~8.5 ms: it waits for the frame's VU1/GS work), and a misprediction known by then is rolled back there.
+2. The local input is **not** read earlier: it is read `TEKKEN4_NET_SAMPLE_MS` (4) before the vblank time as before,
+   or at the boundary's arrival when that is later; a rollback running across that time reads it at its next
+   re-simulated boundary (later, never earlier: on average 0.25-0.35 ms later per frame, at most one re-simulated
+   frame). The lockstep phases read at the same time as before.
+3. Patch 99g (`ps2_rollback::setPresentFloor`): the online presenter keeps each picture's place in the frame (the
+   old arrival time + its lead) instead of following how early the boundary came. `TEKKEN4_NET_PRESENT_FLOOR=0` off.
+4. `TEKKEN4_NET_EARLY_MS=4` = the old path in the same exe. Diagnostics: `TEKKEN4_NET_EARLY_AB=<n>` (blocks of n
+   frames alternate old and new in one process, both sides alike), `TEKKEN4_NET_RB_LOG=1` (NETRB line per rollback),
+   NETSAMPLE / NETEARLY in the summary lines.
+
+**Result.** Other agents' games shared CPU and GPU during most runs, so the numbers that count are the in-process
+A/B blocks (300 frames each, frames 3300-6900, both sides; "swap gap" = time between two presented pictures):
+
+| run | window | rollback starts before vblank p50 | rollback ends after vblank p50 / p90 | ends > 8 ms late | swap gap p90 / p99 / max ms | gaps > 20 ms |
+|---|---|---|---|---|---|---|
+| RTT 150 `ab5` | 4 ms | 2.9 | +8.9 / +13.1 | 57 % | 17.5 / 22.1 / 34.0 | 3.4 % |
+| | 10 ms | 5.0 | +6.6 / +11.2 | 37 % | 16.9 / 21.6 / 24.6 | 2.3 % |
+| RTT 150 `ab6` | 4 ms | 3.0 | +10.3 / +12.5 | 91 % | 18.4 / 21.1 / 28.0 | 2.6 % |
+| | 10 ms | 8.5 | +5.8 / +8.8 | 17 % | 17.2 / 21.4 / 25.3 | 2.4 % |
+| RTT 150, 4 LP each `ab8` | 4 ms | 2.9 | +9.7 / +11.4 | 89 % | 18.2 / 20.5 / 24.4 | 1.5 % |
+| | 10 ms | 8.4 | +5.1 / +8.1 | 10 % | 16.7 / 20.1 / 24.2 | 1.0 % |
+| RTT 150 final exe `z_ab_r150` | 4 ms | 2.9 | +9.6 / +12.3 | 72 % | 18.0 / 21.9 / 38.8 | 3.1 % |
+| | 10 ms | 6.5 | +5.7 / +10.3 | 24 % | 17.0 / 21.9 / 91.3 (one stall) | 2.6 % |
+| RTT 60 `ab7` | 4 ms | 2.9 | +2.6 / +6.1 | 1 % | 17.2 / 18.0 / 22.9 | 0.0 % |
+| | 10 ms | 8.4 | +0.6 / +4.0 | 0 % | 16.7 / 17.0 / 49.1 (one frame) | 0.1 % |
+
+- Rollbacks end 3-5 ms earlier against the vblank time; at RTT 60 three of four now end before it (separate quiet
+  runs `f_old_r60_1` / `f_new_r60_1`: ended late 100 % -> 25 %, swap gap p99 17.9-19.2 -> 17.0-17.2 ms).
+- Picture cadence: p90 of the swap gap 17.2-18.4 -> 16.7-17.2 ms, gaps over 20 ms a little fewer. At RTT 150 the gain
+  is small: a depth-3 rollback (13.5 ms) plus the frame (8 ms with its VU1 work) does not fit one 16.7 ms frame
+  whatever the window. fps unchanged (60.0 in quiet runs).
+- The `period` column of `analyze.py` (boundary arrival to arrival) is *not* comparable between the windows: with
+  10 ms the arrival moves, the wait up to the vblank time absorbs it. Use the swap gaps and NETRB.
+- Same game: 0 hash mismatches host vs joiner in all 17 pairs; NETHASH against the integ-015 exe (`hashcmp.py`):
+  RTT 150 runs 3,650 frames compared, 0 differ; RTT 60 runs 2,030, 0 differ (old window, new window, A/B blocks).
+- Not conclusive: whole separate runs at RTT 150 (`f_old_r150_*` vs `f_new_r150_*`): one of each was hit by outside
+  load (57 fps / GPU waits); the quiet ones are equal within noise (swap p99 20.0 vs 20.5-22.1).
+
+**Open (biggest first):** (1) the frame's critical path is the VU1 worker (7.5-8 ms on Laboratory, more on
+Parking: `b_r150_park` 54 fps with VU1/GS waits of 60 ms under GPU load) -- it bounds both the early window and the
+catch-up after a rollback; (2) re-simulation cost (4.4 ms per frame, 78-82 % of a live frame); (3) offline frame
+pacing was not measured in this round; (4) two real PCs: every pair here shared one GPU with other games.
+Harness note: several agents' pairs on the default UDP port 7460 disturb each other (one run here was refused with
+`auto_vs_mismatch` by a foreign packet): pass `--port`.
+Logs and scripts (local): `D:/t4-night/w016/perf016` (`pair.py`, `abblocks.py`, `rbstat.py`, `runs/`).

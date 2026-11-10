@@ -422,3 +422,11 @@ per cell = 4 side-runs; a T5DR game shared the GPU at ~70 %):
 
 Logs and scripts (local): `D:\t4-night\w015\resim015` (`runs/`, `abpair.sh`, `abtable.py`, `tools/profcat.py`,
 `tools/passcost.py`).
+
+## 2026-11-10 (perf-016): rollback in the frame's idle part (patch 99g)
+
+Netplay only, see docs/NETPLAY_FPS.md "2026-11-10 (perf-016)": the boundary arrives up to 10 ms before its vblank time (was 4),
+the local input is read at the same time as before (never earlier), the online presenter keeps each picture's place in the
+frame. Rollbacks end 3-5 ms earlier against the vblank time (RTT 60: 3 of 4 before it), swap gap p90 17.2-18.4 -> 16.7-17.2 ms;
+same game (0 hash mismatches, NETHASH equal to integ-015). `TEKKEN4_NET_EARLY_MS=4` = old. Open: VU1 worker time per frame
+(7.5-8 ms, the frame's critical path), re-simulation cost, offline pacing not measured in this round.

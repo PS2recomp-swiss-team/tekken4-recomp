@@ -95,9 +95,16 @@
 // Phase 3b (docs/ROLLBACK_PHASE3B.md):
 // TEKKEN4_NET_LOCKDELAY    the lockstep's own input delay ("auto" default: one way + 12 ms in frames, + 1; at least
 //                          the session delay): the boot no longer waits for the peer every frame
-// TEKKEN4_NET_EARLY=0      no early rollback (default on: the boundary comes up to TEKKEN4_NET_EARLY_MS (4) before
-//                          its vblank time; a misprediction already known, or found while waiting for that time, is
-//                          rolled back in the wait; the local input is still sampled at the vblank time)
+// TEKKEN4_NET_EARLY=0      no early rollback (default on: the boundary comes up to TEKKEN4_NET_EARLY_MS (10; 4 until
+//                          perf-016) before its vblank time; a misprediction already known, or found while waiting
+//                          for that time, is rolled back in the wait). The local input is read TEKKEN4_NET_SAMPLE_MS
+//                          (4) before the vblank time as with the 4 ms window, or when the boundary arrives if that
+//                          is later (a rollback running across that time reads it at its next boundary), and the
+//                          online presenter keeps each picture's place in the frame (TEKKEN4_NET_PRESENT_FLOOR=0:
+//                          pictures follow the boundary's arrival). TEKKEN4_NET_EARLY_MS=4 = the old window.
+//                          TEKKEN4_NET_EARLY_AB=<n>: blocks of n frames alternate the old window and the new one
+//                          (one process measures both); TEKKEN4_NET_RB_LOG=1: a NETRB line per rollback (start and
+//                          end against the vblank time); NETSAMPLE / NETEARLY in the summary lines.
 // TEKKEN4_NET_LAZY=0       capture every re-simulated boundary (default: not the ones no rollback can reach again)
 // The desync hash (and its dump copy) runs on a worker thread. RDRAM snapshots are incremental where the runtime
 // keeps RDRAM under a write watch (PS2X_RDRAM_WRITE_WATCH, PS2X_RB_INCREMENTAL, PS2X_RB_WW_VERIFY=1 checks it).
@@ -1362,7 +1369,27 @@ namespace tekken4_rollback
         uint64_t earlyDeadlineSkips = 0, earlyDeadlineRevisits = 0, earlyOverdueRollbacks = 0,
                  earlyOverdueRevisits = 0, earlyDeferredLate = 0;
         uint64_t earlyRollbackFrame = ~0ull, earlyDeferredFrame = ~0ull;
-        double earlyMs = 4.0;
+        double earlyMs = 10.0;
+        // perf-016: the boundary may arrive earlyMs before its vblank time (room for a rollback in the frame's idle
+        // part), but this side's input is read no earlier than sampleMs before the vblank time, as before.
+        double sampleMs = 4.0;
+        double curEarlyMs = 10.0;
+        uint64_t earlyAb = 0; // TEKKEN4_NET_EARLY_AB=<n>: blocks of n frames alternate the old 4 ms window and earlyMs
+        bool samplePending = false;
+        uint64_t sampleFrame = 0;
+        std::chrono::steady_clock::time_point sampleT{};
+        uint64_t sampleDeferred = 0, sampleInResim = 0;
+        double sampleLateMs = 0, sampleLateMaxMs = 0;
+        // per window ([0] = earlyMs, [1] = the 4 ms blocks of TEKKEN4_NET_EARLY_AB), frames from rbStart: how early
+        // the boundary arrived, and how far past the vblank time rollbacks ended
+        struct EarlyStat
+        {
+            uint64_t frames = 0, rollbacks = 0, overruns = 0, over4 = 0;
+            double arriveMs = 0, overrunMs = 0, overrunMaxMs = 0;
+        } earlyStat[2];
+        bool presentFloor = true; // TEKKEN4_NET_PRESENT_FLOOR=0: pictures follow the boundary's arrival
+        double rbLeadMs = 0;
+        bool rbLog = false; // TEKKEN4_NET_RB_LOG=1: one NETRB line per rollback (start and end against the vblank time)
         bool lazy = true; // re-simulated boundaries no rollback can reach again are not captured (T5 sec. 33.4)
         bool hashProfile = false;
         bool costProfile = false;
@@ -1839,6 +1866,26 @@ namespace tekken4_rollback
         return sampled;
     }
 
+    // The deferred local sample of a live boundary that arrived before its sample time (earlyMs > sampleMs).
+    void npSamplePending(bool force)
+    {
+        if (!g_np.samplePending)
+            return;
+        const auto now = std::chrono::steady_clock::now();
+        if (!force && now < g_np.sampleT)
+            return;
+        g_np.samplePending = false;
+        const double late = std::chrono::duration<double, std::milli>(now - g_np.sampleT).count();
+        if (late > 0)
+        {
+            g_np.sampleLateMs += late;
+            g_np.sampleLateMaxMs = std::max(g_np.sampleLateMaxMs, late);
+        }
+        if (g_np.resim)
+            ++g_np.sampleInResim;
+        npSendLocal(g_np.sampleFrame);
+    }
+
     // The inputs frame g runs with: this side's (decided delay frames ago), the peer's (confirmed, or the last
     // confirmed one repeated = predicted).
     void npDecideInputs(uint64_t g)
@@ -1988,6 +2035,7 @@ namespace tekken4_rollback
         }
         g_np.liveVblank = g_runtime->eeScheduler().nextVblankHostDeadline();
         g_np.rbT0 = std::chrono::steady_clock::now();
+        g_np.rbLeadMs = std::chrono::duration<double, std::milli>(g_np.liveT - g_np.rbT0).count();
         ps2_rollback::restore(*g_runtime, g_np.ring[slot]);
         const double ms = msSince(g_np.rbT0);
         g_np.restoreMs += ms;
@@ -2034,6 +2082,22 @@ namespace tekken4_rollback
         if (now.time_since_epoch().count() != 0 && g_np.liveVblank.time_since_epoch().count() != 0)
             npShift(g_np.liveVblank - now);
         ps2_rollback::setIopOutputMuted(false);
+        if (g_np.liveTFrame == g_np.liveFrame && g_np.liveFrame >= g_np.rbStart)
+        {
+            NetplayState::EarlyStat &es = g_np.earlyStat[g_np.curEarlyMs == g_np.earlyMs ? 0 : 1];
+            const double over = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_np.liveT).count();
+            ++es.rollbacks;
+            if (g_np.rbLog)
+                std::fprintf(g_log, "NETRB f=%" PRIu64 " depth=%" PRIu64 " early=%d win=%.0f lead_ms=%.2f over_ms=%.2f\n", g_np.liveFrame,
+                             g_np.liveFrame - g_np.resimFrom, g_np.resimEarly ? 1 : 0, g_np.curEarlyMs, g_np.rbLeadMs, over);
+            if (over > 0)
+            {
+                ++es.overruns;
+                es.over4 += over > 4.0 ? 1u : 0u;
+                es.overrunMs += over;
+                es.overrunMaxMs = std::max(es.overrunMaxMs, over);
+            }
+        }
     }
 
     // First visit of a live boundary, before its vblank time is read: hand out one slice of a pending time-sync give.
@@ -2531,6 +2595,19 @@ namespace tekken4_rollback
                      g_frame, g_np.deferResimFlush ? 1 : 0, g_np.deferredFlushes,
                      g_np.boundaryFlushes[0], g_np.boundaryFlushMs[0], g_np.boundaryFlushMaxMs[0],
                      g_np.boundaryFlushes[1], g_np.boundaryFlushMs[1], g_np.boundaryFlushMaxMs[1]);
+        std::fprintf(g_log, "; NETSAMPLE early_ms=%.1f sample_ms=%.1f ab=%" PRIu64 " deferred=%" PRIu64
+                            " in_resim=%" PRIu64 " late_ms=%.3f late_max_ms=%.3f",
+                     g_np.earlyMs, g_np.sampleMs, g_np.earlyAb, g_np.sampleDeferred, g_np.sampleInResim,
+                     g_np.sampleLateMs, g_np.sampleLateMaxMs);
+        for (int i = 0; i < 2; ++i)
+        {
+            const NetplayState::EarlyStat &es = g_np.earlyStat[i];
+            if (es.frames)
+                std::fprintf(g_log, "; NETEARLY%d frames=%" PRIu64 " arrive_ms=%.2f rollbacks=%" PRIu64 " overruns=%" PRIu64
+                                    " over4=%" PRIu64 " overrun_avg_ms=%.2f overrun_max_ms=%.1f",
+                             i, es.frames, es.arriveMs / static_cast<double>(es.frames), es.rollbacks, es.overruns, es.over4,
+                             es.overruns ? es.overrunMs / static_cast<double>(es.overruns) : 0.0, es.overrunMaxMs);
+        }
         std::fprintf(g_log, "; NETBOOT rendezvous=%d observed=%d calls=%" PRIu64 " f=%" PRIu64
                             " target=%" PRIu64 " local_max=%" PRIu64 " rc_before=%" PRIu64 " rc_after=%" PRIu64
                             " ready=%d wait_ms=%.3f",
@@ -2866,6 +2943,7 @@ namespace tekken4_rollback
             if (g_np.failed)
                 return;
         }
+        npSamplePending(false); // also at re-simulated boundaries: a rollback may run across the sample time
         const uint64_t f = g_frame;
         uint64_t deferredSyncRc = ~0ull;
         // Replay must reuse recorded input. Only a first live visit may publish before capture; leave liveT
@@ -2940,13 +3018,44 @@ namespace tekken4_rollback
             // first visit of this live boundary: its vblank time (the schedule runs earlyMs ahead of it)
             g_np.liveTFrame = f;
             npSpreadSlice();
+            if (g_np.early)
+            {
+                const double want = g_np.earlyAb && (f / g_np.earlyAb) % 2u == 1u ? std::min(4.0, g_np.earlyMs) : g_np.earlyMs;
+                if (want != g_np.curEarlyMs)
+                {
+                    npShift(-std::chrono::microseconds(static_cast<int64_t>((want - g_np.curEarlyMs) * 1000.0)));
+                    g_np.curEarlyMs = want;
+                }
+            }
             const auto next = g_runtime->eeScheduler().nextVblankHostDeadline();
             g_np.liveT = next.time_since_epoch().count() == 0
                              ? std::chrono::steady_clock::now()
-                             : next - kVblank + std::chrono::microseconds(g_np.early ? static_cast<int64_t>(g_np.earlyMs * 1000.0) : 0);
-            // this side's input for f + delay, sent at once (before any rollback: the peer must not wait for it)
+                             : next - kVblank + std::chrono::microseconds(g_np.early ? static_cast<int64_t>(g_np.curEarlyMs * 1000.0) : 0);
+            // this side's input for f + delay: read at the same time before the vblank as with the 4 ms window (or
+            // at once when the boundary arrives later than that), sent at once
+            // The next boundary's picture keeps the place in the frame it had with the 4 ms window, however early
+            // that boundary arrives (the online presenter's floor; without one it follows the arrival).
+            if (g_np.early && g_np.presentFloor && g_np.curEarlyMs > g_np.sampleMs && next.time_since_epoch().count() != 0)
+                ps2_rollback::setPresentFloor(g_runtime->eeScheduler().currentVSyncTick() + 1u,
+                                              g_np.liveT + kVblank - std::chrono::microseconds(static_cast<int64_t>(g_np.sampleMs * 1000.0)));
+            if (f >= g_np.rbStart)
+            {
+                NetplayState::EarlyStat &es = g_np.earlyStat[g_np.curEarlyMs == g_np.earlyMs ? 0 : 1];
+                ++es.frames;
+                es.arriveMs += std::chrono::duration<double, std::milli>(g_np.liveT - std::chrono::steady_clock::now()).count();
+            }
             if (!sentFirst)
-                npSendLocal(f);
+            {
+                g_np.sampleT = g_np.liveT - std::chrono::microseconds(static_cast<int64_t>(std::min(g_np.sampleMs, g_np.curEarlyMs) * 1000.0));
+                if (g_np.early && g_np.curEarlyMs > g_np.sampleMs && std::chrono::steady_clock::now() < g_np.sampleT)
+                {
+                    g_np.samplePending = true;
+                    g_np.sampleFrame = f;
+                    ++g_np.sampleDeferred;
+                }
+                else
+                    npSendLocal(f);
+            }
         }
 
         if (firstLive)
@@ -2977,7 +3086,18 @@ namespace tekken4_rollback
                 const auto now = std::chrono::steady_clock::now();
                 if (now >= g_np.liveT)
                     break;
-                const auto left = std::chrono::duration_cast<std::chrono::microseconds>(g_np.liveT - now).count();
+                auto left = std::chrono::duration_cast<std::chrono::microseconds>(g_np.liveT - now).count();
+                if (g_np.samplePending)
+                {
+                    const auto toSample = std::chrono::duration_cast<std::chrono::microseconds>(g_np.sampleT - now).count();
+                    if (lockstep || toSample <= 1500)
+                    {
+                        npSleepUntil(g_np.sampleT);
+                        npSamplePending(true);
+                        continue;
+                    }
+                    left = std::min(left, toSample);
+                }
                 if (!g_np.early || lockstep || left <= 1500)
                 {
                     npSleepUntil(g_np.liveT);
@@ -2985,6 +3105,7 @@ namespace tekken4_rollback
                 }
                 rc = t4net::waitRemoteUs(static_cast<uint32_t>(rc), static_cast<uint32_t>(left - 1000));
             }
+            npSamplePending(true);
             g_np.earlyWaitMs += msSince(waitT0);
 
             // ---- live part (at the vblank time): time sync, the prediction window, the late rollback
@@ -3358,7 +3479,16 @@ namespace tekken4_rollback
         if (const char *v = std::getenv("TEKKEN4_NET_EARLY_DEADLINE"))
             g_np.earlyDeadline = std::strcmp(v, "1") == 0;
         if (const char *v = std::getenv("TEKKEN4_NET_EARLY_MS"))
-            g_np.earlyMs = std::max(0.0, std::min(12.0, std::atof(v)));
+            g_np.earlyMs = std::max(0.0, std::min(14.0, std::atof(v)));
+        if (const char *v = std::getenv("TEKKEN4_NET_SAMPLE_MS"))
+            g_np.sampleMs = std::max(0.0, std::min(14.0, std::atof(v)));
+        if (const char *v = std::getenv("TEKKEN4_NET_PRESENT_FLOOR"))
+            g_np.presentFloor = std::strcmp(v, "0") != 0;
+        if (const char *v = std::getenv("TEKKEN4_NET_RB_LOG"))
+            g_np.rbLog = std::strcmp(v, "1") == 0;
+        if (const char *v = std::getenv("TEKKEN4_NET_EARLY_AB"))
+            g_np.earlyAb = static_cast<uint64_t>(std::max(0, std::atoi(v)));
+        g_np.curEarlyMs = g_np.earlyMs;
         if (const char *v = std::getenv("TEKKEN4_NET_LAZY"))
             g_np.lazy = parseNumber(v) != 0;
         if (const char *v = std::getenv("TEKKEN4_NET_HASH_PROFILE"))

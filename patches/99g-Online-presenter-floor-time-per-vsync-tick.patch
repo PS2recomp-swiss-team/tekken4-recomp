@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: t5dr <t5dr@users.noreply.github.com>
+Date: Tue, 10 Nov 2026 09:34:53 +0100
+Subject: [PATCH] Online presenter: a floor time per guest vsync tick (netplay
+ boundaries that arrive early)
+
+Netplay (perf-016). The Tekken 4 netplay driver lets a frame boundary arrive up to 10 ms before its vblank time, so
+that a rollback has the frame's idle part to run in. The online presenter takes the time a guest vsync tick changed as
+"its vblank" and shows the picture a lead after it, so its swap clock would follow how early each boundary came.
+
+ps2_rollback::setPresentFloor(tick, time): the driver gives, one boundary ahead, the earliest host time the picture
+latched at that tick counts as its vblank; the presenter uses the later of the tick's arrival + its usual lead and
+floor + the floor lead (TEKKEN4_NET_PRESENT_LEAD_MS). No floor set (offline, other drivers, the old 4 ms window) =
+unchanged. Host pacing only: no guest state is read or written.
+---
+ .../include/runtime/ps2_rollback_cuts.h       | 27 +++++++++++++++++++
+ ps2xRuntime/src/lib/ps2_rollback.cpp          |  2 ++
+ ps2xRuntime/src/lib/ps2_runtime.cpp           |  8 +++++-
+ 3 files changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/ps2xRuntime/include/runtime/ps2_rollback_cuts.h b/ps2xRuntime/include/runtime/ps2_rollback_cuts.h
+index e1cb52b..bc10a75 100644
+--- a/ps2xRuntime/include/runtime/ps2_rollback_cuts.h
++++ b/ps2xRuntime/include/runtime/ps2_rollback_cuts.h
+@@ -78,6 +78,33 @@ namespace ps2_rollback
+ 
+     extern std::atomic<uint32_t> g_activeCuts;
+ 
++    // Online presenter floor (Tekken 4 perf-016): a netplay driver whose frame boundary may arrive well before its
++    // vblank time (room for an early rollback) tells the presenter the earliest host time the picture latched at
++    // guest vsync tick <tick> counts as "its vblank", so pictures keep their place in the frame however early the
++    // boundary came. Host pacing only. Unset (tick ~0) = the vblank's own arrival time, as before.
++    extern std::atomic<uint64_t> g_presentFloorTick;
++    extern std::atomic<int64_t> g_presentFloorNs;
++
++    inline void setPresentFloor(uint64_t tick, std::chrono::steady_clock::time_point at) noexcept
++    {
++        g_presentFloorTick.store(~0ull, std::memory_order_release);
++        g_presentFloorNs.store(std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count(),
++                               std::memory_order_release);
++        g_presentFloorTick.store(tick, std::memory_order_release);
++    }
++
++    inline bool presentFloor(uint64_t tick, std::chrono::steady_clock::time_point &at) noexcept
++    {
++        if (g_presentFloorTick.load(std::memory_order_acquire) != tick)
++            return false;
++        const int64_t ns = g_presentFloorNs.load(std::memory_order_acquire);
++        if (g_presentFloorTick.load(std::memory_order_acquire) != tick)
++            return false;
++        at = std::chrono::steady_clock::time_point(
++            std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(ns)));
++        return true;
++    }
++
+     inline uint32_t activeCuts() noexcept
+     {
+         return g_activeCuts.load(std::memory_order_relaxed);
+diff --git a/ps2xRuntime/src/lib/ps2_rollback.cpp b/ps2xRuntime/src/lib/ps2_rollback.cpp
+index e2bdac9..8e4e916 100644
+--- a/ps2xRuntime/src/lib/ps2_rollback.cpp
++++ b/ps2xRuntime/src/lib/ps2_rollback.cpp
+@@ -474,6 +474,8 @@ namespace ps2_rollback
+ namespace ps2_rollback
+ {
+     std::atomic<uint32_t> g_activeCuts{0u};
++    std::atomic<uint64_t> g_presentFloorTick{~0ull};
++    std::atomic<int64_t> g_presentFloorNs{0};
+     HostProfile g_hostProfile;
+ 
+     bool resimFast() noexcept
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index c152515..ac65849 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -2958,7 +2958,13 @@ void PS2Runtime::run()
+                     const double ready = sorted[std::min(n - 1, static_cast<size_t>(static_cast<double>(n) * netPct / 100.0))];
+                     leadMs = std::min(netLeadMaxMs, std::max(netLeadMs, ready + s_netDrawHoldMs + 0.3));
+                 }
+-                const auto ready = netTickAt + std::chrono::microseconds(static_cast<int64_t>(leadMs * 1000.0));
++                auto ready = netTickAt + std::chrono::microseconds(static_cast<int64_t>(leadMs * 1000.0));
++                // A boundary that came early (netplay's early-rollback window): not before the floor lead after the
++                // time the driver gives for this tick, so the swap clock does not follow how early each one came.
++                NetClock::time_point floorAt;
++                if (ps2_rollback::presentFloor(guestTick, floorAt) && floorAt > netTickAt &&
++                    floorAt - netTickAt < std::chrono::milliseconds(17))
++                    ready = std::max(ready, floorAt + std::chrono::microseconds(static_cast<int64_t>(netLeadMs * 1000.0)));
+                 auto target = ready;
+                 if (s_netLastSwap != NetClock::time_point{})
+                 {
+-- 
+2.55.0.windows.3
+
