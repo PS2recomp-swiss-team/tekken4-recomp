@@ -75,6 +75,10 @@ namespace t4net
             PKT_BYE = 3,
             PKT_PING = 4,
             PKT_REJECT = 5,
+            // Optional session features (the in-game rematch question): sent only by a side that has one switched
+            // on. A build without it ignores the type (every type but HELLO/REJECT/BYE/PING/INPUT is dropped), so
+            // the wire version stays.
+            PKT_FEAT = 6,
         };
         enum : uint8_t
         {
@@ -83,6 +87,7 @@ namespace t4net
             REJ_AUTO_VS = 3,
         };
         constexpr uint8_t kNoDelay = 0xFF;
+        constexpr uint32_t kFeatUndecided = 0xFFFFFFFFu;
 
 #pragma pack(push, 1)
         struct Hdr
@@ -122,6 +127,11 @@ namespace t4net
             uint64_t hash;
         };
         // t_us: the sender's clock; echo_us/hold_us: the t_us of the last PING it got and how long it held it.
+        struct FeatExt
+        {
+            uint32_t mask;   // what this side can do
+            uint32_t agreed; // the host's verdict for the session (kFeatUndecided until it has one)
+        };
         struct PingExt
         {
             uint32_t frame; // the sender's local inputs known for frames < this
@@ -211,6 +221,10 @@ namespace t4net
             int delay = 0;             // agreed input delay (-1 until agreed)
             int decided = -1;          // host: its pick; join: the host's pick once received
             int peerDelaySetting = -1; // from its HELLO
+            // session features (PKT_FEAT): the peer's mask once seen, the host's verdict once known
+            bool peerFeatSeen = false;
+            uint32_t peerFeat = 0, featAgreed = kFeatUndecided;
+            uint64_t lastFeatMs = 0;
             bool connected = false, lost = false, sentInputs = false, peerSentInputs = false;
             std::string failReason, lostReason;
             uint64_t startMs = 0, lastRxMs = 0, lastSendMs = 0, lastHelloMs = 0, lastPingMs = 0, connectMs = 0;
@@ -418,6 +432,29 @@ namespace t4net
                     s.peerPingUs ? static_cast<uint32_t>(now - s.peerPingRxUs) : 0u, delayWire()}};
             sendTo(&p, sizeof p);
             s.lastPingMs = s.lastSendMs = nowMs();
+        }
+
+        void sendFeatLocked()
+        {
+            State &s = S();
+            if (!s.cfg.features)
+                return;
+            struct
+            {
+                Hdr h;
+                FeatExt x;
+            } p = {makeHdr(PKT_FEAT), {s.cfg.features, s.featAgreed}};
+            sendTo(&p, sizeof p);
+        }
+
+        // Host: the session's features are those both sides have, decided once with the input delay.
+        void decideFeaturesLocked()
+        {
+            State &s = S();
+            if (s.cfg.role != Role::Host || s.featAgreed != kFeatUndecided)
+                return;
+            s.featAgreed = s.cfg.features & (s.peerFeatSeen ? s.peerFeat : 0u);
+            sendFeatLocked();
         }
 
         void sendRejectLocked(const sockaddr_in &to, uint8_t why)
@@ -793,6 +830,20 @@ namespace t4net
                 loseLocked("peer_quit", "the opponent left (its game was closed)");
                 return;
             }
+            if (h.type == PKT_FEAT)
+            {
+                if (n >= static_cast<int>(sizeof(Hdr) + sizeof(FeatExt)))
+                {
+                    FeatExt x;
+                    std::memcpy(&x, p + sizeof(Hdr), sizeof x);
+                    s.peerFeatSeen = true;
+                    s.peerFeat = x.mask;
+                    if (s.cfg.role == Role::Join && s.featAgreed == kFeatUndecided && x.agreed != kFeatUndecided)
+                        s.featAgreed = x.agreed & s.cfg.features;
+                }
+                s.rx.notify_all();
+                return;
+            }
             if (h.type == PKT_PING)
             {
                 if (n >= static_cast<int>(sizeof(Hdr) + sizeof(PingExt)))
@@ -1052,7 +1103,15 @@ namespace t4net
                 // while nothing else goes out
                 const uint64_t pingEvery = now - s.connectMs < 3000 ? 50 : 200;
                 if (now - s.lastPingMs >= pingEvery && (pingEvery == 50 || now - s.lastSendMs >= 200))
+                {
+                    sendFeatLocked(); // before the PING: the host's verdict is there when its delay pick arrives
                     sendPingLocked();
+                }
+                else if (s.cfg.features && now - s.connectMs < 3000 && now - s.lastFeatMs >= 50)
+                {
+                    s.lastFeatMs = now;
+                    sendFeatLocked();
+                }
                 // inputs again while the peer has not acknowledged everything (lost packets)
                 if (s.peerAck < s.localMax && now - s.lastSendMs >= 15)
                 {
@@ -1201,6 +1260,9 @@ namespace t4net
         s.session = config.role == Role::Host ? (static_cast<uint32_t>(x >> 32) | 1u) : 0u;
         s.seed = config.role == Role::Host ? (config.seed ? config.seed : s.session) : 0u;
         s.decided = -1;
+        s.peerFeatSeen = false;
+        s.peerFeat = 0;
+        s.featAgreed = kFeatUndecided;
         if (!config.key.empty())
         {
             deriveKey(config.key, s.key);
@@ -1327,6 +1389,13 @@ namespace t4net
         return s.peerBuild;
     }
 
+    uint32_t agreedFeatures()
+    {
+        State &s = S();
+        std::lock_guard<std::mutex> lk(s.mu);
+        return s.featAgreed == kFeatUndecided ? 0u : s.featAgreed;
+    }
+
     int rttMs(int *samples)
     {
         State &s = S();
@@ -1350,6 +1419,7 @@ namespace t4net
             std::lock_guard<std::mutex> lk(s.mu);
             if (s.decided >= 0)
             {
+                decideFeaturesLocked();
                 s.delay = s.decided;
                 return s.delay;
             }
@@ -1391,6 +1461,7 @@ namespace t4net
             }
             {
                 std::lock_guard<std::mutex> lk(s.mu);
+                decideFeaturesLocked();
                 s.decided = pick;
                 s.delay = pick;
                 sendPingLocked();
@@ -1403,6 +1474,17 @@ namespace t4net
         s.rx.wait(lk, [&s] { return s.decided >= 0 || s.lost; });
         s.delay = std::max(0, s.decided);
         const int delay = s.delay;
+        if (s.cfg.features && s.featAgreed == kFeatUndecided)
+        {
+            // A host that has a feature sends PKT_FEAT before every PING from the connect on, its verdict from the
+            // delay pick on: wait for it. A host that never sent one (an older build, or the switch off) has none.
+            if (!s.peerFeatSeen)
+                s.rx.wait_for(lk, std::chrono::milliseconds(400), [&s] { return s.peerFeatSeen || s.lost; });
+            if (s.peerFeatSeen)
+                s.rx.wait(lk, [&s] { return s.featAgreed != kFeatUndecided || s.lost; });
+            if (s.featAgreed == kFeatUndecided)
+                s.featAgreed = 0;
+        }
         lk.unlock();
         int samples = 0;
         const int rtt = rttMs(&samples);
