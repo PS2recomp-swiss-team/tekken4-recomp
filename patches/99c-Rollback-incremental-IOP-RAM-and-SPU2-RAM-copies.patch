@@ -1,0 +1,406 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: t5dr <t5dr@users.noreply.github.com>
+Date: Tue, 10 Nov 2026 06:00:00 +0100
+Subject: [PATCH 102/102] Rollback: incremental IOP RAM / SPU2 RAM copies; the no-device audio path reads its env once
+
+Netplay (netsmooth-015). Every rollback snapshot copied the whole IOP state: IOP RAM 2 MB, its owned map 2 MB and SPU2
+sample RAM 2 MB, at every live boundary and every re-simulated one (IopSubsystem::saveState ~4.6 % of a re-simulated
+frame, ~0.45 ms per capture and per restore). The only writers of those arrays are private (IopMemory::markOwned and
+freeAllocation, SoundEngine::writeSampleRam / clearSampleRam): they now stamp the 4 KB pages they touch with a copy
+epoch, a SavedState remembers the epoch it was filled at, and save/load copy only the pages stamped since (the same
+scheme as the incremental RDRAM copies of patch 74, without a write watch). PS2X_RB_IOP_INCREMENTAL=0: full copies as
+before; PS2X_RB_IOP_VERIFY=1: every incremental copy is compared with the whole array ([iop-rb] lines on stderr).
+The snapshot contents are unchanged, so are hashes and game state.
+
+ps2_audio.cpp: on a PC without a playback device every mixed block called getenv("TEKKEN4_AUDIO_TEST_CLOCK")
+(~5 % of the game thread in the profiles of this test PC); read once.
+---
+
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.cpp b/ps2xIOP/src/emulator/core/iop_memory.cpp
+index 0e614c1..2693c36 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.cpp
++++ b/ps2xIOP/src/emulator/core/iop_memory.cpp
+@@ -1,6 +1,7 @@
+ #include "iop_memory.h"
+ 
+ #include <algorithm>
++#include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ 
+@@ -23,18 +24,80 @@ namespace ps2x::iop::detail
+         {
+             return value & ~(alignment - 1u);
+         }
++
++        // Rollback copy epochs (one counter: the EE thread is the only one that saves or loads the IOP).
++        uint64_t g_epoch = 1;
++        bool incrementalCopies()
++        {
++            static const bool on = [] { const char *v = std::getenv("PS2X_RB_IOP_INCREMENTAL"); return !(v && v[0] == '0'); }();
++            return on;
++        }
++        bool verifyCopies()
++        {
++            static const bool on = [] { const char *v = std::getenv("PS2X_RB_IOP_VERIFY"); return v && v[0] == '1'; }();
++            return on;
++        }
++        void verifyPages(const char *what, const std::vector<uint8_t> &a, const std::vector<uint8_t> &b)
++        {
++            static uint64_t checks = 0, bad = 0;
++            ++checks;
++            size_t pages = 0;
++            for (size_t at = 0; at < a.size() && at < b.size(); at += 4096u)
++                pages += std::memcmp(a.data() + at, b.data() + at, std::min<size_t>(4096u, a.size() - at)) != 0 ? 1u : 0u;
++            if (pages)
++                ++bad;
++            if (pages || checks % 4000u == 0u)
++                std::fprintf(stderr, "[iop-rb] verify %s: %zu page(s) differ; %llu of %llu copies differed\n", what, pages,
++                             static_cast<unsigned long long>(bad), static_cast<unsigned long long>(checks));
++        }
+     }
+ 
+     IopMemory::IopMemory()
+-        : m_ram(RamSize), m_owned(RamSize), m_scratch(ScratchSize)
++        : m_ram(RamSize), m_owned(RamSize), m_scratch(ScratchSize), m_pageStamp(RamSize >> StampShift, g_epoch)
+     {
+         reset();
+     }
+ 
++    void IopMemory::stampPages(uint32_t phys, size_t size) noexcept
++    {
++        if (size == 0u)
++            return;
++        const size_t last = (static_cast<size_t>(phys) + size - 1u) >> StampShift;
++        for (size_t page = phys >> StampShift; page <= last && page < m_pageStamp.size(); ++page)
++            m_pageStamp[page] = g_epoch;
++    }
++
+     void IopMemory::saveState(SavedState &out) const
+     {
+-        out.ram.assign(m_ram.begin(), m_ram.end());
+-        out.owned.assign(m_owned.begin(), m_owned.end());
++        const bool incremental = incrementalCopies() && out.ramEpoch != 0u && out.ram.size() == m_ram.size() &&
++                                 out.owned.size() == m_owned.size();
++        if (!incremental)
++        {
++            out.ram.assign(m_ram.begin(), m_ram.end());
++            out.owned.assign(m_owned.begin(), m_owned.end());
++        }
++        else
++        {
++            const size_t pages = m_pageStamp.size();
++            for (size_t page = 0; page < pages; ++page)
++            {
++                if (m_pageStamp[page] < out.ramEpoch)
++                    continue;
++                size_t end = page + 1u; // a run of pages in one memcpy
++                while (end < pages && m_pageStamp[end] >= out.ramEpoch)
++                    ++end;
++                const size_t at = page << StampShift, bytes = (end - page) << StampShift;
++                std::memcpy(out.ram.data() + at, m_ram.data() + at, bytes);
++                std::memcpy(out.owned.data() + at, m_owned.data() + at, bytes);
++                page = end - 1u;
++            }
++            if (verifyCopies())
++            {
++                verifyPages("save ram", out.ram, m_ram);
++                verifyPages("save owned", out.owned, m_owned);
++            }
++        }
++        out.ramEpoch = ++g_epoch; // writes from here on belong to the new epoch
+         out.scratch.assign(m_scratch.begin(), m_scratch.end());
+         out.hardware = m_hardware;
+         out.allocations = m_allocations;
+@@ -50,10 +113,41 @@ namespace ps2x::iop::detail
+     void IopMemory::loadState(const SavedState &in)
+     {
+         // Same sizes: copied in place, so pointers into RAM (the SPU2 stream rings) stay valid.
+-        if (in.ram.size() == m_ram.size())
+-            std::copy(in.ram.begin(), in.ram.end(), m_ram.begin());
+-        if (in.owned.size() == m_owned.size())
+-            std::copy(in.owned.begin(), in.owned.end(), m_owned.begin());
++        const bool incremental = incrementalCopies() && in.ramEpoch != 0u && in.ram.size() == m_ram.size() &&
++                                 in.owned.size() == m_owned.size();
++        if (!incremental)
++        {
++            if (in.ram.size() == m_ram.size())
++                std::copy(in.ram.begin(), in.ram.end(), m_ram.begin());
++            if (in.owned.size() == m_owned.size())
++                std::copy(in.owned.begin(), in.owned.end(), m_owned.begin());
++            std::fill(m_pageStamp.begin(), m_pageStamp.end(), g_epoch); // may now differ from every snapshot
++        }
++        else
++        {
++            // Only the pages written since `in` was filled can differ from it; writing them back is a write (new stamp).
++            const size_t pages = m_pageStamp.size();
++            for (size_t page = 0; page < pages; ++page)
++            {
++                if (m_pageStamp[page] < in.ramEpoch)
++                    continue;
++                size_t end = page + 1u;
++                while (end < pages && m_pageStamp[end] >= in.ramEpoch)
++                    ++end;
++                const size_t at = page << StampShift, bytes = (end - page) << StampShift;
++                std::memcpy(m_ram.data() + at, in.ram.data() + at, bytes);
++                std::memcpy(m_owned.data() + at, in.owned.data() + at, bytes);
++                for (size_t q = page; q < end; ++q)
++                    m_pageStamp[q] = g_epoch;
++                page = end - 1u;
++            }
++            if (verifyCopies())
++            {
++                verifyPages("load ram", m_ram, in.ram);
++                verifyPages("load owned", m_owned, in.owned);
++            }
++        }
++        ++g_epoch;
+         if (in.scratch.size() == m_scratch.size())
+             std::copy(in.scratch.begin(), in.scratch.end(), m_scratch.begin());
+         m_hardware = in.hardware;
+@@ -71,6 +165,7 @@ namespace ps2x::iop::detail
+     {
+         std::fill(m_ram.begin(), m_ram.end(), uint8_t{0});
+         std::fill(m_owned.begin(), m_owned.end(), uint8_t{0});
++        std::fill(m_pageStamp.begin(), m_pageStamp.end(), g_epoch);
+         std::fill(m_scratch.begin(), m_scratch.end(), uint8_t{0});
+         m_hardware.clear();
+         m_allocations.clear();
+@@ -248,6 +343,7 @@ namespace ps2x::iop::detail
+         if (address > RamSize || size > RamSize - address)
+             return;
+         std::fill(m_owned.begin() + address, m_owned.begin() + address + size, uint8_t{1});
++        stampPages(address, size); // every RAM write path calls this with its range
+     }
+ 
+     bool IopMemory::isHardwareAddress(uint32_t address) const
+@@ -414,6 +510,7 @@ namespace ps2x::iop::detail
+         std::fill(m_owned.begin() + block->address,
+                   m_owned.begin() + block->address + block->size,
+                   uint8_t{0});
++        stampPages(block->address, block->size);
+         m_allocations.erase(block);
+         return true;
+     }
+diff --git a/ps2xIOP/src/emulator/core/iop_memory.h b/ps2xIOP/src/emulator/core/iop_memory.h
+index 5d935c9..12e12ba 100644
+--- a/ps2xIOP/src/emulator/core/iop_memory.h
++++ b/ps2xIOP/src/emulator/core/iop_memory.h
+@@ -83,6 +83,7 @@ namespace ps2x::iop::detail
+         [[nodiscard]] uint32_t readHardware32(uint32_t address) const;
+         void writeHardware32(uint32_t address, uint32_t value);
+         void markOwned(uint32_t address, size_t size);
++        void stampPages(uint32_t phys, size_t size) noexcept;
+ 
+         std::vector<uint8_t> m_ram;
+         std::vector<uint8_t> m_owned;
+@@ -96,12 +97,20 @@ namespace ps2x::iop::detail
+         uint32_t m_interruptMask = 0;
+         uint32_t m_interruptControl = 1;
+         std::optional<DmaStart> m_dmaStart;
++        // Rollback (netsmooth-015): incremental RAM/owned copies. Every write to RAM or to the owned map goes through
++        // markOwned / freeAllocation (m_ram and m_owned are private: no other writer exists), which stamp the 4 KB
++        // pages they touch with the current copy epoch; a snapshot remembers the epoch it was filled at, so filling it
++        // again copies only the pages stamped since, and a restore copies back only those. PS2X_RB_IOP_INCREMENTAL=0:
++        // full copies; PS2X_RB_IOP_VERIFY=1: compare every copy with the whole memory, differences on stderr.
++        static constexpr uint32_t StampShift = 12u;
++        std::vector<uint64_t> m_pageStamp;
+ 
+     public:
+         // Rollback (ps2x::iop::IopSnapshot): every member above, by value.
+         struct SavedState
+         {
+             std::vector<uint8_t> ram, owned, scratch;
++            uint64_t ramEpoch = 0; // the copy epoch ram/owned were filled at (0: never, copy everything)
+             std::unordered_map<uint32_t, uint32_t> hardware;
+             std::vector<Allocation> allocations;
+             uint32_t heapCursor = 0, heapFloor = 0;
+diff --git a/ps2xIOP/src/emulator/core/sound_engine.cpp b/ps2xIOP/src/emulator/core/sound_engine.cpp
+index f3d3fd4..9b96e8d 100644
+--- a/ps2xIOP/src/emulator/core/sound_engine.cpp
++++ b/ps2xIOP/src/emulator/core/sound_engine.cpp
+@@ -86,14 +86,38 @@ namespace ps2x::iop::detail
+         uint32_t voiceOf(uint32_t entry) noexcept { return (entry >> 1u) & 0x1Fu; }
+     }
+ 
+-    SoundEngine::SoundEngine() : m_ram(RamHalfwords)
++    namespace
+     {
+-        reset();
++        std::atomic<bool> g_outputMuted{false};
++        // Rollback copy epochs (the EE thread is the only one that saves or loads the IOP).
++        uint64_t g_ramEpoch = 1;
++        bool incrementalCopies()
++        {
++            static const bool on = [] { const char *v = std::getenv("PS2X_RB_IOP_INCREMENTAL"); return !(v && v[0] == '0'); }();
++            return on;
++        }
++        bool verifyCopies()
++        {
++            static const bool on = [] { const char *v = std::getenv("PS2X_RB_IOP_VERIFY"); return v && v[0] == '1'; }();
++            return on;
++        }
++        void verifyRam(const char *what, const std::vector<uint16_t> &a, const std::vector<uint16_t> &b)
++        {
++            static uint64_t checks = 0, bad = 0;
++            ++checks;
++            const bool differ = a.size() != b.size() || std::memcmp(a.data(), b.data(), a.size() * sizeof(uint16_t)) != 0;
++            if (differ)
++                ++bad;
++            if (differ || checks % 4000u == 0u)
++                std::fprintf(stderr, "[iop-rb] verify spu2 %s: %s; %llu of %llu copies differed\n", what,
++                             differ ? "DIFFERENT" : "same", static_cast<unsigned long long>(bad),
++                             static_cast<unsigned long long>(checks));
++        }
+     }
+ 
+-    namespace
++    SoundEngine::SoundEngine() : m_ram(RamHalfwords), m_pageStamp(RamHalfwords / PageHalfwords, g_ramEpoch)
+     {
+-        std::atomic<bool> g_outputMuted{false};
++        reset();
+     }
+ 
+     void SoundEngine::setOutputMuted(bool muted) noexcept
+@@ -103,7 +127,26 @@ namespace ps2x::iop::detail
+ 
+     void SoundEngine::saveState(SavedState &out) const
+     {
+-        out.ram.assign(m_ram.begin(), m_ram.end());
++        if (!incrementalCopies() || out.ramEpoch == 0u || out.ram.size() != m_ram.size())
++            out.ram.assign(m_ram.begin(), m_ram.end());
++        else
++        {
++            const size_t pages = m_pageStamp.size();
++            for (size_t page = 0; page < pages; ++page)
++            {
++                if (m_pageStamp[page] < out.ramEpoch)
++                    continue;
++                size_t end = page + 1u;
++                while (end < pages && m_pageStamp[end] >= out.ramEpoch)
++                    ++end;
++                std::memcpy(out.ram.data() + page * PageHalfwords, m_ram.data() + page * PageHalfwords,
++                            (end - page) * PageHalfwords * sizeof(uint16_t));
++                page = end - 1u;
++            }
++            if (verifyCopies())
++                verifyRam("save", out.ram, m_ram);
++        }
++        out.ramEpoch = ++g_ramEpoch;
+         out.cores = m_cores;
+         out.reverb = m_reverb;
+         out.stream = m_stream;
+@@ -114,8 +157,32 @@ namespace ps2x::iop::detail
+ 
+     void SoundEngine::loadState(const SavedState &in)
+     {
+-        if (in.ram.size() == m_ram.size())
+-            std::copy(in.ram.begin(), in.ram.end(), m_ram.begin());
++        if (!incrementalCopies() || in.ramEpoch == 0u || in.ram.size() != m_ram.size())
++        {
++            if (in.ram.size() == m_ram.size())
++                std::copy(in.ram.begin(), in.ram.end(), m_ram.begin());
++            std::fill(m_pageStamp.begin(), m_pageStamp.end(), g_ramEpoch);
++        }
++        else
++        {
++            const size_t pages = m_pageStamp.size();
++            for (size_t page = 0; page < pages; ++page)
++            {
++                if (m_pageStamp[page] < in.ramEpoch)
++                    continue;
++                size_t end = page + 1u;
++                while (end < pages && m_pageStamp[end] >= in.ramEpoch)
++                    ++end;
++                std::memcpy(m_ram.data() + page * PageHalfwords, in.ram.data() + page * PageHalfwords,
++                            (end - page) * PageHalfwords * sizeof(uint16_t));
++                for (size_t q = page; q < end; ++q)
++                    m_pageStamp[q] = g_ramEpoch;
++                page = end - 1u;
++            }
++            if (verifyCopies())
++                verifyRam("load", m_ram, in.ram);
++        }
++        ++g_ramEpoch;
+         m_cores = in.cores;
+         m_reverb = in.reverb;
+         m_stream = in.stream;
+@@ -127,6 +194,7 @@ namespace ps2x::iop::detail
+     void SoundEngine::reset()
+     {
+         std::fill(m_ram.begin(), m_ram.end(), uint16_t{0});
++        std::fill(m_pageStamp.begin(), m_pageStamp.end(), g_ramEpoch);
+         m_cores = {};
+         m_stream = {};
+         m_streamHalf = {};
+@@ -521,7 +589,11 @@ namespace ps2x::iop::detail
+     {
+         uint32_t halfword = byteAddress >> 1u;
+         for (size_t i = 0; i + 1u < bytes; i += 2u)
+-            m_ram[halfword++ & (RamHalfwords - 1u)] = static_cast<uint16_t>(source[i] | (source[i + 1u] << 8u));
++        {
++            const uint32_t at = halfword++ & (RamHalfwords - 1u);
++            m_ram[at] = static_cast<uint16_t>(source[i] | (source[i + 1u] << 8u));
++            m_pageStamp[at / PageHalfwords] = g_ramEpoch;
++        }
+     }
+ 
+     void SoundEngine::readSampleRam(uint32_t byteAddress, uint8_t *destination, size_t bytes) const
+@@ -539,7 +611,11 @@ namespace ps2x::iop::detail
+     {
+         uint32_t halfword = byteAddress >> 1u;
+         for (size_t i = 0; i + 1u < bytes; i += 2u)
+-            m_ram[halfword++ & (RamHalfwords - 1u)] = 0u;
++        {
++            const uint32_t at = halfword++ & (RamHalfwords - 1u);
++            m_ram[at] = 0u;
++            m_pageStamp[at / PageHalfwords] = g_ramEpoch;
++        }
+     }
+ 
+     // ---- core input stream -------------------------------------------------------------------------------------------
+diff --git a/ps2xIOP/src/emulator/core/sound_engine.h b/ps2xIOP/src/emulator/core/sound_engine.h
+index 8ebc5a6..0f75946 100644
+--- a/ps2xIOP/src/emulator/core/sound_engine.h
++++ b/ps2xIOP/src/emulator/core/sound_engine.h
+@@ -141,6 +141,11 @@ namespace ps2x::iop::detail
+         };
+ 
+         std::vector<uint16_t> m_ram;
++        // Rollback (netsmooth-015): sample RAM is written only by writeSampleRam / clearSampleRam (and reset/loadState);
++        // they stamp the 4 KB pages they touch with the current copy epoch, so a snapshot is refilled / restored page by
++        // page (as IopMemory; PS2X_RB_IOP_INCREMENTAL=0 full copies, PS2X_RB_IOP_VERIFY=1 compares every copy).
++        static constexpr uint32_t PageHalfwords = 2048u;
++        std::vector<uint64_t> m_pageStamp;
+         std::array<Core, 2> m_cores{};
+         std::array<Reverb, 2> m_reverb{};
+         std::array<StreamRing, 2> m_stream{};
+@@ -161,6 +166,7 @@ namespace ps2x::iop::detail
+         struct SavedState
+         {
+             std::vector<uint16_t> ram;
++            uint64_t ramEpoch = 0; // the copy epoch ram was filled at (0: never, copy everything)
+             std::array<Core, 2> cores{};
+             std::array<Reverb, 2> reverb{};
+             std::array<StreamRing, 2> stream{};
+diff --git a/ps2xRuntime/src/lib/ps2_audio.cpp b/ps2xRuntime/src/lib/ps2_audio.cpp
+index a9fcbb9..de0a9a8 100644
+--- a/ps2xRuntime/src/lib/ps2_audio.cpp
++++ b/ps2xRuntime/src/lib/ps2_audio.cpp
+@@ -759,8 +759,14 @@ namespace
+             // callback and host queues at 48 kHz independently of the guest; this is not a hardware capture.
+             if (!m_streamOn && !m_testClockOn && !IsAudioDeviceReady())
+             {
+-                const char *testClock = std::getenv("TEKKEN4_AUDIO_TEST_CLOCK");
+-                if (testClock && testClock[0] == '1' && testClock[1] == '\0')
++                // Read once: without an audio device this runs for every mixed block (a getenv each time was ~5 % of
++                // the game thread in the netsmooth-015 profiles of a PC without a playback device).
++                static const bool testClockWanted = []
++                {
++                    const char *testClock = std::getenv("TEKKEN4_AUDIO_TEST_CLOCK");
++                    return testClock && testClock[0] == '1' && testClock[1] == '\0';
++                }();
++                if (testClockWanted)
+                 {
+                     m_testClockOn = true;
+                     m_testClock = std::thread([this]() {

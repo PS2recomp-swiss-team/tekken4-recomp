@@ -31,3 +31,86 @@ The first minute's 54 fps in stdout ("main loop frame 1000") is the boot/attract
 Offline play does not run this code (rollback mode is off without TEKKEN4_NET / TEKKEN4_RB_MODE).
 
 Measurements and pair proofs: build/coordination/T4_ONLINE_FPS.md (local notes of the t4fps agent).
+
+## 2026-11-10 (netsmooth-015): what still makes online rollback uneven, measured on this PC
+
+Branch `netsmooth-015` (on perf-015 797163a). Goal: online as smooth as T5DR's (T5DR docs/ROLLBACK.md: rollback at
+RTT 150 / 3 % loss ~58-60 fps, frame p99 ~21-24 ms).
+
+**Harness.** Two games on this PC, host on logical processors 16-23, joiner on 24-31, both BelowNormal, muted, sound
+on (the IOP is in the rollback state, as players run it), the in-process network simulator (RTT/2 one way, jitter
+5 ms, 3 % loss; RTT 0 without), input delay 1 at RTT 0/60 and 2 at 120/150 (the launcher's pick), a scripted VS
+fight (Kazuya vs Paul, Laboratory, both pads fuzzed from frame 2700, `TEKKEN4_NET_LOCALPAD=0`), measured over logical
+frames 3300-6000 (`tools/net_smooth_pair.py`, `tools/net_smooth_report.py`). Exe: 0.1.4 + patches through 99b +
+the perf-015 game DLL. The PC was shared with 4-5 other games (T5DR timing runs, another T4 agent): **the GPU sat at
+99 %** and the CPU was busy, so fps and p99 swing a lot between runs; only interleaved A/B with the same exe counts.
+
+**Before (all runs, 2-6 per RTT):** 47-58 game f/s, frame p50 ~16.4 ms, p99 34-166 ms, 5-21 % of live frames
+over 25 ms, 4-18 % of presented pictures more than 25 ms after the one before, 1-16 rollbacks/s of depth 1.4-4.8.
+
+**Causes of the long frames (frames > 25 ms, cause from the per-boundary log):**
+
+| cause | share | what happens |
+|---|---|---|
+| rollback overrun | ~55-70 % at RTT 120-150 | a rollback of depth 3-4 runs in the slack before the next vblank; one re-simulated frame costs 22-25 Mcycles (~5.5-6.5 ms) against 26-32 for a live one: **resim ~85 % of a live frame** (T5DR 27 %), so restore + 3 frames is 18-20 ms on top of an 8-10 ms live frame: 27-45 ms |
+| GPU (VU1/GS wait at the vblank sync, `asw`) | most at RTT 0-60 | the GS worker waits for the GPU (99 % busy here); the other side then predicts deeper and has to wait or roll back. Harness artifact (see ROLLBACK_PHASE3B), not netplay |
+| log flush on the game thread | the 0.1-3 s hitches | `rb_frames.log` is written in every online session (players too) with one fflush per boundary on the game thread. On a busy disk single flushes took **83-3001 ms** per run (NETFLUSH `live_max_ms`), 0.7-5.7 s per 100-s run in total; the other side then stalls for its input |
+| time sync | rare | spread over 8 frames since t4-fps; the gives follow the other two causes |
+
+Profile of re-simulated frames only (`TEKKEN4_STACKPROF_PASS=resim`, new): game code (ps2_game.dll) ~53 %,
+VIF1/MFIFO processing ~20 % (5.6 % of it VIF unpacks into VU1 memory, which a cut frame never uses), EE timers and
+scheduler checkpoints ~6-20 %, **log fflush 7.5 %**, **snapshot capture 6.8 %** (4.6 % the IOP state: IOP RAM 2 MB +
+its owned map 2 MB + SPU2 RAM 2 MB copied in full at every boundary), IOP ~4 %. Live frames also showed a getenv per
+mixed audio block (~5 %) on a PC without a playback device (this one).
+
+**Fixes (no game-state change; switches give the old path in the same exe):**
+1. `t4net::openAsyncLog` (runtime/tekken4_net.cpp): in netplay `rb_frames.log` is the write end of a 4 MB in-process
+   pipe; a `t4net-log` thread writes the file. The per-boundary fflush is now a pipe write. Same bytes in the file.
+   `TEKKEN4_NET_LOG_ASYNC=0` = old.
+2. Patch 99c: IOP RAM, the owned map and SPU2 RAM are copied page by page: their only writers (private
+   `markOwned`/`freeAllocation`, `writeSampleRam`/`clearSampleRam`) stamp 4 KB pages with a copy epoch, a snapshot
+   copies/restores only the pages stamped since it was filled (as the RDRAM copies of patch 74).
+   `PS2X_RB_IOP_INCREMENTAL=0` = old, `PS2X_RB_IOP_VERIFY=1` compares every copy with the whole array. The same
+   patch reads `TEKKEN4_AUDIO_TEST_CLOCK` once.
+3. Diagnostics: `TEKKEN4_STACKPROF_PASS=resim|live` (profile only re-simulated or only live frames),
+   `TEKKEN4_STACKPROF_TOP=<n>` (n leaves plus an inclusive list).
+
+**A/B, same exe, interleaved** (old = `TEKKEN4_NET_LOG_ASYNC=0;PS2X_RB_IOP_INCREMENTAL=0`), 2 pairs per cell, means of
+both sides, frames 3300-6000:
+
+| RTT | build | game f/s | frame p50 / p99 / max ms | frames >25 / >34 ms | picture gaps >25 ms, p99 | rollbacks/s, depth | Mcycles resim / live | capture / restore ms | rebases | longest log flush ms | hash mismatches |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | old | 52.0 | 14.8 / 103 / 187 | 9.8 % / 8.3 % | 9.8 %, 99 | 1.5, 3.3 | 21.4 / 27.6 | 0.65 / 0.56 | 87 | 83 | 0 |
+| 0 | new | 50.0 | 16.6 / 120 / 1139 | 3.5 % / 3.0 % | 3.4 %, 118 | 0.6, 1.6 | 16.6 / 26.2 | **0.27 / 0.18** | 63 | **0.5** | 0 |
+| 60 | old | 45.4 | 16.5 / 126 / 230 | 14.6 % / 10.6 % | 13.3 %, 125 | 5.6, 3.0 | 24.7 / 30.0 | 0.63 / 0.65 | 153 | 1604 | 0 |
+| 60 | new | 42.6 | 16.5 / 147 / 223 | 13.2 % / 9.6 % | 12.1 %, 144 | 5.9, 2.4 | 24.4 / 29.3 | **0.27 / 0.27** | 193 | **0.6** | 0 |
+| 120 | old | 51.5 | 16.5 / 87 / 2427 | 7.8 % / 4.7 % | 6.3 %, 84 | 11.8, 2.6 | 22.8 / 27.1 | 0.59 / 0.62 | 61 | 3001 | 0 |
+| 120 | new | 50.4 | 16.3 / 116 / 239 | 11.3 % / 7.3 % | 10.0 %, 115 | 9.5, 3.1 | 24.3 / 29.5 | **0.28 / 0.29** | 98 | **1.4** | 0 |
+| 150 | old | 58.8 | 16.4 / 34 / 756 | 12.3 % / 1.1 % | 3.8 %, 30 | 16.5, 2.9 | 21.7 / 26.3 | 0.54 / 0.56 | 6 | 748 | 0 |
+| 150 | new | 59.4 | 16.3 / 41 / 117 | 10.2 % / 1.7 % | 4.0 %, 37 | 16.4, 2.9 | 22.4 / 26.3 | **0.25 / 0.28** | 9 | **0.5** | 0 |
+
+- What the fixes do, clearly: the longest log flush **83-3001 ms -> 0.5-1.4 ms**; game-thread time in log flushes per
+  side and run **1,662 ms -> 77 ms**; capture **0.54-0.65 -> 0.25-0.28 ms**, restore **0.56-0.65 -> 0.18-0.29 ms**
+  (each happens at every boundary and every re-simulated one). Long frames with no rollback and no GPU wait (flush
+  stalls, waits for a stalled peer) 261 (avg 81 ms) -> 163 (avg 40 ms) over the 16 side-runs each; no frame over
+  250 ms that was not a GPU wait (old: 12; the 1139 ms new max is both games waiting 0.5-1.1 s for the GPU at the same time).
+- What they do not do here: fps and p99 stay within the run-to-run noise of the shared GPU. Rollback overruns
+  3015 -> 2722 frames (avg 41 -> 45 ms): the saving (~0.6 ms per rollback of depth 3) is small against 18-20 ms.
+- Same game: 0 hash mismatches between host and joiner in every pair, and the NETHASH lines (final state every 30th
+  frame) of all 25 pair runs of this note (old exe, new exe in both modes, RTT 0-150, delay 1-2, early-ms tests)
+  are identical: **10,879 frames compared, 0 differ** (`net_smooth_report.py --ref`). `PS2X_RB_IOP_VERIFY=1` pair
+  (RTT 150, 4500 frames) and rollback self-test (`TEKKEN4_RB_MODE=test`, mispredict, sound on, IOP in the state):
+  0 differing copies; self-test 340 rollbacks restore ok 340, 759 re-simulated frames compared, 0 mismatches.
+- Python suite `python -B -m unittest discover -s tools -p "test_*.py"`: 179 tests OK (3 skipped).
+
+Tried and not kept: `TEKKEN4_NET_EARLY_MS=10` (rollback in the whole slack instead of 4 ms before the vblank): two
+pairs each, p99 39-180 vs 76-117 ms, no consistent change under this GPU load, and it samples the local input up to
+6 ms earlier (more input latency). `TEKKEN4_NET_DEFER_RESIM_FLUSH=1`: removes only the replay flushes; the live
+flushes still stalled 0.4-1.4 s.
+
+**Next (biggest first):** (1) re-simulation cost: resim is ~85 % of a live frame, so at RTT 120-150 with delay 2
+every rollback overruns the frame; candidates: skip VIF1 unpacks into VU1 memory in VU1-cut frames (~5 %, needs a
+picture check of the first live frame after a rollback), cheaper EE timer/checkpoint work, or delay 3 above
+~120 ms until resim is cheaper (fewer, shallower rollbacks for +1 frame of input delay). (2) GPU time of the GL
+renderer (two games on one GPU stall each other; on two PCs this goes away, t4-gfx). (3) Measure on two real PCs:
+on this PC the GPU decides the result.
