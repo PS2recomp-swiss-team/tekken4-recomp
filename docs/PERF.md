@@ -430,3 +430,8 @@ the local input is read at the same time as before (never earlier), the online p
 frame. Rollbacks end 3-5 ms earlier against the vblank time (RTT 60: 3 of 4 before it), swap gap p90 17.2-18.4 -> 16.7-17.2 ms;
 same game (0 hash mismatches, NETHASH equal to integ-015). `TEKKEN4_NET_EARLY_MS=4` = old. Open: VU1 worker time per frame
 (7.5-8 ms, the frame's critical path), re-simulation cost, offline pacing not measured in this round.
+
+## 2026-11-10 (toaster-018): 2 cores / 4 threads at 57 % core speed
+
+See [TOASTER.md](TOASTER.md): fights 52 fps offline, 50-55 fps online on the stand-in (VU1 worker 12.6 ms a frame), 60 fps on
+the same 2 cores unslowed; 0 hash mismatches; patch 99h (no OpenGL 4.3: a message instead of a black window).

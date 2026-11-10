@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: t5dr <t5dr@users.noreply.github.com>
+Date: Tue, 10 Nov 2026 11:17:18 +0100
+Subject: [PATCH] GL renderer cannot start: say why and stop (was a black
+ window with sound)
+
+Old PCs (toaster-018). A PC whose graphics driver offers no OpenGL 4.3 core context (Intel HD 2000-4000, very old
+cards), lacks a GL function the renderer needs, or refuses its shaders made GSHwBackend::ensure() fail quietly: one
+line on stderr, then the game ran on with a black window and sound.
+
+GSGL::ReportRendererUnavailable(reason): the reason on stderr, one message box that names what the game needs and what
+to try (PS2X_NO_MESSAGE_BOX=1: no box, as for the game-DLL errors), exit code 4. PS2X_GL_FAIL_CONTINUE=1 keeps the
+old behaviour. Test hook: PS2X_GL_MAX_MINOR below 3 now gives no context at all (3..6 as before).
+
+Only the failure path changes: a renderer that starts runs the same code as before. No guest state is read or written.
+---
+ ps2xRuntime/src/lib/gs/gpu/gs_gl.cpp         | 28 +++++++++++++++++++-
+ ps2xRuntime/src/lib/gs/gpu/gs_gl.h           |  6 +++++
+ ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp |  5 ++++
+ 3 files changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/ps2xRuntime/src/lib/gs/gpu/gs_gl.cpp b/ps2xRuntime/src/lib/gs/gpu/gs_gl.cpp
+index ab55e1f..f59179d 100644
+--- a/ps2xRuntime/src/lib/gs/gpu/gs_gl.cpp
++++ b/ps2xRuntime/src/lib/gs/gpu/gs_gl.cpp
+@@ -470,7 +470,8 @@ namespace GSGL
+             const int maxMinor = maxMinorEnv ? std::atoi(maxMinorEnv) : 6;
+             for (const int minor : {6, 5, 4, 3})
+             {
+-                if (minor > maxMinor && minor != 3)
++                // PS2X_GL_MAX_MINOR below 3: no context at all, as on a driver that stops at OpenGL 4.2 or older.
++                if (minor > maxMinor && (minor != 3 || maxMinor < 3))
+                     continue;
+                 const int attributes[] = {kContextMajorVersion, 4, kContextMinorVersion, minor, kContextProfileMask,
+                                           kContextCoreProfileBit, kContextFlags, 0, 0};
+@@ -668,6 +669,29 @@ namespace GSGL
+         m_api = {};
+         m_shared = false;
+     }
++
++    void ReportRendererUnavailable(const std::string &reason)
++    {
++        const char *keepRunning = std::getenv("PS2X_GL_FAIL_CONTINUE");
++        if (keepRunning && *keepRunning && *keepRunning != '0')
++            return;
++        std::fprintf(stderr, "[gs-hw] the game cannot draw on this PC (%s): stopping, exit code 4\n", reason.c_str());
++        std::fflush(stderr);
++        const char *quiet = std::getenv("PS2X_NO_MESSAGE_BOX");
++        if (!quiet || !*quiet || *quiet == '0')
++        {
++            const std::string text =
++                "Tekken 4 cannot draw on this PC.\n\n"
++                "It needs a graphics card with OpenGL 4.3 or newer and a current driver: NVIDIA GeForce GTX 400 or "
++                "newer, AMD Radeon HD 5000 or newer, Intel HD 4600 (4th generation Core) or newer. Intel HD 2000, "
++                "2500, 3000 and 4000 graphics are too old.\n\n"
++                "What to try: install the newest driver for the graphics card. On a laptop with two graphics chips, "
++                "let Windows use the faster one for this game.\n\n"
++                "Detail: " + reason;
++            MessageBoxA(nullptr, text.c_str(), "Tekken 4", MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
++        }
++        std::_Exit(4);
++    }
+ }
+ #else
+ namespace GSGL
+@@ -685,6 +709,8 @@ namespace GSGL
+         return false;
+     }
+ 
++    void ReportRendererUnavailable(const std::string &) {}
++
+     void *Context::CreateWorker() const { return nullptr; }
+     bool Context::MakeWorkerCurrent(void *) const { return false; }
+     void Context::DestroyWorker(void *) {}
+diff --git a/ps2xRuntime/src/lib/gs/gpu/gs_gl.h b/ps2xRuntime/src/lib/gs/gpu/gs_gl.h
+index 84d1975..8da268d 100644
+--- a/ps2xRuntime/src/lib/gs/gpu/gs_gl.h
++++ b/ps2xRuntime/src/lib/gs/gpu/gs_gl.h
+@@ -178,6 +178,12 @@ namespace GSGL
+         bool graphics = false;
+     };
+ 
++    // Tekken 4 port (old PCs): the renderer could not start (no OpenGL 4.3 core context, GL functions missing, the
++    // driver refused the shaders). The game used to run on with a black window and sound. Now: the reason on stderr,
++    // one message box that says what the game needs (PS2X_NO_MESSAGE_BOX=1: none), exit code 4.
++    // PS2X_GL_FAIL_CONTINUE=1 keeps the old behaviour (the game runs without a picture).
++    void ReportRendererUnavailable(const std::string &reason);
++
+     class Context
+     {
+     public:
+diff --git a/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp b/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp
+index ed9ce54..5ae748d 100644
+--- a/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp
+@@ -1074,8 +1074,11 @@ struct GSHwBackend::Impl
+         std::string error;
+         if (!context.Create(error) || !gl().hwRaster)
+         {
++            if (error.empty())
++                error = "the graphics driver lacks OpenGL functions the renderer needs";
+             std::fprintf(stderr, "[gs-hw] GL unavailable: %s\n", error.c_str());
+             failed = true;
++            GSGL::ReportRendererUnavailable(error);
+             return false;
+         }
+         if (GSGL::GLStateCache::Enabled())
+@@ -1089,6 +1092,7 @@ struct GSHwBackend::Impl
+         if (!v || !f)
+         {
+             failed = true;
++            GSGL::ReportRendererUnavailable("the graphics driver refused the renderer's shaders");
+             return false;
+         }
+         program = g.CreateProgram();
+@@ -1104,6 +1108,7 @@ struct GSHwBackend::Impl
+             g.GetProgramInfoLog(program, sizeof(log), &n, log);
+             std::fprintf(stderr, "[gs-hw] link error: %s\n", log);
+             failed = true;
++            GSGL::ReportRendererUnavailable("the graphics driver refused the renderer's shader program");
+             return false;
+         }
+         const auto loc = [&](const char *name) { return g.GetUniformLocation(program, name); };
+-- 
+2.55.0.windows.3
+
