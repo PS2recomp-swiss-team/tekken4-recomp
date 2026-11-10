@@ -31,6 +31,14 @@ Full current evidence, every recorded run, remaining gates and proposed commit:
 [RELEASE_GATE_0.1.1.md](RELEASE_GATE_0.1.1.md). Snapshot `2026-11-05T01:04:27+01:00`.
 <!-- RELEASE_GATE_0_1_1_STATUS_END -->
 
+## 2026-11-10: netsmooth-015 (online smoothness, branch netsmooth-015)
+
+Local rollback pairs at RTT 0/60/120/150 (jitter 5, 3 % loss): 42-59 game f/s, p99 34-147 ms on a PC with the GPU at 99 %.
+Fixed: rb_frames.log no longer flushed to disk on the game thread (single flushes took 0.08-3 s; now a pipe + writer
+thread, longest 0.5-1.4 ms) and IOP/SPU2 RAM snapshot copies are incremental (patch 99c; capture/restore 0.6 -> 0.25 ms).
+0 of 10,879 compared state hashes differ. Left: a re-simulated frame costs ~85 % of a live one, so deep rollbacks
+overrun the frame. Details: [NETPLAY_FPS.md](NETPLAY_FPS.md) "2026-11-10".
+
 ## 2026-11-04: integrated TEST+FIX, native coverage verified; pacing acceptance blocked
 
 The known VU1 indirect-target handover is covered by build-time inference from the player's micro image.

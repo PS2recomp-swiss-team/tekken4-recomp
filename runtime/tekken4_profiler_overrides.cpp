@@ -4,11 +4,14 @@
 // TEKKEN4_STACKPROF_DEPTH frames (default 8) with RtlLookupFunctionEntry + RtlVirtualUnwind.
 // Logs top 30 leaves and, for the top 8, the top 5 caller chains of 3 frames. "user" chains skip
 // ntdll/kernelbase/CRT frames so a leaf in a syscall still shows the game/runtime caller.
+// TEKKEN4_STACKPROF_PASS=resim|live  keep only the samples taken while a re-simulated (rollback cut) frame runs, or
+// only the others (netplay cost split; the cut mask is read right before the thread is suspended).
 // The game thread is the thread that first enters FUN_0018e1e0 or FUN_00193800 (both run on the
 // EE thread; FUN_00182430 is not per frame). If neither has run by the window, the oldest thread.
 #include "game_overrides.h"
 #include "ps2_log.h"
 #include "ps2_runtime.h"
+#include "runtime/ps2_rollback_cuts.h"
 #include "tekken4_generated_calls.h"
 
 #ifdef _WIN32
@@ -493,8 +496,29 @@ namespace tekken4_profiler
             ++userChains[leaf][chainOf(s, syms, true, 3)];
         }
 
+        // TEKKEN4_STACKPROF_TOP=<n>: n leaves (default 30) and the n functions seen most often anywhere in a stack
+        // (inclusive: a function counted once per sample however often it recurs).
+        size_t top = 30u;
+        if (const char *env = std::getenv("TEKKEN4_STACKPROF_TOP"); env && std::atoi(env) > 0)
+            top = static_cast<size_t>(std::atoi(env));
         const auto rankedLeaves = rank(leaves);
-        for (size_t i = 0; i < rankedLeaves.size() && i < 30u; ++i)
+        if (top != 30u)
+        {
+            std::unordered_map<std::string, uint32_t> inclusive;
+            for (const Sample &s : samples)
+            {
+                std::set<std::string> seen;
+                for (int f = 0; f < s.n; ++f)
+                    seen.insert(resolve(s.ip[f]).name);
+                for (const std::string &name : seen)
+                    ++inclusive[name];
+            }
+            const auto rankedIncl = rank(inclusive);
+            for (size_t i = 0; i < rankedIncl.size() && i < top; ++i)
+                note("stackprof incl " + pct(rankedIncl[i].first, total) + "% " + std::to_string(rankedIncl[i].first) +
+                     "/" + std::to_string(total) + " " + rankedIncl[i].second);
+        }
+        for (size_t i = 0; i < rankedLeaves.size() && i < top; ++i)
             note("stackprof leaf " + pct(rankedLeaves[i].first, total) + "% " + std::to_string(rankedLeaves[i].first) +
                  "/" + std::to_string(total) + " " + rankedLeaves[i].second);
         note("stackprof note: chain is immediate caller <- its caller <- its caller; user skips ntdll/kernelbase/CRT; "
@@ -633,11 +657,24 @@ namespace tekken4_profiler
             cap = 200000u;
         std::vector<Sample> samples;
         samples.reserve(cap);
-        int suspendFail = 0, emptyWalk = 0, dropped = 0;
+        int suspendFail = 0, emptyWalk = 0, dropped = 0, filtered = 0;
+        int passFilter = 0; // 1 resim only, 2 live only
+        if (const char *pass = std::getenv("TEKKEN4_STACKPROF_PASS"))
+            passFilter = std::strcmp(pass, "resim") == 0 ? 1 : std::strcmp(pass, "live") == 0 ? 2 : 0;
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(static_cast<int>(seconds * 1000.0));
         while (std::chrono::steady_clock::now() < end)
         {
             Sample s{};
+            if (passFilter)
+            {
+                const bool resim = ps2_rollback::cutActive(ps2_rollback::CutDraw);
+                if (resim != (passFilter == 1))
+                {
+                    ++filtered;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    continue;
+                }
+            }
             const int n = sampleOne(thread, s.ip, depth);
             if (n < 0)
                 ++suspendFail;
@@ -654,6 +691,9 @@ namespace tekken4_profiler
         }
         if (dropped)
             note("stackprof dropped " + std::to_string(dropped));
+        if (passFilter)
+            note(std::string("stackprof pass ") + (passFilter == 1 ? "resim" : "live") + ": " +
+                 std::to_string(filtered) + " ticks of the other pass skipped");
         report(samples, depth, suspendFail, emptyWalk, source, tid);
     }
 

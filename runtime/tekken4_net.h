@@ -156,4 +156,12 @@ namespace t4net
 
     void bye(); // BYE x3 (also at process exit)
     void note(const char *fmt, ...);
+
+    // A log file whose disk writes never run on the caller's thread (netsmooth-015): the returned FILE is the write
+    // end of an in-process pipe (4 MB, text mode like fopen "w"), a "t4net-log" thread copies it into `path`. An
+    // fflush is a pipe write of a few microseconds; a stalled disk or a virus scanner holds only the writer thread
+    // (the netsmooth-015 pairs saw single fflush calls of rb_frames.log block the game thread for 0.08-3 s). The pipe
+    // only blocks the caller once 4 MB are queued. At exit (atexit) the queued lines are written out (up to 2 s).
+    // nullptr if the file or the pipe cannot be made (the caller falls back to fopen).
+    FILE *openAsyncLog(const char *path);
 }

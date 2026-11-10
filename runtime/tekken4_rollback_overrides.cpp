@@ -99,6 +99,8 @@
 // TEKKEN4_NET_COST_PROFILE=1  bounded host-only live/cut/tail and snapshot/restore/rollback cost histograms (default off).
 // TEKKEN4_NET_DIAG=1      one-second host timing/lead/deadline samples (default off).
 // TEKKEN4_NET_DEFER_RESIM_FLUSH=1  defer ordinary boundary log flushes until replay returns live (default off).
+// TEKKEN4_NET_LOG_ASYNC=0  write rb_frames.log from the game thread as before (default: a writer thread does the disk
+//                          writes; the game thread's per-boundary fflush only fills an in-process pipe).
 // TEKKEN4_NET_BOOT_RENDEZVOUS=1  wait once for the peer's same-frame publication after boot prefill (default off).
 // TEKKEN4_NET_FAST_SYNC=1  use eight fresh lead samples instead of twenty; keep the RTT settling hold (default off).
 // TEKKEN4_NET_SYNC_SPREAD=<n>  a time-sync correction is spread over the next n live frames (default 8: ~2 ms
@@ -3843,7 +3845,19 @@ namespace tekken4_rollback
         if (g_cfg.mode == Mode::Net)
             tekken4_online_result::configure(-1);
 #endif
-        g_log = std::fopen("rb_frames.log", "w");
+#ifdef TEKKEN4_NETPLAY
+        // Netplay: rb_frames.log is written by a thread of its own (t4net::openAsyncLog). The game thread used to
+        // fflush it at every boundary; on a busy disk single flushes took 0.08-3 s (NETFLUSH live_max_ms) and the
+        // flushes 0.7-5.7 s per 100-s pair run (docs/NETPLAY_FPS.md, 2026-11-10). TEKKEN4_NET_LOG_ASYNC=0: the old file.
+        if (g_cfg.mode == Mode::Net)
+        {
+            const char *async = std::getenv("TEKKEN4_NET_LOG_ASYNC");
+            if (!(async && std::strcmp(async, "0") == 0))
+                g_log = t4net::openAsyncLog("rb_frames.log");
+        }
+        if (!g_log)
+#endif
+            g_log = std::fopen("rb_frames.log", "w");
         if (!g_log)
         {
             RUNTIME_LOG("[rollback] cannot open rb_frames.log, rollback off\n");

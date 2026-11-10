@@ -33,6 +33,8 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <timeapi.h>
+#include <fcntl.h>
+#include <io.h>
 
 #include "tekken4_net.h"
 
@@ -1651,5 +1653,88 @@ namespace t4net
         // straight out (not through the simulator: the process is ending)
         for (int i = 0; i < 3; ++i)
             sendWire(reinterpret_cast<const uint8_t *>(&h), sizeof h, s.peer);
+    }
+
+    namespace
+    {
+        struct AsyncLog
+        {
+            HANDLE read = nullptr, file = INVALID_HANDLE_VALUE;
+            FILE *stream = nullptr;
+            std::thread writer;
+        };
+
+        AsyncLog &asyncLog()
+        {
+            static AsyncLog *log = new AsyncLog(); // never destroyed: the atexit drain may run after statics
+            return *log;
+        }
+
+        void asyncLogExit()
+        {
+            AsyncLog &a = asyncLog();
+            if (!a.stream)
+                return;
+            std::fflush(a.stream);
+            // wait (bounded) until the writer has taken everything out of the pipe and written it
+            for (int i = 0; i < 200; ++i)
+            {
+                DWORD avail = 0;
+                if (!PeekNamedPipe(a.read, nullptr, 0, nullptr, &avail, nullptr) || avail == 0)
+                    break;
+                Sleep(10);
+            }
+            Sleep(20); // the last ReadFile's WriteFile
+            FlushFileBuffers(a.file);
+        }
+    }
+
+    FILE *openAsyncLog(const char *path)
+    {
+        AsyncLog &a = asyncLog();
+        if (a.stream)
+            return nullptr; // one per process
+        const HANDLE file = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+            return nullptr;
+        HANDLE rd = nullptr, wr = nullptr;
+        if (!CreatePipe(&rd, &wr, nullptr, 4u << 20))
+        {
+            CloseHandle(file);
+            return nullptr;
+        }
+        const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(wr), _O_WRONLY | _O_TEXT);
+        FILE *stream = fd >= 0 ? _fdopen(fd, "w") : nullptr;
+        if (!stream)
+        {
+            if (fd >= 0)
+                _close(fd);
+            else
+                CloseHandle(wr);
+            CloseHandle(rd);
+            CloseHandle(file);
+            return nullptr;
+        }
+        std::setvbuf(stream, nullptr, _IOFBF, 1u << 16);
+        a.read = rd;
+        a.file = file;
+        a.stream = stream;
+        a.writer = std::thread([rd, file]() {
+            SetThreadDescription(GetCurrentThread(), L"t4net-log");
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            std::vector<char> buf(1u << 16);
+            for (;;)
+            {
+                DWORD got = 0;
+                if (!ReadFile(rd, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr) || got == 0)
+                    break; // the write end is gone (process ending)
+                DWORD done = 0;
+                WriteFile(file, buf.data(), got, &done, nullptr);
+            }
+        });
+        a.writer.detach();
+        std::atexit(asyncLogExit);
+        return stream;
     }
 }
