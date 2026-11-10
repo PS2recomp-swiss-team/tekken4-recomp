@@ -63,6 +63,11 @@ The lobby's `data/fighters.json` (`"fighter_ids": "game"`, `"stage_ids": "game"`
    hash of the first hashed frame at or after the deciding frame has been compared with the peer's (or 10 s later,
    or when the session ends first). A KO that only a predicted input produced is never reported: a rollback
    corrects the sample before the frame is confirmed.
+6. Since 2026-11-10 a session can hold more matches (the rematch question in the game,
+   [DIRECTFIGHT_T4.md](DIRECTFIGHT_T4.md)): match k >= 2 gets its own file `<stem>-m<k><ext>` next to match 1's,
+   with the lobby id the launcher names in `<stem>-next<ext>`. Every file has `match_index` and `rematch`
+   (`off`, `pending`, `rematch`, `declined`, `timeout`: what the question after that match did). A one-match
+   session writes the same file as before plus these two fields.
 
 Log lines in `rb_frames.log`: `MATCH start`, `MATCH round`, `MATCHEND`, `MATCH abandoned`, `MATCHRESULT written`.
 

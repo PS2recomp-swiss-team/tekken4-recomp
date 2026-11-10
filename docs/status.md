@@ -31,6 +31,19 @@ Full current evidence, every recorded run, remaining gates and proposed commit:
 [RELEASE_GATE_0.1.1.md](RELEASE_GATE_0.1.1.md). Snapshot `2026-11-05T01:04:27+01:00`.
 <!-- RELEASE_GATE_0_1_1_STATUS_END -->
 
+## 2026-11-10: rematch question in the game (branch t4-ingame-rematch-018, not merged)
+
+After an online match the game asks "Rematch?" over its picture (Cross yes, Circle no, 7.5 s). Both yes: the next
+match plays on in the running game. No / no answer: both games close. The answer is read from the exchanged pad
+inputs on confirmed frames inside a lockstep window, so both PCs decide the same thing on the same frame; an
+older build or `TEKKEN4_INGAME_REMATCH` unset keeps the old way (one optional packet, no wire version change).
+14 real-game pairs on one PC (rollback and lockstep, 150 ms / 3 % loss, yes/yes, yes/no, time out, mashing,
+integ-015 build on either side, 300 ms): 3,255 compared state hashes, 0 different. Result files are written on
+their own thread now (one write held both games for 0.4-6.3 s). Launcher part in OpenRecomp-FGC (worktree
+`D:\t4-night\w018\fgc-rematch`, not committed, fake-lobby tests). Open: two PCs, a run through a real lobby, the
+T4 server offering `ingame_rematch_v1`, and one earlier lockstep pair with another IOP hash on one side from
+frame 30 on (cause not found). Details: [DIRECTFIGHT_T4.md](DIRECTFIGHT_T4.md) "Rematch question in the game".
+
 ## 2026-11-10: netsmooth-015 (online smoothness, branch netsmooth-015)
 
 Local rollback pairs at RTT 0/60/120/150 (jitter 5, 3 % loss): 42-59 game f/s, p99 34-147 ms on a PC with the GPU at 99 %.
