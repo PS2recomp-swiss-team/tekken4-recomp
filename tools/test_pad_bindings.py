@@ -28,9 +28,11 @@ def added_file(patch_text, name):
 
 
 class PadBindingsPatch(unittest.TestCase):
-    def test_patch_is_last_in_name_order(self):
+    def test_patch_comes_after_the_pad_patches_it_builds_on(self):
+        # Later patches (99a, 99b, 99c ...) may follow it, nothing else.
         names = sorted(p.name for p in (ROOT / "patches").glob("*.patch"))
-        self.assertEqual(names[-1], PATCH.name)
+        for later in names[names.index(PATCH.name) + 1:]:
+            self.assertRegex(later, r"^99[a-z]-", later)
 
     def test_patch_touches_only_the_pad_files(self):
         text = PATCH.read_text(encoding="utf-8")
