@@ -1,0 +1,371 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: t5dr <t5dr@users.noreply.github.com>
+Date: Tue, 10 Nov 2026 06:00:00 +0100
+Subject: [PATCH] GL backend: depth buffers in the GS's Z format, ordered target reads
+
+Player report (AMD): walls, door frames, doors, paintings and phone booths flicker or pop in on Shinjuku and the
+Building stage, worse in widescreen; dark dots and see-through glass on the Building backdrop. Three places where the
+picture depended on undefined or vendor-specific GPU behaviour:
+
+1. Depth ties. The game draws many layers at the same Z with ZTST GEQUAL (the stage backdrop over the layer before it,
+   door frames / paintings / glass on their walls, reflection passes, HUD parts). The GS stores Z as integers (fights:
+   PSMZ16S), so such layers compare equal. The renderer kept depth in a 32-bit float buffer, where the result came
+   from the last bits of the GPU's depth interpolation, which differ between vendors. Test hook PS2X_GL_ZBIAS_TEST
+   (moves every draw's depth by +-0.005 Z steps, sign per draw): old renderer up to 91,129 of 286,720 pixels of a
+   frame change (the backdrop building vanishes, HUD bars and names vanish), with this patch at most 134-203. Depth
+   buffers are now fixed point in the GS's format (Z16 -> DEPTH_COMPONENT16, Z24 -> DEPTH_COMPONENT24; Z32 stays
+   32-bit float); the format follows ZBUF.PSM of draws that test or write Z. PS2X_GL_ZFORMAT=float: old behaviour.
+2. Overlapping triangles in a draw that reads its own target (shader blend with Ad: the reflection quads, Cd*As decals;
+   DATE; Z in colour memory; sampling the target): one texture barrier before the draw only makes earlier draws
+   visible, so a triangle over an earlier triangle of the same batch read an undefined value (NVIDIA: the old one,
+   the earlier layer lost; AMD: garbage = dots). Such batches are now drawn in runs of non-overlapping triangles
+   (separating axis test) with a barrier between runs, and the alpha-test fail pass gets its own barrier.
+   PS2X_GL_FBREAD_SPLIT=0: one draw as before. PS2X_GL_FBREAD_STATS=1 / PS2X_GL_FBREAD_TINT=1|2: diagnostics.
+3. The Z-in-colour and DATE discards ran before the texture lookup's dFdx/dFdy (undefined in a quad with a discarded
+   fragment; AMD ends those lanes). They now run after it.
+
+Host-only: measure-mode full state hash 4,848 of 4,848 frames identical to the old build.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+diff --git a/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp b/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp
+index ae1ff7d..ed9ce54 100644
+--- a/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp
+@@ -301,19 +301,6 @@ vec3 blendSel(int sel, vec3 cs, vec3 cd) { return sel == 0 ? cs : sel == 1 ? cd
+ void main()
+ {
+     uint zFrag = uint(clamp(gl_FragCoord.z, 0.0, 1.0) * uZAliasMax + 0.5);
+-    if (uZAlias != 0)
+-    {
+-        vec4 d = floor(texelFetch(uDest, ivec2(gl_FragCoord.xy), 0) * 255.0 + 0.5);
+-        uint zd = uint(d.r) | (uint(d.g) << 8) | (uint(d.b) << 16);
+-        int ztst = uZAlias - 1;
+-        bool pass = ztst == 1 || (ztst == 2 && zFrag >= zd) || (ztst == 3 && zFrag > zd);
+-        if (!pass) discard;
+-    }
+-    if (uDate != 0)
+-    {
+-        bool bit = texelFetch(uDest, ivec2(gl_FragCoord.xy), 0).a >= 0.5;
+-        if (bit != (uDatm != 0)) discard;
+-    }
+     vec4 v = (uIip != 0) ? vCol : vColFlat;
+     vec3 rgb = v.rgb;
+     float a = v.a;
+@@ -381,6 +368,21 @@ void main()
+             a = ta;
+         }
+     }
++    // Tekken 4 port: the Z-in-colour and destination alpha tests discard here, after the texture lookup and its
++    // derivatives (dFdx/dFdy are undefined in a 2x2 quad once one of its fragments was discarded).
++    if (uZAlias != 0)
++    {
++        vec4 d = floor(texelFetch(uDest, ivec2(gl_FragCoord.xy), 0) * 255.0 + 0.5);
++        uint zd = uint(d.r) | (uint(d.g) << 8) | (uint(d.b) << 16);
++        int ztst = uZAlias - 1;
++        bool pass = ztst == 1 || (ztst == 2 && zFrag >= zd) || (ztst == 3 && zFrag > zd);
++        if (!pass) discard;
++    }
++    if (uDate != 0)
++    {
++        bool bit = texelFetch(uDest, ivec2(gl_FragCoord.xy), 0).a >= 0.5;
++        if (bit != (uDatm != 0)) discard;
++    }
+     if (uPass != 0)
+     {
+         bool pass = (uAte == 0) || alphaPasses(a);
+@@ -656,6 +658,7 @@ void main()
+     struct RenderTarget
+     {
+         GLuint color = 0, depth = 0, fbo = 0;
++        GLenum depthFormat = 0;
+         uint32_t fbp = 0, fbw = 1; // PS2 page base and width in 64 px units
+         uint8_t psm = 0;
+         uint32_t zbp = ~0u;
+@@ -1414,14 +1417,44 @@ struct GSHwBackend::Impl
+         std::fprintf(stderr, "[gs-hw] render target fbp=%u fbw=%u -> %ux%u\n", fbp, t.fbw, t.glW, t.glH);
+     }
+ 
+-    void attachDepth(RenderTarget &t, uint32_t zbp)
++    // Tekken 4 port: the depth buffer in the GS's Z format: Z16 -> 16-bit, Z24 -> 24-bit fixed point (Z32 stays 32-bit float,
++    // which cannot hold it either way). A fixed-point depth buffer rounds the incoming fragment depth to the same integer
++    // steps the GS stores, so coplanar layers drawn with ZTST GEQUAL -- a stage's backdrop over the layer before it at the
++    // same Z, a door frame, painting or glass pane on its wall, the reflection pass over its base pass, HUD parts -- compare
++    // EQUAL as on the PS2. In a float buffer they were decided by the last bits of the GPU's depth interpolation, which
++    // differ between vendors (AMD: walls, door frames, phone booths and the HUD flickered or vanished). The fight scenes use
++    // Z16 (PSMZ16S). PS2X_GL_ZFORMAT=float: 32-bit float for every format as before.
++    static GLenum depthFormatFor(uint8_t zpsm)
++    {
++        static const bool floatOnly = [] { const char *v = std::getenv("PS2X_GL_ZFORMAT"); return v && std::strcmp(v, "float") == 0; }();
++        if (floatOnly || zpsm == 0x30)
++            return kDepthComponent32F;
++        return (zpsm == 0x32 || zpsm == 0x3A) ? 0x81A5 /*DEPTH_COMPONENT16*/ : 0x81A6 /*DEPTH_COMPONENT24*/;
++    }
++    // usesDepth: the draw tests (GEQUAL/GREATER) or writes Z. Draws that do neither (HUD, 2D, fills with ZTST ALWAYS and
++    // ZMSK) leave the format alone whatever ZBUF.PSM says: the game switches it between Z24 and Z16 for such draws.
++    void attachDepth(RenderTarget &t, uint32_t zbp, uint8_t zpsm, bool usesDepth)
+     {
+         const Api &g = gl();
++        const GLenum format = depthFormatFor(zpsm);
++        if (t.depth && t.depthFormat != format && usesDepth)
++        {
++            // the target's Z format changed (a different scene): a new buffer in the new format, cleared like a new one
++            static int logged = 0;
++            if (logged < 16)
++                ++logged, std::fprintf(stderr, "[gs-hw] depth buffer of fbp=%u now %s (zpsm %x, present %d)\n", t.fbp,
++                                       format == kDepthComponent32F ? "32F" : format == 0x81A5 ? "16" : "24", zpsm, presentCount);
++            g.BindFramebuffer(kFramebuffer, t.fbo);
++            g.FramebufferTexture2D(kFramebuffer, kDepthAttachment, kTexture2D, 0, 0);
++            g.DeleteTextures(1, &t.depth);
++            t.depth = 0;
++        }
+         if (!t.depth)
+         {
++            t.depthFormat = format;
+             g.GenTextures(1, &t.depth);
+             g.BindTexture(kTexture2D, t.depth);
+-            g.TexImage2D(kTexture2D, 0, static_cast<GLint>(kDepthComponent32F), t.glW, t.glH, 0, kDepthComponent, kFloat, nullptr);
++            g.TexImage2D(kTexture2D, 0, static_cast<GLint>(format), t.glW, t.glH, 0, kDepthComponent, kFloat, nullptr);
+             g.TexParameteri(kTexture2D, kTextureMinFilter, kNearest);
+             g.TexParameteri(kTexture2D, kTextureMagFilter, kNearest);
+             g.BindFramebuffer(kFramebuffer, t.fbo);
+@@ -2995,6 +3028,74 @@ struct GSHwBackend::Impl
+         return x0 <= c.scissor.x0 + 1.0f && y0 <= c.scissor.y0 + 1.0f && x1 >= c.scissor.x1 && y1 >= c.scissor.y1;
+     }
+ 
++    // Tekken 4 port: draws whose shader reads the target it renders to (shader blend with Ad, DATE, Z in colour memory,
++    // sampling the target itself) get one texture barrier before the draw. glTextureBarrier only makes writes made BEFORE
++    // it visible: a fragment that reads a pixel an earlier triangle of the SAME draw wrote reads an undefined value. The GS
++    // draws primitive after primitive, so overlapping triangles of one batch see each other there. fbReadGroups splits the
++    // batch into runs of triangles whose interiors do not overlap (separating axis test; triangles sharing an edge do not
++    // overlap); each run is drawn after a barrier. Returns the first triangle of every run after the first.
++    // PS2X_GL_FBREAD_SPLIT=0: one draw as before.
++    static bool triOverlap(const HwVertex *a, const HwVertex *b)
++    {
++        const HwVertex *t[2] = {a, b};
++        for (int k = 0; k < 2; ++k)
++            for (int e = 0; e < 3; ++e)
++            {
++                const HwVertex &p = t[k][e], &q = t[k][(e + 1) % 3];
++                const float nx = q.y - p.y, ny = p.x - q.x; // edge normal
++                const float len = std::fabs(nx) + std::fabs(ny);
++                if (len < 1e-12f)
++                    continue;
++                float lo[2], hi[2];
++                for (int m = 0; m < 2; ++m)
++                {
++                    lo[m] = 1e30f, hi[m] = -1e30f;
++                    for (int i = 0; i < 3; ++i)
++                    {
++                        const float d = t[m][i].x * nx + t[m][i].y * ny;
++                        lo[m] = std::min(lo[m], d), hi[m] = std::max(hi[m], d);
++                    }
++                }
++                const float eps = 1e-4f * len; // ~1e-4 PS2 pixel: shared edges and touching corners do not overlap
++                if (hi[0] <= lo[1] + eps || hi[1] <= lo[0] + eps)
++                    return false;
++            }
++        return true;
++    }
++    std::vector<uint32_t> fbReadRuns; // first triangle of every run after the first (fbReadGroups)
++    struct TriBox { float x0, y0, x1, y1; uint32_t tri; };
++    std::vector<TriBox> fbReadBoxes;
++    void fbReadGroups(const std::vector<HwVertex> &v, std::vector<uint32_t> &starts)
++    {
++        starts.clear();
++        fbReadBoxes.clear();
++        const uint32_t tris = static_cast<uint32_t>(v.size() / 3u);
++        for (uint32_t t = 0; t < tris; ++t)
++        {
++            const HwVertex *a = &v[t * 3u];
++            const float area = (a[1].x - a[0].x) * (a[2].y - a[0].y) - (a[2].x - a[0].x) * (a[1].y - a[0].y);
++            if (std::fabs(area) < 1e-6f)
++                continue; // covers no pixel
++            TriBox box{std::min({a[0].x, a[1].x, a[2].x}), std::min({a[0].y, a[1].y, a[2].y}),
++                       std::max({a[0].x, a[1].x, a[2].x}), std::max({a[0].y, a[1].y, a[2].y}), t};
++            bool hit = false;
++            for (const TriBox &o : fbReadBoxes)
++                if (box.x0 < o.x1 && o.x0 < box.x1 && box.y0 < o.y1 && o.y0 < box.y1 && triOverlap(a, &v[o.tri * 3u]))
++                {
++                    hit = true;
++                    break;
++                }
++            if (hit || fbReadBoxes.size() >= 512u) // a barrier also every 512 triangles: the test stays linear in big batches
++            {
++                starts.push_back(t);
++                fbReadBoxes.clear();
++            }
++            fbReadBoxes.push_back(box);
++        }
++    }
++    struct FbReadStats { uint64_t draws = 0, tris = 0, split = 0, runs = 0, date = 0, soft = 0, zalias = 0, self = 0; } fbStats;
++    int fbStatsPresent = 0;
++
+     void draw(const GSDrawState &s, const std::vector<HwVertex> &verts)
+     {
+         const Api &g = gl();
+@@ -3049,7 +3150,11 @@ struct GSHwBackend::Impl
+             }
+         }
+         RenderTarget &rt = target(c.frame.fbp, c.frame.fbw);
+-        attachDepth(rt, c.zbuf.zbp);
++        {
++            const bool zte = ((c.test >> 16) & 1u) != 0u, zInColour = c.zbuf.zbp == c.frame.fbp;
++            const uint32_t zt = static_cast<uint32_t>((c.test >> 17) & 3u);
++            attachDepth(rt, c.zbuf.zbp, c.zbuf.psm, zte && !zInColour && (zt >= 2u || !c.zbuf.zmask));
++        }
+         rt.psm = c.frame.psm;
+         rt.lastDrawPresent = presentCount;
+         ++rt.version;
+@@ -3096,7 +3201,18 @@ struct GSHwBackend::Impl
+             for (HwVertex &v : flippedZ)
+                 v.z = 1.0f - v.z;
+         }
+-        const std::vector<HwVertex> &dverts = zInv ? flippedZ : verts;
++        // PS2X_GL_ZBIAS_TEST=<Z units> (test hook): every draw's depth moved by +-that much (sign per draw), a stand-in for
++        // another GPU's interpolation rounding: with depth buffers in the GS's Z format the picture must not change.
++        static const float zBiasTest = std::getenv("PS2X_GL_ZBIAS_TEST") ? static_cast<float>(std::atof(std::getenv("PS2X_GL_ZBIAS_TEST"))) : 0.0f;
++        if (zBiasTest != 0.0f && !zAlias)
++        {
++            if (!zInv)
++                flippedZ = verts;
++            const float bias = (((static_cast<uint32_t>(frameBatch) * 2654435761u) >> 16) & 1u ? zBiasTest : -zBiasTest) / zMaxFor(c.zbuf.psm);
++            for (HwVertex &v : flippedZ)
++                v.z = std::min(std::max(v.z + bias, 0.0f), 1.0f);
++        }
++        const std::vector<HwVertex> &dverts = (zInv || (zBiasTest != 0.0f && !zAlias)) ? flippedZ : verts;
+         if (isZInversion(s, verts))
+         {
+             if (zInverted(c.zbuf.zbp))
+@@ -3174,8 +3290,10 @@ struct GSHwBackend::Impl
+             g.Disable(kBlend);
+ 
+         g.UseProgram(program);
++        const bool dateOn = ((c.test >> 14) & 1u) != 0u && c.frame.psm != GS_PSM_CT24;
++        bool selfSample = false;
+         {
+-            const bool date = ((c.test >> 14) & 1u) != 0u && c.frame.psm != GS_PSM_CT24;
++            const bool date = dateOn;
+             g.Uniform1i(locDate, date ? 1 : 0);
+             g.Uniform1i(locDatm, ((c.test >> 15) & 1u) != 0u ? 1 : 0);
+             const uint64_t al = c.alpha;
+@@ -3227,7 +3345,7 @@ struct GSHwBackend::Impl
+                     }
+                 }
+             if (src == &rt)
+-                g.TextureBarrier();
++                g.TextureBarrier(), selfSample = true;
+             Texture dummy;
+             RenderTarget *zsrc = nullptr;
+             const bool zFormat = c.tex0.psm == 0x30 || c.tex0.psm == 0x31 || c.tex0.psm == 0x32 || c.tex0.psm == 0x3A;
+@@ -3253,7 +3371,7 @@ struct GSHwBackend::Impl
+                 }
+             }
+             if (rsrc == &rt)
+-                g.TextureBarrier();
++                g.TextureBarrier(), selfSample = true;
+             const bool indexed = !(src || rsrc || zsrc) && isIndexed(c.tex0.psm) && vram != nullptr;
+             uint32_t needX0 = 0u, needX1 = ~0u, needLo = 0u, needHi = ~0u;
+             if (indexed)
+@@ -3401,6 +3519,55 @@ struct GSHwBackend::Impl
+                          frameBatch, dverts.size(), zInv ? 1 : 0, ztst, z0, z1, x0, x1, y0, y1, d0, d1, softBlend ? 1 : 0, wrapCount ? 1 : 0,
+                          c.zbuf.zbp, rt.zbp);
+         }
++        static const bool fbSplit = !(std::getenv("PS2X_GL_FBREAD_SPLIT") && std::getenv("PS2X_GL_FBREAD_SPLIT")[0] == '0');
++        static const bool fbStatsOn = std::getenv("PS2X_GL_FBREAD_STATS") && std::getenv("PS2X_GL_FBREAD_STATS")[0] == '1';
++        const bool perTriangle = softBlend && !zAliasWrite && (s.colclamp & 1u) == 0u; // already one barrier per triangle
++        const bool readsDest = !perTriangle && (dateOn || (softBlend && !zAliasWrite) || zAlias || selfSample);
++        fbReadRuns.clear();
++        if (readsDest && (fbSplit || fbStatsOn) && verts.size() >= 6u)
++            fbReadGroups(dverts, fbReadRuns);
++        if (fbStatsOn && readsDest)
++        {
++            ++fbStats.draws, fbStats.tris += verts.size() / 3u;
++            fbStats.date += dateOn ? 1u : 0u, fbStats.soft += (softBlend && !zAliasWrite) ? 1u : 0u;
++            fbStats.zalias += zAlias ? 1u : 0u, fbStats.self += selfSample ? 1u : 0u;
++            if (!fbReadRuns.empty())
++            {
++                ++fbStats.split, fbStats.runs += fbReadRuns.size() + 1u;
++                static int dumpedSplit = 0;
++                if (dumpedSplit < 60)
++                {
++                    ++dumpedSplit;
++                    std::fprintf(stderr, "[gs-fbread] split p=%d fbp=%u fpsm=%u zpsm=%x zbp=%u tris=%zu runs=%zu date=%d soft=%d zalias=%d self=%d alpha=%llx test=%llx tme=%d tbp=%x\n",
++                                 presentCount, c.frame.fbp, c.frame.psm, c.zbuf.psm, c.zbuf.zbp, verts.size() / 3u, fbReadRuns.size() + 1u, dateOn ? 1 : 0,
++                                 (softBlend && !zAliasWrite) ? 1 : 0, zAlias ? 1 : 0, selfSample ? 1 : 0, (unsigned long long)c.alpha,
++                                 (unsigned long long)c.test, s.prim.tme ? 1 : 0, c.tex0.tbp0);
++                }
++            }
++        }
++        if (fbStatsOn && presentCount >= fbStatsPresent + 300)
++        {
++            std::fprintf(stderr, "[gs-fbread] p=%d draws=%llu tris=%llu split=%llu runs=%llu date=%llu soft=%llu zalias=%llu self=%llu\n", presentCount,
++                         (unsigned long long)fbStats.draws, (unsigned long long)fbStats.tris, (unsigned long long)fbStats.split,
++                         (unsigned long long)fbStats.runs, (unsigned long long)fbStats.date, (unsigned long long)fbStats.soft,
++                         (unsigned long long)fbStats.zalias, (unsigned long long)fbStats.self);
++            fbStats = FbReadStats{};
++            fbStatsPresent = presentCount;
++        }
++        if (!fbSplit)
++            fbReadRuns.clear();
++        const auto drawRuns = [&](GLint at, size_t count)
++        {
++            uint32_t from = 0;
++            for (size_t r = 0; r <= fbReadRuns.size(); ++r)
++            {
++                const uint32_t to = r < fbReadRuns.size() ? fbReadRuns[r] : static_cast<uint32_t>(count / 3u);
++                if (r != 0)
++                    g.TextureBarrier();
++                g.DrawArrays(kTriangles, at + static_cast<GLint>(from * 3u), static_cast<GLsizei>((to - from) * 3u));
++                from = to;
++            }
++        };
+         g.ColorMask(mr, mg, mb, ma);
+         g.DepthMask(zwrite ? kTrue : kFalse);
+         if (softBlend && !zAliasWrite && (s.colclamp & 1u) == 0u)
+@@ -3415,6 +3582,8 @@ struct GSHwBackend::Impl
+                 g.DrawArrays(kTriangles, first + static_cast<GLint>(i), 3);
+             }
+         }
++        else if (!fbReadRuns.empty())
++            drawRuns(first, verts.size());
+         else
+             g.DrawArrays(kTriangles, first, static_cast<GLsizei>(verts.size()));
+         if (volBox[1] >= volBox[0] && volBox[3] >= volBox[2])
+@@ -3438,7 +3607,24 @@ struct GSHwBackend::Impl
+             if (afail == 1u) { g.DepthMask(kFalse); }
+             else if (afail == 2u) { g.ColorMask(kFalse, kFalse, kFalse, kFalse); }
+             else { g.DepthMask(kFalse); g.ColorMask(mr, mg, mb, kFalse); }
++            if (readsDest && fbSplit)
++                g.TextureBarrier();
++            if (!fbReadRuns.empty())
++                drawRuns(first, verts.size());
++            else
++                g.DrawArrays(kTriangles, first, static_cast<GLsizei>(verts.size()));
++        }
++        static const int fbTint = std::getenv("PS2X_GL_FBREAD_TINT") ? std::atoi(std::getenv("PS2X_GL_FBREAD_TINT")) : 0;
++        if (fbTint && readsDest && (fbTint == 2 || !fbReadRuns.empty()))
++        {
++            // debug: paint dest-reading draws (2) or only those with overlapping triangles (1) magenta
++            g.Disable(kBlend);
++            g.Uniform1i(locSwBlend, 0);
++            g.Uniform1i(locAte, 1), g.Uniform1i(locAtst, 0), g.Uniform1i(locPass, 2), g.Uniform1i(locFailTint, 1);
++            g.ColorMask(kTrue, kTrue, kTrue, kFalse);
++            g.DepthMask(kFalse);
+             g.DrawArrays(kTriangles, first, static_cast<GLsizei>(verts.size()));
++            g.Uniform1i(locFailTint, 0);
+         }
+         ++stats.batches, PS2_PERF_COUNT(glBatches);
+         g.Disable(kScissorTest);
+@@ -3904,6 +4090,12 @@ PresentationFrame GSHwBackend::Present(const GSPresentationRequest &request)
+             std::vector<float> depth(static_cast<size_t>(main->glW) * main->glH);
+             g.BindFramebuffer(kFramebuffer, main->fbo);
+             g.ReadPixels(0, 0, main->glW, main->glH, kDepthComponent, kFloat, depth.data());
++            if (FILE *f = std::fopen("gs_hw_depth.f32", "wb"))
++            {
++                std::fprintf(f, "%u %u\n", main->glW, main->glH);
++                std::fwrite(depth.data(), sizeof(float), depth.size(), f);
++                std::fclose(f);
++            }
+             if (FILE *f = std::fopen("gs_hw_depth.pgm", "wb"))
+             {
+                 std::fprintf(f, "P5 %u %u 255 ", main->glW, main->glH);

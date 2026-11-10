@@ -50,6 +50,15 @@ Cause: FUN_00182A80 projects each fighter with the camera matrix and stores the 
 (0x216500) reads them. A wider projection changes gameplay, and the extra visible geometry costs the EE ~5 ms per
 fight frame. So the words would make a 16:9 and a 4:3 player desync. They are not used.
 
+## Known limit: objects at the sides pop in
+
+The game culls stage objects against its own 4:3 view. At the 16:9 sides an object (a floor piece, a wall, a phone
+booth) is drawn only while some of it is inside the 4:3 frustum, so it appears and disappears there as the camera moves
+(most likely what the player video shows on the Mall stage: a black wedge at the right edge where no floor is drawn;
+not traced to the culling code). A host-only change cannot add what the game never submits; widening the culling is a
+guest change with the problems described above. The flicker of walls, door frames and booths on AMD in BOTH aspect
+ratios was a renderer bug: docs/GRAPHICS.md "flicker on AMD" (patch 99c).
+
 ## Evidence
 
 Offline (measure mode, same script, NETHASH every 30 frames, RDRAM dumps): widescreen on vs off: see the table in
