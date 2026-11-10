@@ -1,0 +1,778 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: t5dr <t5dr@users.noreply.github.com>
+Date: Tue, 10 Nov 2026 09:00:00 +0100
+Subject: [PATCH 101/101] Gamepads: DualShock 4 / DualSense / Edge read directly as HID
+
+A DualSense was not found in Tekken 4 although it works in T5DR. Cause: apart from XInput, pads came from raylib/GLFW,
+which reads a PlayStation pad through DirectInput, and DirectInput only understands the pad's report 0x01. Over
+Bluetooth a pad switches to an extended report (DualSense 0x31, DualShock 4 0x11..0x19) once Steam, DS4Windows or
+another program asked it for more, until it is turned off or reconnected; the HID descriptor calls that report
+vendor-defined, so GLFW gets no input at all (and the pad "only works through Steam"). USB works in most cases, but
+not when GLFW's mapping database lacks the pad.
+
+Now ps2_host_pad opens DS4 (054C:05C4, 09CC), DualSense (0CE6) and Edge (0DF2) as HID devices (setupapi + hid.dll,
+rescan every 2 s, one overlapped-read thread per pad, up to 4) and parses every mode (USB 0x01, Bluetooth simple 0x01,
+Bluetooth 0x11..0x19 / 0x31 with the CRC-32 check; a pad that never sends a good CRC is used anyway after 20 bad reports
+in a row). runtime/ps2_hid_pad.h (header only) turns a report into an XINPUT_GAMEPAD (cross = A, circle = B, square = X,
+triangle = Y, share = BACK, options = START, hat = d-pad), and the pad becomes XInput slot 4..7 of the table that
+ps2_host_pad already has: [playerN.pad] bindings, stick -> d-pad, the 1 ms tap latch, `auto` player order (real XInput
+pads first, then HID pads, then GLFW's) and the netplay local sample all apply unchanged. GLFW's copy of a pad read here
+(a non-XInput pad named PS4/PS5 Controller, DualSense, DualShock, Wireless Controller) is ignored. An unreadable pad
+(opened exclusively elsewhere) stays with GLFW.
+
+Nothing is ever sent to a pad: no output report, no feature report (reading the calibration report is what switches a
+Bluetooth pad to the extended mode), no rumble, no light bar. Steam Input: when SDL_GAMECONTROLLER_IGNORE_DEVICES names
+054C and a real XInput pad is present, the real pad is left to Steam's virtual Xbox pad. TEKKEN4_PAD_HID=0 turns the
+reader off. The code id changes (runtime patch): the next release (T4 0.1.5).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ps2xRuntime/include/runtime/ps2_hid_pad.h | 252 +++++++++++++++++++
+ ps2xRuntime/src/lib/ps2_host_pad.cpp      | 392 +++++++++++++++++++++++++++++-
+ 2 files changed, 637 insertions(+), 7 deletions(-)
+
+diff --git a/ps2xRuntime/include/runtime/ps2_hid_pad.h b/ps2xRuntime/include/runtime/ps2_hid_pad.h
+new file mode 100644
+index 0000000..2989590
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/ps2_hid_pad.h
+@@ -0,0 +1,252 @@
++#pragma once
++// PlayStation pads (DualShock 4, DualSense, DualSense Edge) read as raw HID reports: the parser only. Header only, no
++// windows.h; ps2_host_pad.cpp owns the device handling (setupapi + hid.dll, one reader thread per pad) and
++// tools/ps2_hid_pad_test.cpp checks this file.
++//
++// Why: GLFW/raylib reads these pads through DirectInput, which only understands the pad's report 0x01. Over Bluetooth a
++// pad switches to an extended report (DS4 0x11..0x19, DualSense 0x31) once Steam, DS4Windows or another program asked it
++// for more, until it is turned off; the HID descriptor calls that report vendor-defined, so DirectInput/GLFW get nothing
++// ("the pad only works through Steam"). Reading the reports ourselves covers every USB and Bluetooth mode. Nothing is
++// ever sent to the pad: no output report, no feature report (reading the calibration report is what switches a pad to
++// the extended mode).
++//
++// The result is an XInput-shaped gamepad (cross = A, circle = B, square = X, triangle = Y, share = BACK, options =
++// START, L1/R1 = shoulders, L2/R2 = triggers), so the pad takes the XInput path of ps2_host_pad: the player's
++// [playerN.pad] bindings, the stick -> d-pad rule, the 1 ms tap latch and the netplay local sample all apply unchanged.
++//
++// Report layouts ([0] = report id; Windows hands every report over padded to the device's longest one):
++//   DS4  0x01 USB 64 / BT simple 10+  [1..4] LX LY RX RY  [5..7] buttons  [8] L2  [9] R2
++//   DS4  0x11..0x19 BT extended        [1] bit 7 = input present  [3..6] sticks  [7..9] buttons  [10] L2  [11] R2
++//   DS   0x01 USB 64                   [1..4] sticks  [5] L2  [6] R2  [7] counter  [8..10] buttons
++//   DS   0x01 BT simple 10+            the DS4 layout
++//   DS   0x31 BT extended 78           [2..5] sticks  [6] L2  [7] R2  [8] counter  [9..11] buttons
++// Buttons: byte 0 = hat in the low nibble (0 up, clockwise to 7, 8 = centred) + square cross circle triangle in bits
++// 4..7; byte 1 = L1 R1 L2 R2 share options L3 R3; byte 2 = PS, touchpad (and mute on a DualSense full report).
++// Bluetooth extended reports end in a CRC-32 over 0xA1 + report (little endian).
++#include <cstddef>
++#include <cstdint>
++
++namespace ps2_hid_pad
++{
++    enum Model
++    {
++        kNone = 0,
++        kDS4 = 1,
++        kDualSense = 2,
++        kEdge = 3
++    };
++
++    enum Mode
++    {
++        kNoInput = 0,
++        kDS4Usb,
++        kDS4Simple,
++        kDS4Ext,
++        kDSUsb,
++        kDSSimple,
++        kDSExt
++    };
++
++    constexpr uint16_t kSonyVid = 0x054C;
++
++    inline int modelOf(uint16_t vid, uint16_t pid)
++    {
++        if (vid != kSonyVid)
++            return kNone;
++        switch (pid)
++        {
++        case 0x05C4:
++        case 0x09CC:
++            return kDS4;
++        case 0x0CE6:
++            return kDualSense;
++        case 0x0DF2:
++            return kEdge;
++        default:
++            return kNone;
++        }
++    }
++
++    // XINPUT_GAMEPAD button bits (the same values, no xinput.h needed here).
++    enum : uint16_t
++    {
++        kDpadUp = 0x0001,
++        kDpadDown = 0x0002,
++        kDpadLeft = 0x0004,
++        kDpadRight = 0x0008,
++        kStart = 0x0010,
++        kBack = 0x0020,
++        kL3 = 0x0040,
++        kR3 = 0x0080,
++        kL1 = 0x0100,
++        kR1 = 0x0200,
++        kA = 0x1000,
++        kB = 0x2000,
++        kX = 0x4000,
++        kY = 0x8000
++    };
++
++    struct Pad
++    {
++        uint16_t buttons = 0; // XINPUT_GAMEPAD_* wButtons
++        uint8_t lt = 0, rt = 0;
++        int16_t lx = 0, ly = 0, rx = 0, ry = 0; // XInput: y up
++    };
++
++    inline int16_t stickAxis(uint8_t v, bool up)
++    {
++        int x = (static_cast<int>(v) - 128) * 256; // 0..255, centre 128 -> -32768..32512
++        if (up)
++            x = -x; // the pad reports up = 0
++        if (x > 32767)
++            x = 32767;
++        if (x < -32768)
++            x = -32768;
++        return static_cast<int16_t>(x);
++    }
++
++    // st: LX LY RX RY, b: the three button bytes; b2 is unused (PS / touchpad / mute have no XInput equivalent).
++    inline Pad fill(const uint8_t *st, const uint8_t *b, uint8_t l2, uint8_t r2)
++    {
++        static const uint16_t hat[8] = {kDpadUp, kDpadUp | kDpadRight, kDpadRight, kDpadRight | kDpadDown,
++                                        kDpadDown, kDpadDown | kDpadLeft, kDpadLeft, kDpadLeft | kDpadUp};
++        Pad p;
++        const unsigned h = b[0] & 15u;
++        if (h < 8)
++            p.buttons = hat[h];
++        if (b[0] & 0x10)
++            p.buttons |= kX; // square
++        if (b[0] & 0x20)
++            p.buttons |= kA; // cross
++        if (b[0] & 0x40)
++            p.buttons |= kB; // circle
++        if (b[0] & 0x80)
++            p.buttons |= kY; // triangle
++        if (b[1] & 0x01)
++            p.buttons |= kL1;
++        if (b[1] & 0x02)
++            p.buttons |= kR1;
++        if (b[1] & 0x10)
++            p.buttons |= kBack; // share / create
++        if (b[1] & 0x20)
++            p.buttons |= kStart; // options
++        if (b[1] & 0x40)
++            p.buttons |= kL3;
++        if (b[1] & 0x80)
++            p.buttons |= kR3;
++        p.lx = stickAxis(st[0], false);
++        p.ly = stickAxis(st[1], true);
++        p.rx = stickAxis(st[2], false);
++        p.ry = stickAxis(st[3], true);
++        p.lt = l2;
++        p.rt = r2;
++        return p;
++    }
++
++    // One input report -> *out. n = the bytes ReadFile returned. bt: 1 Bluetooth, 0 USB, -1 not known (the length
++    // decides: 64 = USB). Only a DualSense's report 0x01 depends on it. Returns the mode, kNoInput (out untouched) for a
++    // report without input state.
++    inline int parse(int model, int bt, const uint8_t *p, size_t n, Pad *out)
++    {
++        if (!p || n < 10 || !out)
++            return kNoInput;
++        const uint8_t id = p[0];
++        const bool simple = bt > 0 || (bt < 0 && n != 64);
++        if (model == kDS4)
++        {
++            if (id == 0x01)
++            {
++                *out = fill(p + 1, p + 5, p[8], p[9]);
++                return simple ? kDS4Simple : kDS4Usb;
++            }
++            if (id >= 0x11 && id <= 0x19 && n >= 12 && (p[1] & 0x80))
++            {
++                *out = fill(p + 3, p + 7, p[10], p[11]);
++                return kDS4Ext;
++            }
++            return kNoInput;
++        }
++        if (model == kDualSense || model == kEdge)
++        {
++            if (id == 0x01)
++            {
++                if (simple)
++                {
++                    *out = fill(p + 1, p + 5, p[8], p[9]);
++                    return kDSSimple;
++                }
++                if (n < 11)
++                    return kNoInput;
++                *out = fill(p + 1, p + 8, p[5], p[6]);
++                return kDSUsb;
++            }
++            if (id == 0x31 && n >= 12)
++            {
++                *out = fill(p + 2, p + 9, p[6], p[7]);
++                return kDSExt;
++            }
++        }
++        return kNoInput;
++    }
++
++    // CRC-32 (zlib / IEEE 802.3, reflected 0xEDB88320); crc32(crc32(0, a), b) = crc of a then b.
++    inline uint32_t crc32(uint32_t crc, const uint8_t *p, size_t n)
++    {
++        crc = ~crc;
++        for (size_t i = 0; i < n; ++i)
++        {
++            crc ^= p[i];
++            for (int k = 0; k < 8; ++k)
++                crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
++        }
++        return ~crc;
++    }
++
++    // Bytes of an extended report the CRC covers (with its 4 byte CRC at the end); 0: no CRC on this report.
++    inline size_t crcLength(int model, uint8_t id)
++    {
++        if (model == kDS4 && id >= 0x11 && id <= 0x19)
++            return id == 0x19 ? 547u : 78u + 64u * static_cast<size_t>(id - 0x11);
++        if ((model == kDualSense || model == kEdge) && id == 0x31)
++            return 78u;
++        return 0;
++    }
++
++    // True when the report has no CRC or its CRC is right.
++    inline bool crcOk(int model, const uint8_t *p, size_t n)
++    {
++        if (!p || !n)
++            return false;
++        const size_t len = crcLength(model, p[0]);
++        if (!len)
++            return true;
++        if (n < len)
++            return false;
++        const uint8_t hdr = 0xA1;
++        const uint32_t crc = crc32(crc32(0, &hdr, 1), p, len - 4);
++        const uint8_t *c = p + len - 4;
++        return crc == (static_cast<uint32_t>(c[0]) | static_cast<uint32_t>(c[1]) << 8 | static_cast<uint32_t>(c[2]) << 16 |
++                       static_cast<uint32_t>(c[3]) << 24);
++    }
++
++    // A pad that never sends a good CRC (another Bluetooth stack strips it): after kLenientAfter bad reports in a row
++    // they are used anyway; one good one ends it. Same rule as T5DR Online's reader.
++    struct CrcGate
++    {
++        static constexpr unsigned kLenientAfter = 20;
++        unsigned run = 0;
++        bool lenient = false;
++        bool accept(bool ok)
++        {
++            if (ok)
++            {
++                run = 0;
++                lenient = false;
++                return true;
++            }
++            if (++run >= kLenientAfter)
++                lenient = true;
++            return lenient;
++        }
++    };
++}
+diff --git a/ps2xRuntime/src/lib/ps2_host_pad.cpp b/ps2xRuntime/src/lib/ps2_host_pad.cpp
+index 1c78754..79f8d6a 100644
+--- a/ps2xRuntime/src/lib/ps2_host_pad.cpp
++++ b/ps2xRuntime/src/lib/ps2_host_pad.cpp
+@@ -1,13 +1,16 @@
+ // Host game controllers: see runtime/ps2_host_pad.h. No raylib here (windows.h and raylib.h clash);
+ // ps2_pad.cpp reads raylib's gamepads on the window thread and hands them over with publishRaylib.
+ #include "runtime/ps2_host_pad.h"
++#include "runtime/ps2_hid_pad.h"
+ #include "runtime/ps2_pad_bindings.h"
+ #include "runtime/ps2_input_latency.h"
+ #include "runtime/ps2_runahead.h"
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <cctype>
+ #include <cmath>
++#include <cwctype>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -15,6 +18,7 @@
+ #include <random>
+ #include <string>
+ #include <thread>
++#include <vector>
+ 
+ #if defined(_WIN32)
+ #ifndef NOMINMAX
+@@ -25,6 +29,12 @@
+ #endif
+ #include <windows.h>
+ #include <Xinput.h> // types and constants only: the functions are loaded at run time
++#include <setupapi.h>
++#include <hidsdi.h>
++#include <hidpi.h>
++
++#pragma comment(lib, "hid.lib")      // hid.dll and setupapi.dll are part of every Windows
++#pragma comment(lib, "setupapi.lib")
+ 
+ namespace
+ {
+@@ -45,7 +55,9 @@ namespace
+     constexpr uint16_t kCross = 0x4000u;
+     constexpr uint16_t kSquare = 0x8000u;
+ 
+-    constexpr int kXSlots = 4;
++    constexpr int kRealXSlots = 4; // XInput's own slots
++    constexpr int kHidPads = 4;    // PlayStation pads read as HID devices: slots kRealXSlots .. kXSlots-1
++    constexpr int kXSlots = kRealXSlots + kHidPads;
+     constexpr int kRaylibPads = 4;
+     constexpr float kDeadzone = 0.24f; // ~XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE (7849 / 32767)
+     constexpr float kDirOn = 0.5f;     // stick -> d-pad: on past half way ...
+@@ -144,6 +156,363 @@ namespace
+         return ERROR_SUCCESS;
+     }
+ 
++    // ---- PlayStation pads read as HID devices (runtime/ps2_hid_pad.h) ----
++    // Slots kRealXSlots .. kXSlots-1 of the XInput table: the pad is turned into an XINPUT_GAMEPAD, so everything that
++    // reads an XInput slot (bindings, tap latch, stick -> d-pad, netplay sample) reads it. Nothing is ever written to
++    // the pad. TEKKEN4_PAD_HID=0 turns it off (GLFW/DirectInput as before).
++    struct HidDev
++    {
++        std::mutex m; // cur, acc, active
++        bool active = false;   // a first valid report has arrived
++        ps2_hid_pad::Pad cur;
++        uint16_t acc = 0;      // buttons down in any report since the last take (what a 1 ms poll could miss)
++        DWORD packet = 1;
++        std::atomic<bool> used{false};
++        std::atomic<bool> dead{false};
++        std::atomic<bool> stop{false};
++        std::thread th;
++        HANDLE file = INVALID_HANDLE_VALUE;
++        HANDLE ev = nullptr;
++        int model = 0, bt = -1;
++        DWORD inLen = 0;
++        std::wstring path;
++        char name[96]{};
++        ps2_hid_pad::CrcGate gate;
++    };
++    HidDev g_hid[kHidPads];
++    std::atomic<int> g_hidActive{0}; // pads with a first report: GLFW's copies of them are ignored
++    bool g_hidOn = true;
++
++    DWORD hidGetState(int idx, XINPUT_STATE *s)
++    {
++        HidDev &d = g_hid[idx];
++        if (!d.used.load(std::memory_order_acquire))
++            return ERROR_DEVICE_NOT_CONNECTED;
++        std::lock_guard<std::mutex> lock(d.m);
++        if (!d.active)
++            return ERROR_DEVICE_NOT_CONNECTED;
++        std::memset(s, 0, sizeof(*s));
++        s->dwPacketNumber = d.packet;
++        s->Gamepad.wButtons = static_cast<WORD>(d.cur.buttons | d.acc);
++        d.acc = 0;
++        s->Gamepad.bLeftTrigger = d.cur.lt;
++        s->Gamepad.bRightTrigger = d.cur.rt;
++        s->Gamepad.sThumbLX = d.cur.lx;
++        s->Gamepad.sThumbLY = d.cur.ly;
++        s->Gamepad.sThumbRX = d.cur.rx;
++        s->Gamepad.sThumbRY = d.cur.ry;
++        return ERROR_SUCCESS;
++    }
++
++    void hidFeed(HidDev &d, const uint8_t *p, size_t n)
++    {
++        if (!d.gate.accept(ps2_hid_pad::crcOk(d.model, p, n)))
++            return;
++        ps2_hid_pad::Pad pad;
++        if (ps2_hid_pad::parse(d.model, d.bt, p, n, &pad) == ps2_hid_pad::kNoInput)
++            return;
++        bool first = false;
++        {
++            std::lock_guard<std::mutex> lock(d.m);
++            first = !d.active;
++            d.active = true;
++            d.cur = pad;
++            d.acc = static_cast<uint16_t>(d.acc | pad.buttons);
++            ++d.packet;
++        }
++        if (first)
++            g_hidActive.fetch_add(1, std::memory_order_acq_rel);
++    }
++
++    // One overlapped ReadFile at a time; reports are used as they come.
++    void hidReader(HidDev *d)
++    {
++        std::vector<uint8_t> buf(std::max<DWORD>(d->inLen, 64u));
++        OVERLAPPED ov{};
++        ov.hEvent = d->ev;
++        int empty = 0;
++        DWORD err = 0;
++        while (!d->stop.load(std::memory_order_acquire))
++        {
++            DWORD n = 0;
++            ResetEvent(d->ev);
++            if (!ReadFile(d->file, buf.data(), static_cast<DWORD>(buf.size()), &n, &ov))
++            {
++                err = GetLastError();
++                if (err != ERROR_IO_PENDING)
++                    break;
++                err = 0;
++                while (WaitForSingleObject(d->ev, 100) == WAIT_TIMEOUT)
++                {
++                    if (d->stop.load(std::memory_order_acquire))
++                    {
++                        CancelIoEx(d->file, &ov);
++                        WaitForSingleObject(d->ev, 2000); // the read lets go of buf and ov
++                        return;
++                    }
++                }
++                if (!GetOverlappedResult(d->file, &ov, &n, FALSE))
++                {
++                    err = GetLastError();
++                    break;
++                }
++            }
++            if (!n && ++empty > 1000)
++            {
++                err = ERROR_HANDLE_EOF;
++                break;
++            }
++            if (n)
++            {
++                empty = 0;
++                hidFeed(*d, buf.data(), n);
++            }
++        }
++        if (!d->stop.load(std::memory_order_acquire))
++        {
++            std::fprintf(stderr, "[pad] HID '%s': reading stopped (error %lu)\n", d->name, static_cast<unsigned long>(err));
++            std::fflush(stderr);
++        }
++        d->dead.store(true, std::memory_order_release);
++    }
++
++    void hidClose(HidDev &d)
++    {
++        d.stop.store(true, std::memory_order_release);
++        if (d.th.joinable())
++            d.th.join();
++        bool wasActive;
++        {
++            std::lock_guard<std::mutex> lock(d.m);
++            wasActive = d.active;
++            d.active = false;
++            d.cur = ps2_hid_pad::Pad{};
++            d.acc = 0;
++        }
++        d.used.store(false, std::memory_order_release);
++        if (wasActive)
++            g_hidActive.fetch_sub(1, std::memory_order_acq_rel);
++        if (d.file != INVALID_HANDLE_VALUE)
++            CloseHandle(d.file);
++        if (d.ev)
++            CloseHandle(d.ev);
++        d.file = INVALID_HANDLE_VALUE;
++        d.ev = nullptr;
++        d.path.clear();
++    }
++
++    bool hasText(const char *env, const char *needle)
++    {
++        const char *v = std::getenv(env);
++        if (!v)
++            return false;
++        std::string a(v), b(needle);
++        for (char &c : a)
++            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++        for (char &c : b)
++            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++        return a.find(b) != std::string::npos;
++    }
++
++    // Steam Input hands a PlayStation pad to its virtual Xbox pad and says so in SDL's ignore list: then the real XInput
++    // slot is the pad, and a second copy through HID would be a phantom player 2.
++    bool steamOwnsSonyPads(bool xinputPresent)
++    {
++        return xinputPresent && hasText("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x054c") &&
++               !hasText("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x054c");
++    }
++
++    // Opens every PlayStation pad that is plugged in and not read yet; closes readers whose pad is gone. Own thread,
++    // every 2 s: enumerating HID devices is milliseconds, never done on the pad-read or poll threads.
++    void hidScan(std::vector<std::wstring> &failed, bool xinputPresent)
++    {
++        GUID hg;
++        HidD_GetHidGuid(&hg);
++        HDEVINFO set = SetupDiGetClassDevsW(&hg, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
++        if (set == INVALID_HANDLE_VALUE)
++            return;
++        struct Found
++        {
++            std::wstring path;
++            int model, bt;
++            DWORD inLen;
++            char name[96];
++        };
++        std::vector<Found> found;
++        alignas(8) char raw[sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W) + MAX_PATH * sizeof(WCHAR)];
++        auto *det = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W *>(raw);
++        for (DWORD i = 0; found.size() < 16; ++i)
++        {
++            SP_DEVICE_INTERFACE_DATA ifd{};
++            ifd.cbSize = sizeof(ifd);
++            if (!SetupDiEnumDeviceInterfaces(set, nullptr, &hg, i, &ifd))
++                break;
++            det->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
++            if (!SetupDiGetDeviceInterfaceDetailW(set, &ifd, det, sizeof(raw), nullptr, nullptr))
++                continue;
++            // No access asked: any HID device opens, nothing is read from or written to it.
++            HANDLE f = CreateFileW(det->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
++            if (f == INVALID_HANDLE_VALUE)
++                continue;
++            HIDD_ATTRIBUTES at{};
++            at.Size = sizeof(at);
++            const int model = HidD_GetAttributes(f, &at) ? ps2_hid_pad::modelOf(at.VendorID, at.ProductID) : 0;
++            HIDP_CAPS caps{};
++            PHIDP_PREPARSED_DATA pp = nullptr;
++            if (model && HidD_GetPreparsedData(f, &pp))
++            {
++                if (HidP_GetCaps(pp, &caps) != HIDP_STATUS_SUCCESS)
++                    caps = HIDP_CAPS{};
++                HidD_FreePreparsedData(pp);
++            }
++            // the game pad collection (generic desktop: game pad or joystick)
++            if (model && caps.UsagePage == 0x01 && (caps.Usage == 0x05 || caps.Usage == 0x04))
++            {
++                Found o;
++                o.path = det->DevicePath;
++                o.model = model;
++                o.inLen = caps.InputReportByteLength;
++                std::wstring low = o.path;
++                for (wchar_t &c : low)
++                    c = static_cast<wchar_t>(std::towlower(c));
++                // Bluetooth HID service UUID in the path = Bluetooth; "hid#vid_" = USB; else the report length decides.
++                o.bt = low.find(L"00001124-0000-1000-8000-00805f9b34fb") != std::wstring::npos
++                           ? 1
++                           : (low.find(L"hid#vid_") != std::wstring::npos ? 0 : -1);
++                WCHAR wn[64]{};
++                if (!HidD_GetProductString(f, wn, sizeof(wn)))
++                    wn[0] = 0;
++                wn[63] = 0;
++                o.name[0] = 0;
++                if (wn[0])
++                    WideCharToMultiByte(CP_UTF8, 0, wn, -1, o.name, sizeof(o.name), nullptr, nullptr);
++                if (!o.name[0])
++                    std::snprintf(o.name, sizeof(o.name), "%s", model == ps2_hid_pad::kDS4 ? "DualShock 4" : "DualSense");
++                found.push_back(std::move(o));
++            }
++            CloseHandle(f);
++        }
++        SetupDiDestroyDeviceInfoList(set);
++
++        // readers of pads that are gone (or whose reading failed) are closed
++        for (HidDev &d : g_hid)
++        {
++            if (!d.used.load(std::memory_order_acquire))
++                continue;
++            bool present = false;
++            for (const Found &o : found)
++                present = present || _wcsicmp(o.path.c_str(), d.path.c_str()) == 0;
++            if (!present || d.dead.load(std::memory_order_acquire))
++            {
++                std::fprintf(stderr, "[pad] HID '%s' %s\n", d.name, present ? "reading failed" : "disconnected");
++                std::fflush(stderr);
++                if (present)
++                    failed.push_back(d.path);
++                hidClose(d);
++            }
++        }
++        for (size_t i = 0; i < failed.size();)
++        {
++            bool present = false;
++            for (const Found &o : found)
++                present = present || _wcsicmp(o.path.c_str(), failed[i].c_str()) == 0;
++            if (present)
++                ++i;
++            else
++                failed.erase(failed.begin() + static_cast<std::ptrdiff_t>(i));
++        }
++        if (steamOwnsSonyPads(xinputPresent))
++            return;
++        for (const Found &o : found)
++        {
++            bool held = false;
++            for (const std::wstring &f : failed)
++                held = held || _wcsicmp(f.c_str(), o.path.c_str()) == 0;
++            for (HidDev &d : g_hid)
++                held = held || (d.used.load(std::memory_order_acquire) && _wcsicmp(d.path.c_str(), o.path.c_str()) == 0);
++            if (held)
++                continue;
++            HidDev *slot = nullptr;
++            for (HidDev &d : g_hid)
++                if (!d.used.load(std::memory_order_acquire))
++                {
++                    slot = &d;
++                    break;
++                }
++            if (!slot)
++                break;
++            HANDLE h = CreateFileW(o.path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
++                                   FILE_FLAG_OVERLAPPED, nullptr);
++            if (h == INVALID_HANDLE_VALUE)
++            {
++                std::fprintf(stderr, "[pad] HID '%s': cannot open it (error %lu), left to GLFW/DirectInput\n", o.name,
++                             static_cast<unsigned long>(GetLastError()));
++                std::fflush(stderr);
++                failed.push_back(o.path);
++                continue;
++            }
++            HidD_SetNumInputBuffers(h, 64); // room for reports while the reader is late
++            HidDev &d = *slot;
++            d.file = h;
++            d.ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
++            d.model = o.model;
++            d.bt = o.bt;
++            d.inLen = o.inLen;
++            d.path = o.path;
++            std::snprintf(d.name, sizeof(d.name), "%s", o.name);
++            d.gate = ps2_hid_pad::CrcGate{};
++            d.dead.store(false);
++            d.stop.store(false);
++            d.used.store(true, std::memory_order_release);
++            d.th = std::thread(hidReader, &d);
++            std::fprintf(stderr, "[pad] HID '%s' (%s, %s): read directly, report length %lu\n", d.name,
++                         o.model == ps2_hid_pad::kDS4 ? "DualShock 4" : "DualSense",
++                         o.bt > 0 ? "Bluetooth" : (o.bt == 0 ? "USB" : "link not known"), static_cast<unsigned long>(o.inLen));
++            std::fflush(stderr);
++        }
++    }
++
++    DWORD callGetState(DWORD slot, XINPUT_STATE *s);
++    bool g_stopHidScan = false;
++
++    void hidScanThread()
++    {
++        std::vector<std::wstring> failed;
++        while (!g_stopHidScan)
++        {
++            bool xinputPresent = false;
++            if (g_getState)
++            {
++                for (DWORD i = 0; i < static_cast<DWORD>(kRealXSlots); ++i)
++                {
++                    XINPUT_STATE xs{};
++                    xinputPresent = xinputPresent || g_getState(i, &xs) == ERROR_SUCCESS;
++                }
++            }
++            hidScan(failed, xinputPresent);
++            for (int i = 0; i < 20 && !g_stopHidScan; ++i)
++                Sleep(100);
++        }
++    }
++
++    bool isSonyName(const char *n)
++    {
++        std::string s(n ? n : "");
++        for (char &c : s)
++            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++        for (const char *k : {"ps4 controller", "ps5 controller", "dualsense", "dualshock", "wireless controller"})
++            if (s.find(k) != std::string::npos)
++                return true;
++        return false;
++    }
++
++    DWORD callGetState(DWORD slot, XINPUT_STATE *s)
++    {
++        if (slot >= static_cast<DWORD>(kRealXSlots))
++            return hidGetState(static_cast<int>(slot) - kRealXSlots, s);
++        return g_getState ? g_getState(slot, s) : ERROR_DEVICE_NOT_CONNECTED;
++    }
++
+     float axisNorm(SHORT v)
+     {
+         return std::clamp(static_cast<float>(v) / 32767.0f, -1.0f, 1.0f);
+@@ -392,7 +761,7 @@ namespace
+                 }
+                 if (x.connected.load(std::memory_order_acquire))
+                 {
+-                    if (g_getState(static_cast<DWORD>(i), &xs) == ERROR_SUCCESS)
++                    if (callGetState(static_cast<DWORD>(i), &xs) == ERROR_SUCCESS)
+                     {
+                         any = true;
+                         const uint16_t b = fromXInputMapped(xs.Gamepad, map, x.pollDirs, x.pollAxis).buttons;
+@@ -417,7 +786,7 @@ namespace
+                 else if (now - x.lastProbe >= g_freq)
+                 {
+                     x.lastProbe = now;
+-                    if (g_getState(static_cast<DWORD>(i), &xs) == ERROR_SUCCESS)
++                    if (callGetState(static_cast<DWORD>(i), &xs) == ERROR_SUCCESS)
+                     {
+                         x.pollPrev = fromXInputMapped(xs.Gamepad, map, x.pollDirs, x.pollAxis).buttons;
+                         x.pollGen = cfgGen;
+@@ -568,7 +937,7 @@ namespace
+             {
+                 XINPUT_STATE xs{};
+                 g_x[i].lastProbe = now;
+-                if (g_getState(static_cast<DWORD>(i), &xs) == ERROR_SUCCESS)
++                if (callGetState(static_cast<DWORD>(i), &xs) == ERROR_SUCCESS)
+                 {
+                     g_x[i].pollPrev = fromXInput(xs.Gamepad, g_x[i].pollDirs).buttons;
+                     g_x[i].pollGen = gen0;
+@@ -577,9 +946,12 @@ namespace
+                 }
+             }
+             std::thread(pollThread).detach();
++            g_hidOn = !envIs("TEKKEN4_PAD_HID", "0") && !g_testOn;
++            if (g_hidOn)
++                std::thread(hidScanThread).detach();
+         }
+-        std::fprintf(stderr, "[pad] backend=%s xinput=%s stick_dpad=%d stats=%d test=%d\n",
+-                     g_raw ? "raylib" : "direct", g_xinputDll, g_stickDpad ? 1 : 0, g_stats ? 1 : 0, g_testOn ? 1 : 0);
++        std::fprintf(stderr, "[pad] backend=%s xinput=%s stick_dpad=%d stats=%d test=%d hid=%d\n",
++                     g_raw ? "raylib" : "direct", g_xinputDll, g_stickDpad ? 1 : 0, g_stats ? 1 : 0, g_testOn ? 1 : 0, g_hidOn ? 1 : 0);
+         std::fflush(stderr);
+         if (g_testOn)
+             std::thread(testThread).detach();
+@@ -625,7 +997,7 @@ namespace
+         // taken just before the press (the game reads port 0 twice per frame in menus).
+         XINPUT_STATE xs{};
+         const uint64_t t0 = qpc();
+-        const DWORD r = g_getState(static_cast<DWORD>(slot), &xs);
++        const DWORD r = callGetState(static_cast<DWORD>(slot), &xs);
+         const double us = usSince(t0, qpc());
+         ++g_st.xiCalls;
+         g_st.xiUsSum += us;
+@@ -661,12 +1033,18 @@ namespace
+     // The k-th raylib pad that is not read through XInput here. Under g_snapMu.
+     RPad *nthRaylib(int k)
+     {
++        int hidCopies = g_hidActive.load(std::memory_order_acquire); // GLFW's copies of the pads read as HID
+         for (RPad &p : g_r)
+         {
+             if (!p.present)
+                 continue;
+             if (p.xinput && directXInput())
+                 continue;
++            if (!p.xinput && hidCopies > 0 && isSonyName(p.name))
++            {
++                --hidCopies;
++                continue;
++            }
+             if (k == 0)
+                 return &p;
+             --k;

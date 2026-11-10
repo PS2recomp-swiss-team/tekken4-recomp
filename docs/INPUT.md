@@ -61,6 +61,13 @@ a keyboard player feels the same way; the gamepad itself is now on the keyboard'
 - **Other pads** (DualShock 4 / DualSense without DS4Windows/Steam, generic DirectInput) still come from
   raylib/GLFW (its SDL mapping database), now as a snapshot the window thread publishes right after each raylib
   poll; XInput pads GLFW also sees are skipped (GUID `78696e707574...`), so no pad counts twice.
+- **PlayStation pads** (DualShock 4 054C:05C4/09CC, DualSense 0CE6, Edge 0DF2; patch 99c) are read directly as HID
+  devices, every USB and Bluetooth report mode (also the extended report Steam / DS4Windows switch a Bluetooth pad to,
+  which GLFW/DirectInput cannot read: "the DualSense only works through Steam"). They count as XInput slots 4..7, so the
+  bindings, the stick -> d-pad rule and the tap latch apply; order: XInput pads, then these, then GLFW pads. Nothing is
+  ever sent to the pad (no rumble, light bar, feature or output report). `[pad] HID ... read directly` in the log;
+  `TEKKEN4_PAD_HID=0` = GLFW as before. Steam Input handling the pad (SDL_GAMECONTROLLER_IGNORE_DEVICES names 054C and an
+  XInput pad is there) leaves it to Steam's virtual pad. Not yet tried on a real pad.
 - **Layout** = the keyboard's (patch 29) by position: A/B/X/Y = Cross/Circle/Square/Triangle, LB/RB = L1/R1,
   LT/RT = L2/R2 (XInput trigger threshold 30/255), Back = Select, Start = Start, LS/RS = L3/R3, d-pad = d-pad.
   **Left stick** also presses the d-pad (8-way: on past 50 %, off below 40 % per axis); both sticks get a radial
