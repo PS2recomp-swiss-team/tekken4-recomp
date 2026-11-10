@@ -241,6 +241,34 @@ namespace
         select_then_fight(t, r, f, 0, 0, 9);
         CHECK(t.inMatch());
     }
+
+    // The select's card list decides which stage a card is: with HON-MARU unlocked the list is ids 0..9, 16 and
+    // the random card 0x1a, so card 10 is HON-MARU (16) and card 11 the random card.
+    void test_stage_card_list()
+    {
+        Ram r;
+        Tracker t;
+        uint64_t f = 0;
+        const uint32_t ids[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 0x1a};
+        for (uint32_t i = 0; i < 12; ++i)
+            r.w32(kStageList + 4u * i, ids[i]);
+        r.w32(kStageCount, 12);
+        select_then_fight(t, r, f, 14, 0, 10);
+        CHECK(readSelection(r.m.data()).stage == 16);
+        r.w32(kStageCard, 11);
+        CHECK(readSelection(r.m.data()).stage == -1); // the random card
+        r.w32(kStageCard, 9);
+        CHECK(readSelection(r.m.data()).stage == 9);
+        r.w32(kStageCard, 12);
+        CHECK(readSelection(r.m.data()).stage == -1); // past the list
+        r.w32(kStageCount, 11); // the game's own list without HON-MARU
+        r.w32(kStageList + 4u * 10, 0x1a);
+        r.w32(kStageCard, 10);
+        CHECK(readSelection(r.m.data()).stage == -1);
+        r.w32(kStageCount, 0x7fffffffu); // no sane list: the old rule
+        r.w32(kStageCard, 8);
+        CHECK(readSelection(r.m.data()).stage == 8);
+    }
 }
 
 int main()
@@ -251,6 +279,7 @@ int main()
     test_predicted_ko_rolled_back();
     test_abandoned_and_second_match();
     test_negotiated_rounds_and_first_to_three();
+    test_stage_card_list();
     if (g_failures)
     {
         std::printf("%d failure(s)\n", g_failures);

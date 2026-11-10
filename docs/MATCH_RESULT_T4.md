@@ -26,7 +26,7 @@ known outcomes) and then confirmed in the lifted code (the writers named below).
 | Match decision | `0x2a8bf8` +0x2C (+0x2D winner side, +0x2E loser side) | u8: 1 P1, 2 P2, 3 equal wins | FUN_001bbb28, called by FUN_001bbe70 in the frame the deciding round is counted | set in the same frame as the deciding +0x8E increment; stays until the next match |
 | Fighters | select result `0x357f78` (P1 u16), `0x357f7a` (P2); model `0x357f80/82` = fighter * 4 + costume | ids 0..18 | FUN_0019d3e0 copies them into the player objects (+0x40 fighter, +0x48 model) at fight set-up | different picks per run; table below |
 | Scene | `0x357d38` | 4 = VS fight, 7 = character select | scene manager FUN_001978d0 (found by agent t4autovs) | |
-| Stage card | `0x36c490` | u32: 0..9 = the card, 10 = the random card | the stage select's cursor (profile block); left at the confirmed card for the fight | s2 sweep: 0 AIRPORT A ... 9 ARENA, 10 random; d1/s2 fights 0, e1 8 (UNDERGROUND), random-card fights 10 |
+| Stage card | `0x36c490`, list `0x36c424`, count `0x36c498` | u32 cursor; the list has one u32 stage id per card and ends with the random card `0x1a` | the stage select's cursor (profile block), left at the confirmed card for the fight; the list is built by FUN_001e3618 / FUN_001e5768 from the stage table `0x2bc390` | s2 sweep: 0 AIRPORT A ... 9 ARENA, then the random card; with HON-MARU unlocked: card 10 = stage 16, card 11 random (hm_vs, hm_r100) |
 
 During the character select the player objects' +0x40 follows the cursor (the preview), so the fighters are taken
 only where the player object and the select record agree (inside the fight).
@@ -41,10 +41,11 @@ the same 19 ids x 4 costumes. Panda, Eddy, Miharu and Violet are this game's alt
 Xiaoyu and Lee: the id is the base fighter, the costume (0..3) is reported separately (`costumes`); which costume
 index shows them is not mapped.
 
-Stages: the card of the stage select, in the order of the game's stage-name table at 0x2c8748: 0 AIRPORT,
-1 BUILDING, 2 MALL, 3 JUNGLE, 4 SHINJUKU, 5 BEACH, 6 LABORATORY, 7 PARKING AREA, 8 UNDERGROUND, 9 ARENA.
-The random card (10) is reported as no stage (-1): the stage it loads was not found. The cards show "A" after
-some names (a variant); the variant is not reported.
+Stages: the stage id of the confirmed card (the select's card list), in the order of the game's stage-name table
+at 0x2c8748: 0 AIRPORT, 1 BUILDING, 2 MALL, 3 JUNGLE, 4 SHINJUKU, 5 BEACH, 6 LABORATORY, 7 PARKING AREA,
+8 UNDERGROUND, 9 ARENA, 16 HON-MARU (only on the list when unlocked, see `docs/HONMARU.md`). The random card is
+reported as no stage (-1): the stage it loads was not found. The cards show "A" after some names (a variant); the
+variant is not reported.
 
 The lobby's `data/fighters.json` (`"fighter_ids": "game"`, `"stage_ids": "game"`) carries these ids.
 
@@ -74,7 +75,7 @@ match_result_proven   true only for a decided, consistent match
 winner                0 = P1 (host), 1 = P2 (join), null = draw (read it only when match_result_proven)
 draw, score           [P1 rounds, P2 rounds]
 chars, costumes       game fighter ids [P1, P2] (0..18), costume 0..3
-stage                 stage card 0..9, -1 = the random card / unknown
+stage                 stage id 0..9 or 16 (HON-MARU), -1 = the random card / unknown
 rounds                [{frame, winner, by: ko|time, health: [P1, P2]}]
 match_start_frame, match_end_frame, frames, rounds_to_win, match_code
 hash, hash_frame, hash_agreed   the compared state hash at the first hashed frame >= the deciding frame
