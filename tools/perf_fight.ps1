@@ -23,9 +23,13 @@ foreach ($pair in @($Env | ForEach-Object { $_ -split ',' } | Where-Object { $_ 
     Set-Item -Path "env:$name" -Value $value
 }
 $order = @("airport", "building", "mall_a", "mall_b", "shinjuku", "beach", "laboratory", "parking", "underground", "arena")
+# HON-MARU sits between arena and the random slot while it is unlocked (TEKKEN4_UNLOCK_ALL, the default;
+# docs\HONMARU.md): 12 cards, Left once = honmaru, Left twice = arena. With TEKKEN4_UNLOCK_ALL=0: the 11 cards above.
+$cards = 11
+if ($env:TEKKEN4_UNLOCK_ALL -ne "0") { $order += "honmaru"; $cards = 12 }
 $k = [array]::IndexOf($order, $Stage) + 1
 if ($k -lt 1) { "unknown stage $Stage (one of: $($order -join ', '))"; exit 1 }
-$dir, $n = if ($k -le 11 - $k) { "Right", $k } else { "Left", (11 - $k) }
+$dir, $n = if ($k -le $cards - $k) { "Right", $k } else { "Left", ($cards - $k) }
 $stageKeys = @(0..($n - 1) | ForEach-Object { "$(34 + $_):$dir" })
 $confirm = 34 + $n + 2
 $keys = @("8:Start", "13:Start",                                              # skip movie, MEDIUM

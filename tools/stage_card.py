@@ -6,7 +6,9 @@
                                                              logs/stage_refs/ (game imagery: stays under logs/, never in git)
 
 The stage select opens on a RANDOM slot showing a random card (confirming it picks that stage; not the rand seed).
-From that slot Right goes airport .. arena, then back to the slot; Left goes the other way. Card order with Right:
+From that slot Right goes airport .. arena, then back to the slot; Left goes the other way. With the HON-MARU stage
+unlocked (the default, docs/HONMARU.md) its card sits between arena and the slot; it has no reference card here, so
+it is reported as the closest of the ten. Card order with Right:
 """
 import os
 import struct

@@ -97,12 +97,18 @@ namespace tekken4_match
     constexpr uint32_t kOffFighter = 0x42u;       // s16 in the player object (copy of kSelFighter[side])
     constexpr uint32_t kOffModel = 0x48u;         // s16 in the player object (copy of kSelModel[side])
 
-    // The stage select's card (the profile block's cursor, left at the confirmed card for the fight): 0 AIRPORT,
-    // 1 BUILDING, 2 MALL, 3 JUNGLE, 4 SHINJUKU, 5 BEACH, 6 LABORATORY, 7 PARKING AREA, 8 UNDERGROUND, 9 ARENA (the
-    // order of the game's stage-name table at 0x2c8748), 10 = the random card: which stage the random card loads is
-    // not known here, so the stage is reported only for cards 0..9.
+    // The stage select's card (the profile block's cursor, left at the confirmed card for the fight) and the card
+    // list the select built (FUN_001e3618 / FUN_001e5768): one stage id per card, then the random card 0x1a.
+    // Stage ids (the order of the game's stage-name table at 0x2c8748): 0 AIRPORT, 1 BUILDING, 2 MALL, 3 JUNGLE,
+    // 4 SHINJUKU, 5 BEACH, 6 LABORATORY, 7 PARKING AREA, 8 UNDERGROUND, 9 ARENA, 16 HON-MARU (on the list when it is
+    // unlocked: runtime/tekken4_unlock_overrides.cpp). Which stage the random card loads is not known here, so the
+    // stage is reported only for the other cards. Without a list (count 0) the card is the stage for cards 0..9.
     constexpr uint32_t kStageCard = 0x0036c490u;
+    constexpr uint32_t kStageList = 0x0036c424u;  // u32 per card: the stage id
+    constexpr uint32_t kStageCount = 0x0036c498u; // u32: cards on the list, the random card included
     constexpr int kStageCards = 10;
+    constexpr uint32_t kStageIds = 26u;     // stage ids 0..25
+    constexpr uint32_t kStageListMax = 27u; // every stage id and the random card
 
     struct Selection
     {
@@ -128,7 +134,14 @@ namespace tekken4_match
             }
         }
         const uint32_t card = rd32(rdram, kStageCard);
-        if (card < static_cast<uint32_t>(kStageCards))
+        const uint32_t count = rd32(rdram, kStageCount);
+        if (count >= 1u && count <= kStageListMax)
+        {
+            const uint32_t id = card < count ? rd32(rdram, kStageList + 4u * card) : kStageIds;
+            if (id < kStageIds)
+                sel.stage = static_cast<int32_t>(id);
+        }
+        else if (card < static_cast<uint32_t>(kStageCards))
             sel.stage = static_cast<int32_t>(card);
         return sel;
     }

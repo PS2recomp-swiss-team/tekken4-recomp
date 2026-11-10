@@ -1,3 +1,11 @@
+## 2026-11-10: HON-MARU stage (branch honmaru-018)
+
+The US build has the stage (stage id 16, own name, card picture and music; the game unlocks it when TEKKEN FORCE is
+cleared). `runtime/tekken4_unlock_overrides.cpp` answers its stage-select callback `0x1e9ec8` with 1 under
+`TEKKEN4_UNLOCK_ALL` (default on; online only with a build id), so VS and Practice list it between ARENA and the
+random card. Results report stage id 16. Offline VS and a rollback pair at RTT 100 (0 of 199 hashes mismatching per
+side) ran on it. Evidence, rules and what is open: `docs/HONMARU.md`.
+
 <!-- RELEASE_GATE_0_1_1_STATUS_BEGIN -->
 ## 2026-11-05: v0.1.1 release gate - IN PROGRESS / NO-GO
 
