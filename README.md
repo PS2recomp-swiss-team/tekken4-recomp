@@ -99,7 +99,9 @@ starter; it does not establish shared-launcher integration. Private Python, LLVM
 and vendored sources need no separate installation.
 The standalone T4 Online tab now has Host/Join controls for an IPv4 address and UDP
 port. Those controls have not been run here; they are not the external shared launcher.
-BUILD GAME asks you to accept Microsoft's terms before fetching the C++/SDK build libraries directly from Microsoft.
+Since 0.1.4 BUILD GAME fetches nothing and shows no licence screen: the game program comes prebuilt in the release.
+The three programs in `bin\` contain Microsoft's static C/C++ runtime; both Microsoft licence texts are in `LICENSES\`
+for that reason (see [docs/MSVC_SYSROOT.md](docs/MSVC_SYSROOT.md)). 0.1.3 and older fetched Microsoft's build libraries after you accepted their terms.
 Nothing from the game or a BIOS ships. The scripts are implemented; no portable zip or portable game build was tested here.
 Release preparation and the remaining gates: [docs/RELEASE_PATH_B.md](docs/RELEASE_PATH_B.md).
 The maintainer's player-package entry point is `tools/make_player_zip.ps1`
@@ -136,5 +138,6 @@ Details: `START_HIER.txt`, `docs/E2E_BUILD.md`. Project overview: `docs/PROJECT_
 
 GPL-3.0, like PS2Recomp (the patches and overrides are derived from its code). See [LICENSE](LICENSE).
 Copied components and unresolved provenance are listed in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
-The project's licence statement does not resolve the VU1 generator's missing licence evidence.
+The VU1 generator (`tools/vu1/vu1n_gen.py`, from the God of War native port) is used under GPL-3.0 with its author's
+permission (2026-11-10); it is not part of the player zip.
 Tekken is a trademark of Bandai Namco Entertainment; this project is not affiliated with or endorsed by them.

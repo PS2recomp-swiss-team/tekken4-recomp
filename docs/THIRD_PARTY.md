@@ -45,6 +45,10 @@ GS headers `gs_backend.h`, `gs_backend_state.h`, `gs_hw_backend.h`,
 
 ## VU1 generator trace
 
+Update 2026-11-10: the licence question below is answered. The generator is GPL-3.0 with its author's
+permission (see the table row above and the file's first lines); the packager no longer copies `tools/vu1/`.
+Items 1, 2, 4 and 5 describe the state before that and are kept as a record.
+
 1. `tools/vu1/vu1n_gen.py:1-5` identifies the copied GoW **main** script at
    `b76921c` and the unresolved licence. It records the T4 change: native
    OPMULA/OPMSUB generation for `xyz`, needed for observed MAC flags.
@@ -99,6 +103,13 @@ The package tool's required licence keys cover the planned dependency set,
 including the VU1 generator, SDL2 and OpenEXR. A key's presence is not review of
 its content or completeness. No supplied lock here settles exact CPython,
 FFmpeg subcomponents, Microsoft selections or all upstream transitive notices.
+
+Update 2026-11-10 (state since 0.1.4): the player's PC downloads nothing from Microsoft. The maintainer fetches
+the Microsoft headers and libraries to build the three shipped programs, which contain Microsoft's static C/C++
+runtime; both Microsoft licence texts are in the release's `LICENSES\` for that reason. Whether that
+distribution is covered by Microsoft's terms is an open question for a lawyer
+([LICENCE_AUDIT.md](LICENCE_AUDIT.md), section 3). SDL2 and the VU1 generator are no longer shipped; the notices
+for the libraries inside the FFmpeg bundle are in `tools/release_notices/`.
 
 ## References and explicitly absent copies
 
