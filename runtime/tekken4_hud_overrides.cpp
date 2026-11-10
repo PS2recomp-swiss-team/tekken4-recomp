@@ -15,6 +15,7 @@
 #include "tekken4_badge_gate.h"
 #include "tekken4_rank_cache.h"
 #include "tekken4_rank_label.h"
+#include "tekken4_rematch.h"
 
 #include <algorithm>
 #include <mutex>
@@ -270,6 +271,93 @@ namespace tekken4_hud
                                         << hist[side][6] << "\n");
     }
 
+    // The rematch question (tekken4_rematch.h): a panel over the picture, in window pixels. It reads the UI state
+    // the game thread publishes at live frame boundaries and nothing else: no guest memory, no input.
+    void drawRematch(const ps2_host_overlay::Frame &f)
+    {
+        using namespace tekken4_rematch;
+        Ui ui;
+        {
+            std::lock_guard<std::mutex> lock(uiMutex());
+            ui = uiState();
+        }
+        if (!ui.visible)
+            return;
+        const float s = f.h / 448.0f;
+        const float pw = f.w * 0.66f, ph = 150.0f * s;
+        const float px = f.x + (f.w - pw) * 0.5f, py = f.y + f.h * 0.56f;
+        DrawRectangle(static_cast<int>(px), static_cast<int>(py), static_cast<int>(pw), static_cast<int>(ph), Color{8, 10, 18, 215});
+        DrawRectangleLinesEx(Rectangle{px, py, pw, ph}, std::max(1.0f, 2.0f * s), Color{230, 190, 70, 255});
+        const auto text = [&](const char *t, float x, float y, float size, Color c)
+        { DrawText(t, static_cast<int>(px + x * s), static_cast<int>(py + y * s), std::max(10, static_cast<int>(size * s)), c); };
+        const Color white{240, 240, 240, 255}, grey{165, 170, 180, 255}, green{110, 220, 120, 255}, red{235, 95, 85, 255},
+            gold{240, 200, 80, 255};
+        const int me = ui.localSlot & 1, other = 1 - me;
+        const bool decided = ui.outcome != Outcome::None;
+        text("REMATCH?", 16, 10, 30, gold);
+        if (!decided && !ui.peerLeft)
+        {
+            char left[16];
+            std::snprintf(left, sizeof left, "%u", ui.secondsLeft);
+            const int size = std::max(10, static_cast<int>(30 * s));
+            DrawText(left, static_cast<int>(px + pw - 16 * s) - MeasureText(left, size), static_cast<int>(py + 10 * s), size,
+                     ui.secondsLeft <= 3 ? red : white);
+        }
+        text(ui.winner < 0 ? "Draw." : (ui.winner == me ? "You won." : "You lost."), 16, 46, 18, white);
+        const char *theirs = ui.answer[other] == Answer::Yes ? "The opponent wants a rematch!"
+                             : ui.answer[other] == Answer::No ? "The opponent does not want a rematch."
+                                                              : "The opponent is deciding...";
+        text(theirs, 16, 68, 16, ui.answer[other] == Answer::Yes ? green : ui.answer[other] == Answer::No ? red : grey);
+        const char *status = "";
+        Color statusColor = white;
+        if (ui.peerLeft)
+        {
+            status = "The opponent left. Back to the lobby.";
+            statusColor = red;
+        }
+        else if (ui.outcome == Outcome::Rematch)
+        {
+            status = "Rematch! Get ready...";
+            statusColor = green;
+        }
+        else if (ui.outcome == Outcome::Declined)
+        {
+            status = "No rematch. Back to the lobby.";
+            statusColor = red;
+        }
+        else if (ui.outcome == Outcome::TimedOut)
+        {
+            status = "Time is up. Back to the lobby.";
+            statusColor = red;
+        }
+        else if (ui.answer[me] == Answer::Yes)
+        {
+            status = "You want a rematch. Waiting for the opponent...";
+            statusColor = green;
+        }
+        text(status, 16, 88, 16, statusColor);
+        // the time left
+        const float bx = px + 16 * s, by = py + 110 * s, bw = pw - 32 * s, bh = 5 * s;
+        DrawRectangle(static_cast<int>(bx), static_cast<int>(by), static_cast<int>(bw), static_cast<int>(std::max(2.0f, bh)), Color{60, 64, 76, 255});
+        if (!decided && !ui.peerLeft)
+            DrawRectangle(static_cast<int>(bx), static_cast<int>(by), static_cast<int>(bw * std::clamp(ui.fraction, 0.0f, 1.0f)),
+                          static_cast<int>(std::max(2.0f, bh)), ui.secondsLeft <= 3 ? red : gold);
+        // the two buttons: the pad's Cross and Circle (the keys bound to them work the same way)
+        const bool canAnswer = !decided && !ui.peerLeft && !ui.locked && ui.answer[me] == Answer::None;
+        const Color hint = canAnswer ? white : Color{110, 114, 124, 255};
+        const float gy = py + 132 * s, r = 7 * s, thick = std::max(1.5f, 2.0f * s);
+        const float cx = px + 24 * s;
+        DrawRing(Vector2{cx, gy}, r + thick * 0.5f, r + thick * 1.5f, 0, 360, 24, hint);
+        DrawLineEx(Vector2{cx - r * 0.55f, gy - r * 0.55f}, Vector2{cx + r * 0.55f, gy + r * 0.55f}, thick, hint);
+        DrawLineEx(Vector2{cx - r * 0.55f, gy + r * 0.55f}, Vector2{cx + r * 0.55f, gy - r * 0.55f}, thick, hint);
+        text("Cross: Rematch", 40, 124, 16, hint);
+        const float ox = px + pw * 0.5f + 8 * s;
+        DrawRing(Vector2{ox, gy}, r + thick * 0.5f, r + thick * 1.5f, 0, 360, 24, hint);
+        DrawRing(Vector2{ox, gy}, r * 0.45f, r * 0.45f + thick, 0, 360, 20, hint);
+        DrawText("Circle: No thanks", static_cast<int>(ox + 16 * s), static_cast<int>(py + 124 * s),
+                 std::max(10, static_cast<int>(16 * s)), hint);
+    }
+
     void draw(PS2Runtime &runtime, const ps2_host_overlay::Frame &f, void *)
     {
         windowSize();
@@ -307,11 +395,15 @@ namespace tekken4_hud
                 }
             }
         }
+        drawRematch(f);
         maybeShot();
     }
 
     void apply(PS2Runtime &runtime)
     {
+        // The rematch question needs the overlay whether or not there are name plates.
+        if (tekken4_rematch::wantedByEnv())
+            ps2_host_overlay::set(draw, nullptr);
         const char *shots = std::getenv("TEKKEN4_HUD_SHOTS");
         if (shots && *shots)
         {

@@ -76,6 +76,9 @@ namespace t4net
         uint32_t seed = 0;             // host: the session seed (0 = the session id)
         uint64_t autoVsFingerprint = 0; // 0 = legacy; normalized boot/native-name contract, checked at HELLO
         std::string key;               // optional match secret: SipHash-2-4 tag on every packet
+        // Optional session features this side has (kFeat* bits). 0 = nothing new on the wire. A feature is used only
+        // when both sides have it: the host decides with the input delay, agreedFeatures() after agreeDelay().
+        uint32_t features = 0;
         int timeoutS = 20;             // peer silent this long = lost
         int connectTimeoutS = 120;     // no handshake within this = failed
         // in-process network simulator (outgoing packets of this side): one-way latency, +- jitter, loss
@@ -95,6 +98,8 @@ namespace t4net
     bool peerLost();
     const char *lostReason();
     uint32_t sessionSeed();   // the host's seed (after the handshake)
+    constexpr uint32_t kFeatRematchQuestion = 1u; // the rematch question in the game (tekken4_rematch.h)
+    uint32_t agreedFeatures(); // the same on both sides once agreeDelay() returned; 0 with an older peer
     uint64_t peerBuildId();
 
     // Round trip (median of the PING echo samples), -1 without samples.

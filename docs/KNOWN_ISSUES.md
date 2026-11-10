@@ -21,6 +21,10 @@ The owner's two-PC test is still pending in the evidence available here.
   opponent sessions and direct entry into a fight are not implemented features.
   An in-game rematch is a separate path and must pass the two-PC test before
   being advertised. See [DIRECTFIGHT_T4.md](DIRECTFIGHT_T4.md).
+  2026-11-10: the rematch question in the game exists on branch
+  `t4-ingame-rematch-018` (a rematch plays on in the running game, no boot):
+  measured with two games on one PC only; the two-PC test and a run through a
+  real lobby are still open. A new opponent is still a new game.
 * **Startup and loading can pause.** Short pauses at startup and after character
   selection were reported. A game that remains stuck needs investigation;
   indefinite loading is not accepted as normal.

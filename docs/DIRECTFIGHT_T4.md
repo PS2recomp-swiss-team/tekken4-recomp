@@ -2,6 +2,7 @@
 
 2026-10-31. Source work for **SLUS-20328 v1.00 only**. Default-off diagnostics and an incomplete
 online-session result are implemented; direct fight and a persistent game are plans.
+2026-11-10: the rematch is asked in the game ("Rematch question in the game"), real-game pairs measured.
 2026-11-04: online games boot straight to VS character select from the game's own scene state
 (default on, real-game pairs: "Online boot: straight to VS select").
 Nothing was built or run in this working copy. Existing documents report real-game tests elsewhere;
@@ -232,6 +233,183 @@ The session fields of v1 stay (`run_id`, `connected`, `local_slot`, `frame`, `fi
 6. Accept only after repeated real matches across roster/stages, all score endings, asymmetric loads,
    random/mirror picks, reordered setup and early/late commands. Measure boot-to-ready and rematch-to-ready
    separately from fight pacing. Two PCs are required for network outcome acceptance.
+
+## Rematch question in the game
+
+2026-11-10 (branch `t4-ingame-rematch-018`). After an online match the game itself asks **Rematch?** over its
+picture. Both players answer with the pad (or the keys bound to the same buttons). Yes from both: the next match
+starts in the running game, with no new process, no new connection and no boot. A No from either side, or no
+answer in time: both games end the session and close, and the launcher is back in the lobby. Until now the match
+ended, the launcher closed the game and a rematch was a new process and a new session.
+
+It is off unless the launcher starts the game with `TEKKEN4_INGAME_REMATCH=1`, and it is used only when the
+opponent's game offers it too. Against an older game, or with the switch at 0, everything is as before.
+
+### What the player sees
+
+```
+ REMATCH?                                            7
+ You won.
+ The opponent is deciding...        (green: "wants a rematch!", red: "does not want a rematch.")
+ You want a rematch. Waiting for the opponent...      (after your yes)
+ [==============================--------------]       (the time left; red for the last 3 s)
+ (X) Cross: Rematch            (O) Circle: No thanks
+```
+
+- It opens 2 s after the deciding hit (120 frames) over the win pose and stays at most 7.5 s (450 frames).
+- **Cross** = Rematch, **Circle** = No thanks, on this PC's own pad or on the keyboard keys bound to Cross and
+  Circle. Other buttons do nothing. Buttons count from 0.7 s after it opens, and a button that was already held
+  must be let go first, so mashing after the KO answers nothing by accident.
+- One answer per player. A No ends the question at once. Yes + Yes: "Rematch! Get ready..." for 1 s, then both
+  players have their pads again and the game goes on by its own VS flow (win pose, character select, fight). No
+  rematch: the reason for 2.5 s, then the game closes.
+- While the question shows, the game gets no pad input from either player (the answer buttons would otherwise
+  pick fighters or skip the win pose). Nothing else of the match changes: rounds, sides, delay and names stay
+  as the session started.
+- English text only for now (the panel uses the runtime's built-in font).
+
+### How both PCs get the same answer
+
+The question is not a message and has no clock. It is a rule over data both games already share:
+
+1. **The match end.** `tekken4_match::Tracker` decides a match on confirmed frames only (every input before
+   them is known on both PCs), so both games see the same deciding frame `E`.
+2. **The answers are pad inputs.** Netplay exchanges both players' pad state for every frame. The rule
+   (`runtime/tekken4_rematch.h`, class `Question`) reads Cross and Circle from those exchanged inputs, on
+   confirmed frames, in frame order: opens at `E + 120`, answers count from `E + 162`, the deadline is
+   `E + 570`. The decision frame `D` is the first frame with a No, with two Yes, or the deadline (= no rematch).
+   Same inputs, same rule: the same outcome on the same frame on both PCs. A lost packet only delays it.
+3. **It is a sync point.** From the opening until the gate ends (`D + 61` for a rematch, `D + 151` otherwise)
+   the frames run in lockstep (`npLockstepAt`): a frame runs only when the opponent's input for it is there.
+   Nothing in the window is predicted, so no rollback can reach the question, and the next fight can only
+   start after both games took the same decision. The 120 frames before the opening are far more than the
+   largest prediction window (12) plus input delay, so the match end is always confirmed before any live
+   frame reaches the question.
+4. **Never in a re-simulated frame.** The rule's state lives outside the rollback snapshots and is advanced
+   only at live frame boundaries, from confirmed inputs (`rmTick`). The only thing a re-simulated frame does
+   is the same as a live one: `gated(frame)`, a function of the frame number, makes both pads neutral.
+5. **The overlay is a picture only.** `tekken4_hud_overrides.cpp` `drawRematch` draws it in the host overlay
+   layer of patch 88 (`ps2_host_overlay.h`: window pixels, after the game's picture, on the presenter thread)
+   from a small state the game thread publishes at live boundaries. It reads no guest memory and writes
+   nothing. State hashes are the same with and without it.
+
+Timeout, in words: no decision by the deadline frame is "no rematch" on both PCs, on that frame. One Yes alone
+is no rematch either.
+
+### Both games must have it (and old builds keep working)
+
+The transport got one optional packet, `PKT_FEAT` (type 6): what a game offers (bit 0 = the rematch question)
+and, from the host, the verdict for the session. It is sent only by a game that has the switch on, next to
+every PING from the connect on. The host decides once, together with the input delay
+(`agreedFeatures() = mine & the peer's`); the joiner waits for the host's verdict as it waits for the delay
+pick. A game that never sends one (an older build, or the switch off) gives verdict 0 after 400 ms. Older
+builds drop unknown packet types, so the wire version and the HELLO are unchanged and an old and a new build
+still connect; with verdict 0 the new game behaves exactly as the old one (no question, no lockstep window,
+no neutral pads, the session does not end by itself). The log says which: `REMATCH question in the game: on|off`.
+
+### Results, one per match
+
+`tekken4_online_result.h` now keeps a list. Match 1 is `TEKKEN4_NET_RESULT` with the lobby id
+`TEKKEN4_NET_MATCH`, as before. Match k >= 2 of the session is written to `<stem>-m<k><ext>` next to it
+(`t4_result-m2.json`). Its lobby id is not known when the game starts: the launcher writes
+`<stem>-next<ext>` (`{"index": 2, "match": "<id>"}`, id = letters, digits, `-`, `_`) when the lobby made the
+rematch, and the game reads it at live frame boundaries (every 30 frames, host file I/O only). A match that
+ended before its name arrived is held and written when it comes. Each file has two new fields:
+`match_index` and `rematch` = `off` (no question in this session), `pending`, `rematch`, `declined`,
+`timeout`. The session report ends with reason `rematch_declined` or `rematch_timeout` when the question
+ended it. The session's own fields (`reason`, `frame`, `fps`, `final_hash`) are kept current in the newest
+match's file; an earlier match's file keeps what they were when it was last written. The files are written, and
+the `-next` file is read, by a thread of their own (`t4-result`): never on the game thread, where one write
+stopped both games for up to seconds (see "Measured"). At process exit the queue is written out.
+
+### Launcher and lobby
+
+Same capability and default as T5DR: the launcher announces `ingame_rematch_v1` and starts the game with
+`TEKKEN4_INGAME_REMATCH=1` unless its own switch `T4_INGAME_REMATCH=0` says no, and only if the game file
+contains the marker `TEKKEN4_INGAME_REMATCH` (an older game does not). After the result it does not close the
+game while `rematch` is `pending`. `rematch: rematch` -> each launcher sends its own vote
+`rematch(match, accept=True, keep=True)`; the server answers both with `match_start {continue: true}` and the
+launcher writes the `-next` file with the new match id. `declined` / `timeout` -> the vote is a decline, the
+game closes by itself. If the server does not make the rematch (old server, vote too late, a set that starts
+its own next game) the launcher closes the game and the players are in the lobby as before: the
+leave-and-enter path stays the fallback everywhere.
+
+| Switch | Default | |
+|---|---|---|
+| `TEKKEN4_INGAME_REMATCH` (game) | off | `1`: offer the question in a netplay session |
+| `T4_INGAME_REMATCH` (launcher) | on | `0`: no cap, no game switch; the launcher asks as before |
+| `T5L_INGAME_REMATCH` (server) | on | the server's own switch, as for T5DR |
+| `TEKKEN4_REMATCH_TEST` (game, tests) | - | this side's answers per match: `y`, `n`, `-` (none), `m` (leave the script's input), optional `@frames` after the opening (default 90); e.g. `y,n@200` |
+
+### Log lines (`rb_frames.log`)
+
+`REMATCH question match=K end=E open=.. deadline=..`, `REMATCH decided match=K f=D outcome=rematch|declined|timeout
+p1=yes@f p2=no@f gate_end=..`, `REMATCH go` (pads back), `REMATCH session end`, `REMATCH next` (lobby id taken),
+`REMATCH aborted` (the opponent left during the question: "The opponent left", then the game closes).
+
+### Tests
+
+- `python -I tools/test_rematch_question.py` (`tools/rematch_question_test.cpp`): the rule without the game --
+  both yes, one no, timeout, a yes on the deadline frame, the input lock, held buttons, yes+no together, and
+  3,000 random mashing sessions fed to two "PCs" in different chunkings (same outcome, same frame); the
+  per-match result files and the `-next` file.
+- Real game pairs: see "Measured" below.
+
+### Measured
+
+2026-11-10, branch `t4-ingame-rematch-018`, runtime built from this branch on integ-015 (fc79730) with the
+integ-015 game DLL. Two real games on one PC (host on processors 16-23, joiner on 24-31, below normal priority,
+sound muted), the in-process network simulator at **150 ms round trip, +-5 ms jitter, 3 % loss** on both sides
+unless the row says otherwise, 1 round to win, packets keyed. Scripted VS (Kazuya vs Paul, Laboratory), both pads
+random from frame 2700; the answers come from `TEKKEN4_REMATCH_TEST` as pad presses on each side. "Lockstep" =
+`TEKKEN4_NET_RBSTART=1000000`. Compared: the state hash of every 30th confirmed frame (host's log against the
+joiner's), `NETDESYNC` lines, the `REMATCH` log lines, the result files.
+
+| Run | Netcode | What happened | Hashes compared / different | Rollbacks host / joiner | End |
+|---|---|---|---|---|---|
+| a | rollback | match 1 -> host yes @4534, joiner yes @4674 -> rematch on frame 4674 -> match 2 in the same two games -> host no @7283, joiner yes @7193 -> declined on frame 7283 | 247 / 0 | 876 / 1,118 | both closed themselves on frame 7434, exit code 0 |
+| b | lockstep | the same answers: host yes @4534, joiner yes @4674 -> rematch on frame 4674; host no @7283, joiner yes @7193 -> declined on frame 7283 | 247 / 0 | 0 / 0 | both closed themselves on frame 7434, exit code 0 |
+| c | rollback | one side declines: host yes @4534, joiner no @4604 -> declined on frame 4604 | 158 / 0 | 543 / 507 | both closed themselves on frame 4755, exit code 0 |
+| c | lockstep | the other side declines: host no @4574, joiner yes @4544 -> declined on frame 4574 | 157 / 0 | 0 / 0 | both closed themselves on frame 4725, exit code 0 |
+| d | rollback | nobody answers: host no answer, joiner no answer -> time out on frame 4924 | 169 / 0 | 545 / 523 | both closed themselves on frame 5075, exit code 0 |
+| d | lockstep | one yes, no second answer: host yes @4554, joiner no answer -> time out on frame 4924 | 169 / 0 | 0 / 0 | both closed themselves on frame 5075, exit code 0 |
+| e | rollback | **integ-015 build hosts**, this build joins with the switch on: no question (`REMATCH question in the game: off`), the session plays on by the game's own flow as it always did | 303 / 0 | 1,627 / 1,593 | frame limit 9000 |
+| e | rollback | this build hosts, **integ-015 build joins**: no question | 303 / 0 | 1,776 / 1,713 | frame limit 9000 |
+| e | lockstep | this build hosts, integ-015 build joins: no question | 304 / 0 | 0 / 0 | frame limit 9000 |
+| f | rollback | both pads mash at random through the question: host no @4524, joiner no answer -> declined on frame 4524 | 155 / 0 | 543 / 523 | both closed themselves on frame 4675, exit code 0 |
+| g | rollback | this build on both sides, the joiner with `TEKKEN4_INGAME_REMATCH=0`: no question on either | 302 / 0 | 1,438 / 1,479 | frame limit 9000 |
+| pictures | rollback, no simulator | as run a, the panel photographed on both games: host yes @4534, joiner yes @4674 -> rematch on frame 4674; host no @7283, joiner yes @7193 -> declined on frame 7283 | 247 / 0 | 0 / 239 | both closed themselves on frame 7434, exit code 0 |
+| next file | rollback, 60 ms | as run a; the launcher's own function names match 2 (`-next` file) once match 1 says `rematch`: both games log `match 2 of the session is lobby match lobby-match-2` | 247 / 0 | 237 / 26 | both closed themselves on frame 7434, exit code 0 |
+| 300 ms | rollback, 300 ms | as run a at 300 ms round trip (input delay 4): host yes @4534, joiner yes @4674 -> rematch on frame 4674; host no @7283, joiner yes @7193 -> declined on frame 7283 | 247 / 0 | 1,192 / 1,166 | both closed themselves on frame 7434, exit code 0 |
+
+All 14 pairs: **3,255 compared state hashes, 0 different, 0 `NETDESYNC`**. The `REMATCH` lines are the same on both
+games in every run (same decision frame, same answers, same end frame), and every result file agrees on both PCs
+(match 1: P2 won 0-1, compared hash `a75ea53bce796700`; match 2: P1 won 1-0, `9f9e77025fb65cd9`; the same two
+hashes in every run that got there, also against the integ-015 build). 20 games closed themselves with exit
+code 0.
+
+Pacing around the question (the presenter's vblank stamps, run a, 150 ms): the fight's last 600 frames at
+59.8 frames a second, match end to opening 120 frames in 2.01 s, the question 200 frames in 3.47 s (one 0.17 s
+gap), decision to pads back 61 frames in 1.02 s. The question's frames are lockstep, so each side samples its pad
+`lockDelay` frames ahead inside the window (as the boot does); at 300 ms the same 200 frames took 3.30 s. Before
+the result files went to their own thread, each file write stopped both games for 0.4-6.3 s at exactly these
+points (two pairs at 150 and 300 ms on that build: match end to opening took 4.5 s and 9.6 s instead of 2 s).
+
+One run that did not pass, one commit before the final build (the two start-up result writes did not wait for
+their file there): a lockstep pair of run c whose host had another **IOP** state hash than every other game from
+frame 30 on (`iop=1f3e...` instead of `e4ce...`). RAM hash and EE cycle were equal on all 157 compared frames
+and both games took the same decisions on the same frames, but the session report closed as `desync` at frame
+30, so no match result was written. Frame 30 is the boot, long before the question's code does anything. The
+cause was not found. Seen once in about 90 pairs of this branch; not in 142 game logs of other branches' pairs
+on integ-015, and not in 52 boot-only pairs (104 games) run on the final build to look for it. Open.
+
+What these runs do not show: two physical PCs, a real lobby (the launcher's part is tested with a fake lobby
+client and a fake game, and its file functions against the real game in the "next file" run), a human answering
+with a pad, other fighters and stages (every run is the same scripted game), sessions with more than two
+matches. Other agents' games ran on the same PC during most runs.
+
+Known behaviour to decide on: a player who keeps mashing Circle (right kick) through the first 0.7 s declines
+right after it (run f). T5DR's question has the same rule.
 
 ## Persistent game plan
 
