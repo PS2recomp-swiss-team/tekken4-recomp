@@ -33,7 +33,7 @@ picture `TEKKEN4_INTERNAL_RES=1440p` + `TEKKEN4_AA=ssaa2+fxaa` (draws at 2880 li
 | Automatic Versus bound | `TEKKEN4_NET_AUTO_VS_END` | **3000**, integer 1..3600 | Logical frame at which the players take over if VS select was not reached (unknown screen). Peers must agree. |
 | Online memory card | `TEKKEN4_NET_CARD` | **session**, shared | Netplay only: session = mc0/mc1 in the game's working folder (an empty card per match); shared = the game folder's card (offline save; both PCs need the same save). Peers must agree. |
 
-## 2026-11-10 (gfx-015): flicker on AMD -- Shinjuku, Building (PS2Recomp patch 99c)
+## 2026-11-10 (gfx-015): flicker on AMD -- Shinjuku, Building (PS2Recomp patch 99d)
 
 Player report (AMD PCs, owner confirms): walls, reflective door frames, doors, paintings and phone booths flicker or pop
 in on Shinjuku and the Building stage, worse in widescreen; the Building backdrop shows scattered dark dots and
@@ -81,7 +81,7 @@ likely the black wedge at the right edge of the player's Mall video, where no fl
 code). Fixing it needs the game's culling widened, a guest change (docs/WIDESCREEN.md). This part of "worse in
 widescreen" remains.
 
-Checks (exe = 0.1.4 runtime + 99a/99b + 99c, same `ps2_game.dll`; scripted Kazuya vs Paul, `TEKKEN4_RB_MODE=measure`,
+Checks (exe = 0.1.4 runtime + 99a/99b + 99d, same `ps2_game.dll`; scripted Kazuya vs Paul, `TEKKEN4_RB_MODE=measure`,
 LP 16-31, below normal, muted; runner and scripts in `logs\gfx015`):
 - Game state: `TEKKEN4_RB_FRAMEHASH=1` full state hash, 4,848 of 4,848 frames identical old vs new exe (Building 16:9).
 - Pictures, old exe vs new exe, same script, 4 frames each

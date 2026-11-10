@@ -35,7 +35,7 @@ Full current evidence, every recorded run, remaining gates and proposed commit:
 
 Local rollback pairs at RTT 0/60/120/150 (jitter 5, 3 % loss): 42-59 game f/s, p99 34-147 ms on a PC with the GPU at 99 %.
 Fixed: rb_frames.log no longer flushed to disk on the game thread (single flushes took 0.08-3 s; now a pipe + writer
-thread, longest 0.5-1.4 ms) and IOP/SPU2 RAM snapshot copies are incremental (patch 99c; capture/restore 0.6 -> 0.25 ms).
+thread, longest 0.5-1.4 ms) and IOP/SPU2 RAM snapshot copies are incremental (patch 99e; capture/restore 0.6 -> 0.25 ms).
 0 of 10,879 compared state hashes differ. Left: a re-simulated frame costs ~85 % of a live one, so deep rollbacks
 overrun the frame. Details: [NETPLAY_FPS.md](NETPLAY_FPS.md) "2026-11-10".
 

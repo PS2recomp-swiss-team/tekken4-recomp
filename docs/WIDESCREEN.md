@@ -57,7 +57,7 @@ booth) is drawn only while some of it is inside the 4:3 frustum, so it appears a
 (most likely what the player video shows on the Mall stage: a black wedge at the right edge where no floor is drawn;
 not traced to the culling code). A host-only change cannot add what the game never submits; widening the culling is a
 guest change with the problems described above. The flicker of walls, door frames and booths on AMD in BOTH aspect
-ratios was a renderer bug: docs/GRAPHICS.md "flicker on AMD" (patch 99c).
+ratios was a renderer bug: docs/GRAPHICS.md "flicker on AMD" (patch 99d).
 
 ## Evidence
 

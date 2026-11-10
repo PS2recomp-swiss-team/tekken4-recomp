@@ -67,7 +67,7 @@ mixed audio block (~5 %) on a PC without a playback device (this one).
 1. `t4net::openAsyncLog` (runtime/tekken4_net.cpp): in netplay `rb_frames.log` is the write end of a 4 MB in-process
    pipe; a `t4net-log` thread writes the file. The per-boundary fflush is now a pipe write. Same bytes in the file.
    `TEKKEN4_NET_LOG_ASYNC=0` = old.
-2. Patch 99c: IOP RAM, the owned map and SPU2 RAM are copied page by page: their only writers (private
+2. Patch 99e: IOP RAM, the owned map and SPU2 RAM are copied page by page: their only writers (private
    `markOwned`/`freeAllocation`, `writeSampleRam`/`clearSampleRam`) stamp 4 KB pages with a copy epoch, a snapshot
    copies/restores only the pages stamped since it was filled (as the RDRAM copies of patch 74).
    `PS2X_RB_IOP_INCREMENTAL=0` = old, `PS2X_RB_IOP_VERIFY=1` compares every copy with the whole array. The same
