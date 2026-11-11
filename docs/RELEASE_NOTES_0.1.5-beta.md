@@ -13,6 +13,11 @@ calm version, stay on 0.1.4.
   frame where the PC has nothing else to do. Corrections finish 3-5 ms sooner, so they show less often as a hitch.
 - **A clear message on old graphics.** A PC whose only graphics is an old built-in Intel chip (HD 2000 to HD 4000)
   cannot draw the game. It now says so when the game starts. Before, the window stayed black.
+- **DualShock 4, DualSense and DualSense Edge are read directly**, over USB and Bluetooth (also after Steam or
+  DS4Windows switched a Bluetooth pad to its extended mode). Not tried with a real pad yet.
+- **Picture fix for stages that flickered on some graphics cards** (backdrop and HUD vanishing on Shinjuku and
+  Building, dots from overlapping draws). Not tried on an AMD card yet.
+- **Laptops with two graphics chips** now start the game on the faster one.
 - **Rematch question in the game (off for now).** The game can ask "Rematch?" after an online match and play on
   without a new start. It is switched off by default in this beta: it still needs a test between two real PCs.
 

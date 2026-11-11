@@ -67,5 +67,5 @@ credentials, addresses or personal paths. Each row remains **unrun** here.
 
 These checks require real launcher execution and game runs. A mock, a lock-file
 unit test or a same-PC rollback pair cannot prove them. Do not run the games or
-build tools in this clean copy. Follow [AGENTS.md](../AGENTS.md) and keep the
+build tools in this clean copy. Follow AGENTS.md (a working-rules file that is not part of this repository) and keep the
 remaining work in [CODEX_PROGRESS.md](../CODEX_PROGRESS.md).

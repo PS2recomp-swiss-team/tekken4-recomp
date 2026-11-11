@@ -1,7 +1,7 @@
 # T4 online accounts and takeover
 
 Package 5 requirements, recorded 2026-11-02. This is a contract and an owner
-test list, not an implemented login. Follow [AGENTS.md](../AGENTS.md).
+test list, not an implemented login. Follow AGENTS.md (a working-rules file that is not part of this repository).
 Package 5 starts after the agreed 2026-11-03 reset; the account server work
 waits until after the T4 release. No server change is authorized here.
 

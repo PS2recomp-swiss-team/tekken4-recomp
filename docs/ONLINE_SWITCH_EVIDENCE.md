@@ -4,7 +4,7 @@ The latest supplied pair proves covered rollback state checks for its reported
 switches-off configuration on one PC. It does not prove this source tree, the
 launcher's effective profile, two physical PCs or shared-server online play.
 No switch was changed here. Builds, games and `tools/net_*` execution are
-forbidden in this copy by [AGENTS.md](../AGENTS.md).
+forbidden in this copy by AGENTS.md (a working-rules file that is not part of this repository).
 
 ## Actual Host/Join path in this source
 
