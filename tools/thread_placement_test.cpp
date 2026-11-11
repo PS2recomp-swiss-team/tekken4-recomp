@@ -95,7 +95,7 @@ namespace
         CHECK(p.lps == static_cast<int>(lps.size()));
         CHECK(p.hybrid == (effs.size() > 1));
         const bool expectActive = mode != tp::Mode::Off && cores.size() >= 2 && groups.size() == 1 &&
-                                  (mode == tp::Mode::Force || (cores.size() <= 5 && effs.size() == 1));
+                                  (mode == tp::Mode::Force || (cores.size() <= 2 && effs.size() == 1));
         CHECK(p.active == expectActive);
         if (!p.active)
         {
@@ -171,34 +171,39 @@ namespace
             CHECK(!p.role[G].setPriority && !p.role[V].setPriority);
             checkRules(l, p, tp::Mode::Auto, true);
         }
-        // Phenom II X3 (3 cores): three placed, no priority (3 logical processors).
+        // Phenom II X3 (3 cores): left to Windows; forced: three placed, no priority (3 logical processors).
         {
             auto l = layout(3, 1);
-            auto p = plan(l);
+            CHECK(!plan(l).active && plan(l).reason == "3 or more cores: left to Windows");
+            auto p = plan(l, tp::Mode::Force);
             CHECK(p.active && p.role[G].number == 1 && p.role[V].number == 2 && p.role[R].number == 0 && !p.role[F].setIdeal);
             CHECK(!p.role[G].setPriority);
-            checkRules(l, p, tp::Mode::Auto, true);
+            checkRules(l, p, tp::Mode::Force, true);
         }
-        // i5-2500 (4 cores / 4 threads): all four on their own core, LP 0's core for GSFrontWorker.
+        // i5-2500 (4 cores / 4 threads): left to Windows (4-core stand-in: no gain measured); forced: all four on their
+        // own core, LP 0's core for GSFrontWorker.
         {
             auto l = layout(4, 1);
-            auto p = plan(l);
+            CHECK(!plan(l).active);
+            checkRules(l, plan(l), tp::Mode::Auto, true);
+            auto p = plan(l, tp::Mode::Force);
             CHECK(p.active && p.role[G].number == 1 && p.role[V].number == 2 && p.role[R].number == 3 && p.role[F].number == 0);
             CHECK(p.role[G].setPriority && p.role[V].setPriority && !p.role[R].setPriority && !p.role[F].setPriority);
-            checkRules(l, p, tp::Mode::Auto, true);
+            checkRules(l, p, tp::Mode::Force, true);
         }
-        // i7-2600 (4 cores / 8 threads): first thread of each core.
+        // i7-2600 (4 cores / 8 threads): left to Windows; forced: first thread of each core.
         {
             auto l = layout(4, 2);
-            auto p = plan(l);
+            CHECK(!plan(l).active);
+            auto p = plan(l, tp::Mode::Force);
             CHECK(p.active && p.role[G].number == 2 && p.role[V].number == 4 && p.role[R].number == 6 && p.role[F].number == 0);
-            checkRules(l, p, tp::Mode::Auto, true);
+            checkRules(l, p, tp::Mode::Force, true);
         }
         // Ryzen 5 / i5 with 6 cores and 12 threads, 7950X (16 / 32): left to Windows; force plans anyway.
         {
             auto l = layout(6, 2);
             auto p = plan(l);
-            CHECK(!p.active && p.reason == "6 or more cores: left to Windows");
+            CHECK(!p.active && p.reason == "3 or more cores: left to Windows");
             checkRules(l, p, tp::Mode::Auto, true);
             auto f = plan(l, tp::Mode::Force);
             CHECK(f.active);
@@ -214,11 +219,12 @@ namespace
             CHECK(p.role[G].number == 16 && p.role[V].number == 18 && p.role[G].setPriority);
             checkRules(l, p, tp::Mode::Auto, true);
             auto q = masked(layout(16, 2), 0x00550000ull);
-            auto pq = plan(q);
+            CHECK(!plan(q).active);
+            auto pq = plan(q, tp::Mode::Force);
             CHECK(pq.active && pq.cores == 4 && pq.lps == 4 && !pq.smt);
             CHECK(pq.role[G].number == 16 && pq.role[V].number == 18 && pq.role[R].number == 20 && pq.role[F].number == 22);
             CHECK(pq.role[G].setPriority);
-            checkRules(q, pq, tp::Mode::Auto, true);
+            checkRules(q, pq, tp::Mode::Force, true);
         }
         // Hybrid: i5-1215U (2 P-cores with HT + 4 E-cores), i7-12700H (6P + 8E), a 1P + 4E Pentium: left to Windows.
         {
@@ -232,8 +238,12 @@ namespace
             for (int i = 0; i < 4; ++i)
                 s.push_back(tp::Lp{0, static_cast<uint8_t>(2 + i), static_cast<uint32_t>(1 + i), 0});
             auto ps = plan(s);
-            CHECK(!ps.active && ps.cores == 5 && ps.reason == "performance and efficiency cores: left to Windows");
+            CHECK(!ps.active && ps.cores == 5 && ps.hybrid);
             checkRules(s, ps, tp::Mode::Auto, true);
+            std::vector<tp::Lp> h2 = layout(2, 1, {1, 0});
+            auto ph = plan(h2);
+            CHECK(!ph.active && ph.reason == "performance and efficiency cores: left to Windows");
+            checkRules(h2, ph, tp::Mode::Auto, true);
             // forced: GameThread and VU1Worker on the two P-cores, never on an E-core.
             auto f = plan(u, tp::Mode::Force);
             CHECK(f.active && f.role[G].number == 2 && f.role[V].number == 0);

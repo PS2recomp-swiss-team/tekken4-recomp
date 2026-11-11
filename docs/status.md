@@ -1,11 +1,11 @@
-## 2026-11-11: t4-sched-020 (patch 99m, thread placement on PCs with 2 to 5 cores)
+## 2026-11-11: t4-sched-020 (patch 99m, thread placement on 2-core PCs)
 
-Patch 99m: on a PC with 2-5 cores of one kind the runtime puts GameThread and VU1Worker on their own physical cores
-(ideal processors, never two on the hyper-threads of one core) and, with 4+ logical processors, at the highest thread
-priority; on 3+ cores GSThread and GSFrontWorker get cores of their own too. 6+ cores, hybrid chips: unchanged.
-`TEKKEN4_THREAD_PLACE=0` turns it off. 2-core stand-in, Laboratory: p99 frame 31.8-32.2 -> 28.5-29.1 ms, frames over
-34 ms 38-45 -> 3-6; Mall +1-2 % fps. State hash and rollback pairs unchanged. 4-core stand-in not measured yet.
-Details: `docs/PERF.md` "2026-11-11 (t4-sched-020)".
+Patch 99m: on a PC with exactly 2 cores the runtime puts GameThread and VU1Worker on their own physical cores (ideal
+processors, never the two hyper-threads of one core) and, with 4 logical processors, at the highest thread priority.
+3+ cores and hybrid chips: unchanged (a first version that also placed threads on 3-5 cores gained nothing on a
+4-core / 4-thread stand-in). `TEKKEN4_THREAD_PLACE=0` turns it off. 2-core stand-in, Laboratory: p99 frame
+31.8-32.2 -> 28.5-29.1 ms, frames over 34 ms 38-45 -> 3-6; Mall +1-2 % fps. State hash and rollback pairs unchanged.
+The narrowed exe and the off switch were not run yet. Details: `docs/PERF.md` "2026-11-11 (t4-sched-020)".
 
 ## 2026-11-11: t4-perf-019 (VU1 patch 99i on the beta base + patch 99k)
 

@@ -1,4 +1,4 @@
-"""Thread placement (patches/99m-Thread-placement-on-PCs-with-2-to-5-cores.patch): builds tools/thread_placement_test.cpp
+"""Thread placement (patches/99m-Thread-placement-on-2-core-PCs.patch): builds tools/thread_placement_test.cpp
 against the plan header the patch adds and runs it (mocked processor layouts of players' PCs, the 7950X stand-ins,
 hybrid laptops, big desktops, 4,000 random layouts), and checks what the patch touches. Needs MSVC (like
 test_pad_bindings.py); no game, no window."""
@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "logs/thread-placement-tests"
-PATCH = ROOT / "patches/99m-Thread-placement-on-PCs-with-2-to-5-cores.patch"
+PATCH = ROOT / "patches/99m-Thread-placement-on-2-core-PCs.patch"
 HEADER = "ps2xRuntime/include/runtime/ps2_thread_placement.h"
 
 
