@@ -1,4 +1,4 @@
-// Tests runtime/ps2_thread_placement.h (patch 99l, ps2xRuntime/include/runtime/ps2_thread_placement.h) on its own:
+// Tests runtime/ps2_thread_placement.h (patch 99m, ps2xRuntime/include/runtime/ps2_thread_placement.h) on its own:
 // the plan for mocked processor layouts of real PCs (players' 2-core and 4-core PCs, the 2-core and 4-core stand-ins
 // on the 7950X, hybrid laptops, big desktops) and 4,000 random layouts against the plan's rules. No game, no OS calls.
 // tools/test_thread_placement.py extracts the header from the patch and builds this.
