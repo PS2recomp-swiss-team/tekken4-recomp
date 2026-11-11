@@ -19,14 +19,13 @@ Host timing only: no guest state is read or written.
  1 file changed, 50 insertions(+)
 
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index ac65849..7f946ec 100644
+index d498df0..c0674f0 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -24,6 +24,49 @@
- #if defined(PS2X_GS_GL)
+@@ -25,6 +25,49 @@
  #include "runtime/gs/gs_shared_present.h"
  #endif
-+
+ 
 +#if defined(_WIN32)
 +// This file includes raylib, not windows.h (ThreadPriority.h declares what it needs the same way).
 +extern "C"
@@ -69,9 +68,10 @@ index ac65849..7f946ec 100644
 +#endif
 +    }
 +}
- 
++
  #include <iostream>
  #include <stdexcept>
+ #include <fstream>
 @@ -2701,6 +2744,13 @@ void PS2Runtime::run()
      // against that return: the legacy limiter sleep happens after the stamp.
      if (!legacyPresent || ps2_input_latency::enabled())
