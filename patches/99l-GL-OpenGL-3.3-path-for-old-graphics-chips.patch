@@ -19,12 +19,24 @@ caller in the renderer), and glTextureBarrier unless the driver lists ARB_textur
 (PS2X_GL_TEXTURE_BARRIER=0: never). Shader strings get "#version 330 core" instead of 430 (their bodies use nothing
 newer than GLSL 3.30). Worker contexts use the same version.
 
-The 4.x path makes the same GL calls as before (fbBarrier = glTextureBarrier when the context has one).
+Draws that read their own target (shader blend with the destination, DATE, Z in colour memory, a target sampled as
+its own texture, a channel shuffle within one target: 1-5 a picture in T4) need glTextureBarrier (4.5). Without one,
+the 3.3 path copies the part of the target the next triangles cover (the whole target when it is sampled as a
+texture) into a copy of the same size with glBlitFramebuffer, where the 4.x path calls the barrier (before the
+draw, between its runs of non-overlapping triangles, between the triangles of a wrapping-blend draw, before the
+failing-fragment pass), and binds the copy where the draw bound the target. "[gs-gl33]" lines: each copy texture
+made, and every 600 pictures draws reading their target, copies and pixels copied a picture.
+
+Test hook PS2X_GL_SHOTS=<tick>[,<tick>...]: the composed picture of the first present at or after each guest vsync
+tick to gl_shot_t<tick>.ppm (pixels read only), for frame-exact comparisons of two runs.
+
+The 4.x path makes the same GL calls as before (fbBarrier = glTextureBarrier when the context has one; the copy and
+readColor are used only when the context has no barrier). No guest state is read or written by any of this.
 ---
- ps2xRuntime/src/lib/gs/gpu/gs_gl.cpp         | 158 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++--------
- ps2xRuntime/src/lib/gs/gpu/gs_gl.h           |   9 +++-
- ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp |  33 ++++++++++----
- 3 files changed, 172 insertions(+), 28 deletions(-)
+ ps2xRuntime/src/lib/gs/gpu/gs_gl.cpp         | 158 +++++++++++++++++++++++++++++++++++++------
+ ps2xRuntime/src/lib/gs/gpu/gs_gl.h           |   9 ++-
+ ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp | 244 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++----
+ 3 files changed, 377 insertions(+), 34 deletions(-)
 
 diff --git a/ps2xRuntime/src/lib/gs/gpu/gs_gl.cpp b/ps2xRuntime/src/lib/gs/gpu/gs_gl.cpp
 index f59179d..bfa0791 100644
@@ -340,7 +352,7 @@ index 8da268d..04d5033 100644
  
      bool PublishShared(const Api &gl, GLuint buffer, uint32_t width, uint32_t height, uint64_t renderSequence,
 diff --git a/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp b/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp
-index 5ae748d..e563d21 100644
+index 5ae748d..7c1020b 100644
 --- a/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp
 @@ -49,6 +49,13 @@ namespace
@@ -376,16 +388,163 @@ index 5ae748d..e563d21 100644
          g.CompileShader(sh);
          GLint ok = 0;
          g.GetShaderiv(sh, kCompileStatus, &ok);
-@@ -2642,7 +2659,7 @@ struct GSHwBackend::Impl
+@@ -2270,7 +2287,7 @@ struct GSHwBackend::Impl
+             g.TexSubImage2D(kTexture2D, 0, 0, 0, 256, 1, kRgba, kUnsignedByte, palette);
+         }
+         g.ActiveTexture(kTexture0 + 1);
+-        g.BindTexture(kTexture2D, rt.color);
++        g.BindTexture(kTexture2D, readColor(rt));
+         g.TexParameteri(kTexture2D, kTextureMinFilter, kNearest);
+         g.TexParameteri(kTexture2D, kTextureMagFilter, kNearest);
+         g.ActiveTexture(kTexture0 + 2);
+@@ -2641,8 +2658,17 @@ struct GSHwBackend::Impl
+         g.Uniform1f(locShScale, scale);
          g.Uniform4i(locShTexa, shuffleState.texa.ta0 >> 7, shuffleState.texa.ta1 >> 7, shuffleState.texa.aem ? 1 : 0, 0);
          g.Uniform2f(locShInvSize, 1.0f / dst.pxW, 1.0f / dst.pxH);
-         if (&src == &dst)
+-        if (&src == &dst)
 -            g.TextureBarrier();
++        if (&src == &dst && !g.TextureBarrier)
++        {
++            // 3.3 path: the shuffle reads a copy of the target's colour or depth (fbSnapshot)
++            fbSnapshot(g, dst, shuffleSrcZ, false);
++            g.ActiveTexture(kTexture0);
++            g.BindTexture(kTexture2D, shuffleSrcZ ? fbCopyFor(g, dst.glW, dst.glH, dst.depthFormat).tex : fbCopyTex);
++            fbCopyOf = nullptr;
++            ++fbCopyDraws;
++        }
++        else if (&src == &dst)
 +            fbBarrier(g);
          g.BindVertexArray(shuffleVao);
          g.BindBuffer(kArrayBuffer, shuffleVbo);
          for (uint32_t i = 0; i < 4; ++i)
-@@ -3315,7 +3332,7 @@ struct GSHwBackend::Impl
+@@ -3099,6 +3125,96 @@ struct GSHwBackend::Impl
+         }
+     }
+     struct FbReadStats { uint64_t draws = 0, tris = 0, split = 0, runs = 0, date = 0, soft = 0, zalias = 0, self = 0; } fbStats;
++
++    // Tekken 4 port (OpenGL 3.3 path): without glTextureBarrier (4.5; ARB/NV_texture_barrier) a draw must not read
++    // the texture it renders into (undefined in OpenGL). Such draws -- shader blend with the destination, DATE, Z kept
++    // in colour memory, a target sampled as its own texture, a channel shuffle within one target -- read a copy instead:
++    // where the 4.x path calls glTextureBarrier, the 3.3 path blits the part of the target the next triangles cover
++    // (the whole target when the draw samples it as a texture) into a copy of the same size (framebuffer blit, 3.0)
++    // and binds the copy where the draw bound the target. One copy per target size and format.
++    struct FbCopy
++    {
++        uint32_t w = 0, h = 0;
++        GLenum depthFormat = 0; // 0: a colour copy (RGBA8)
++        GLuint tex = 0, fbo = 0;
++    };
++    std::vector<FbCopy> fbCopies;
++    const RenderTarget *fbCopyOf = nullptr; // the target the current draw reads through fbCopyTex
++    GLuint fbCopyTex = 0;
++    uint64_t fbCopyCount = 0, fbCopyPixels = 0, fbCopyDraws = 0;
++    int fbCopyPresent = 0;
++
++    GLuint readColor(const RenderTarget &t) const { return &t == fbCopyOf && fbCopyTex ? fbCopyTex : t.color; }
++
++    FbCopy &fbCopyFor(const Api &g, uint32_t w, uint32_t h, GLenum depthFormat)
++    {
++        for (FbCopy &c : fbCopies)
++            if (c.w == w && c.h == h && c.depthFormat == depthFormat)
++                return c;
++        FbCopy c;
++        c.w = w, c.h = h, c.depthFormat = depthFormat;
++        g.GenTextures(1, &c.tex);
++        g.BindTexture(kTexture2D, c.tex);
++        if (depthFormat)
++            g.TexImage2D(kTexture2D, 0, static_cast<GLint>(depthFormat), static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0,
++                         kDepthComponent, kFloat, nullptr);
++        else
++            g.TexImage2D(kTexture2D, 0, static_cast<GLint>(kRgba8), static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, kRgba,
++                         kUnsignedByte, nullptr);
++        g.TexParameteri(kTexture2D, kTextureMinFilter, kNearest);
++        g.TexParameteri(kTexture2D, kTextureMagFilter, kNearest);
++        g.GenFramebuffers(1, &c.fbo);
++        g.BindFramebuffer(kFramebuffer, c.fbo);
++        g.FramebufferTexture2D(kFramebuffer, depthFormat ? kDepthAttachment : kColorAttachment0, kTexture2D, c.tex, 0);
++        if (depthFormat)
++        {
++            const GLenum none = 0; // a depth-only framebuffer is complete in 3.3 only with draw buffer NONE
++            g.DrawBuffers(1, &none);
++        }
++        std::fprintf(stderr, "[gs-gl33] target copy %ux%u %s\n", w, h, depthFormat ? "depth" : "colour");
++        fbCopies.push_back(c);
++        return fbCopies.back();
++    }
++
++    // Copies host pixels [x0, x1) x [y0, y1) of rt (clamped; whole target if x0 > x1) into its copy and makes the copy
++    // the texture readColor(rt) returns. Leaves rt.fbo bound; the scissor test is left as it was (scissorOn).
++    void fbSnapshot(const Api &g, const RenderTarget &rt, bool depth, bool scissorOn, int x0 = 1, int y0 = 0, int x1 = 0, int y1 = 0)
++    {
++        FbCopy &c = fbCopyFor(g, rt.glW, rt.glH, depth ? rt.depthFormat : 0);
++        if (x0 > x1)
++            x0 = 0, y0 = 0, x1 = static_cast<int>(rt.glW), y1 = static_cast<int>(rt.glH);
++        x0 = std::max(x0, 0), y0 = std::max(y0, 0);
++        x1 = std::min(x1, static_cast<int>(rt.glW)), y1 = std::min(y1, static_cast<int>(rt.glH));
++        if (x1 > x0 && y1 > y0)
++        {
++            if (scissorOn)
++                g.Disable(kScissorTest); // a blit is clipped by the scissor box
++            g.BindFramebuffer(0x8CA8 /*READ_FRAMEBUFFER*/, rt.fbo);
++            g.BindFramebuffer(0x8CA9 /*DRAW_FRAMEBUFFER*/, c.fbo);
++            g.BlitFramebuffer(x0, y0, x1, y1, x0, y0, x1, y1, depth ? kDepthBufferBit : kColorBufferBit, kNearest);
++            g.BindFramebuffer(kFramebuffer, rt.fbo);
++            if (scissorOn)
++                g.Enable(kScissorTest);
++            ++fbCopyCount, fbCopyPixels += static_cast<uint64_t>(x1 - x0) * static_cast<uint64_t>(y1 - y0);
++        }
++        if (!depth)
++            fbCopyOf = &rt, fbCopyTex = c.tex;
++    }
++
++    // host-pixel box of triangles [from, to) of v (2 pixels of margin), for fbSnapshot
++    void fbBox(const std::vector<HwVertex> &v, size_t from, size_t to, int &x0, int &y0, int &x1, int &y1) const
++    {
++        float lx = 1e30f, ly = 1e30f, hx = -1e30f, hy = -1e30f;
++        for (size_t i = from * 3u; i < to * 3u && i < v.size(); ++i)
++            lx = std::min(lx, v[i].x), ly = std::min(ly, v[i].y), hx = std::max(hx, v[i].x), hy = std::max(hy, v[i].y);
++        if (hx < lx)
++        {
++            x0 = 0, y0 = 0, x1 = -1, y1 = -1; // nothing: an empty box (x0 <= x1, so not "whole target")
++            return;
++        }
++        x0 = static_cast<int>(std::floor(lx * scale)) - 2, y0 = static_cast<int>(std::floor(ly * scale)) - 2;
++        x1 = static_cast<int>(std::ceil(hx * scale)) + 2, y1 = static_cast<int>(std::ceil(hy * scale)) + 2;
++    }
+     int fbStatsPresent = 0;
+ 
+     void draw(const GSDrawState &s, const std::vector<HwVertex> &verts)
+@@ -3155,6 +3271,8 @@ struct GSHwBackend::Impl
+             }
+         }
+         RenderTarget &rt = target(c.frame.fbp, c.frame.fbw);
++        fbCopyOf = nullptr;
++        const bool fbCopy = !g.TextureBarrier; // 3.3 path without a texture barrier: reads of rt go to a copy
+         {
+             const bool zte = ((c.test >> 16) & 1u) != 0u, zInColour = c.zbuf.zbp == c.frame.fbp;
+             const uint32_t zt = static_cast<uint32_t>((c.test >> 17) & 3u);
+@@ -3309,13 +3427,27 @@ struct GSHwBackend::Impl
+             g.Uniform1i(locZAlias, zAlias ? 1 + static_cast<GLint>(ztst) : 0);
+             g.Uniform1i(locZAliasWrite, zAliasWrite ? 1 : 0);
+             g.Uniform1f(locZAliasMax, zMaxFor(c.zbuf.psm));
+-            if (date || softBlend || zAlias)
++            if ((date || softBlend || zAlias) && fbCopy)
++            {
++                // 3.3 path: a copy of the pixels the draw covers (the first triangle's for the per-triangle draws); a
++                // draw that also samples rt as its texture copies the whole target below
++                int x0, y0, x1, y1;
++                const bool perTri = softBlend && !zAliasWrite && (s.colclamp & 1u) == 0u;
++                fbBox(dverts, 0, perTri ? 1u : dverts.size() / 3u, x0, y0, x1, y1);
++                fbSnapshot(g, rt, false, true, x0, y0, x1, y1);
++                ++fbCopyDraws;
++                g.ActiveTexture(kTexture0 + 4);
++                g.BindTexture(kTexture2D, fbCopyTex);
++                g.Uniform1i(locDest, 4);
++                g.ActiveTexture(kTexture0);
++            }
++            else if (date || softBlend || zAlias)
+             {
+                 g.ActiveTexture(kTexture0 + 4);
                  g.BindTexture(kTexture2D, rt.color);
                  g.Uniform1i(locDest, 4);
                  g.ActiveTexture(kTexture0);
@@ -394,48 +553,166 @@ index 5ae748d..e563d21 100644
              }
          }
          g.Uniform2f(locInvSize, 1.0f / rt.pxW, 1.0f / rt.pxH);
-@@ -3350,7 +3367,7 @@ struct GSHwBackend::Impl
+@@ -3349,8 +3481,20 @@ struct GSHwBackend::Impl
+                         }
                      }
                  }
-             if (src == &rt)
+-            if (src == &rt)
 -                g.TextureBarrier(), selfSample = true;
++            if (src == &rt && fbCopy)
++            {
++                if (!fbCopyOf)
++                    ++fbCopyDraws;
++                fbSnapshot(g, rt, false, true), selfSample = true;
++                if (dateOn || softBlend || zAlias)
++                {
++                    g.ActiveTexture(kTexture0 + 4);
++                    g.BindTexture(kTexture2D, fbCopyTex);
++                    g.ActiveTexture(kTexture0);
++                }
++            }
++            else if (src == &rt)
 +                fbBarrier(g), selfSample = true;
              Texture dummy;
              RenderTarget *zsrc = nullptr;
              const bool zFormat = c.tex0.psm == 0x30 || c.tex0.psm == 0x31 || c.tex0.psm == 0x32 || c.tex0.psm == 0x3A;
-@@ -3376,7 +3393,7 @@ struct GSHwBackend::Impl
+@@ -3375,8 +3519,20 @@ struct GSHwBackend::Impl
+                                  c.tex0.psm, rsrc->fbp, rsrc->fbw, rsrc->psm, rsrc->usedW, rsrc->usedH);
                  }
              }
-             if (rsrc == &rt)
+-            if (rsrc == &rt)
 -                g.TextureBarrier(), selfSample = true;
++            if (rsrc == &rt && fbCopy)
++            {
++                if (!fbCopyOf)
++                    ++fbCopyDraws;
++                fbSnapshot(g, rt, false, true), selfSample = true;
++                if (dateOn || softBlend || zAlias)
++                {
++                    g.ActiveTexture(kTexture0 + 4);
++                    g.BindTexture(kTexture2D, fbCopyTex);
++                    g.ActiveTexture(kTexture0);
++                }
++            }
++            else if (rsrc == &rt)
 +                fbBarrier(g), selfSample = true;
              const bool indexed = !(src || rsrc || zsrc) && isIndexed(c.tex0.psm) && vram != nullptr;
              uint32_t needX0 = 0u, needX1 = ~0u, needLo = 0u, needHi = ~0u;
              if (indexed)
-@@ -3568,7 +3585,7 @@ struct GSHwBackend::Impl
+@@ -3427,7 +3583,7 @@ struct GSHwBackend::Impl
+                 g.Uniform1i(locIdxPalette, 5);
+             }
+             g.ActiveTexture(kTexture0);
+-            g.BindTexture(kTexture2D, zsrc ? zsrc->depth : src ? src->color : rsrc ? rsrc->color : tex.id);
++            g.BindTexture(kTexture2D, zsrc ? zsrc->depth : src ? readColor(*src) : rsrc ? readColor(*rsrc) : tex.id);
+             g.Uniform1i(locZTex, !zsrc ? 0 : c.tex0.psm == 0x32 || c.tex0.psm == 0x3A ? 16 : c.tex0.psm == 0x31 ? 24 : 32);
+             g.Uniform1f(locZMax, zsrc ? zMaxFor(static_cast<uint8_t>(c.tex0.psm)) : 1.0f);
+             g.Uniform1i(locRtTex24, !(src || rsrc) ? 0 : c.tex0.psm == GS_PSM_CT24 ? 1 : family16(c.tex0.psm) ? 2 : 0);
+@@ -3561,6 +3717,17 @@ struct GSHwBackend::Impl
+         }
+         if (!fbSplit)
+             fbReadRuns.clear();
++        // 3.3 path: what the 4.x path makes visible with a barrier is copied again (the next triangles' box, or the
++        // whole target when the draw samples it as a texture)
++        const auto refresh = [&](size_t from, size_t to)
++        {
++            if (!fbCopy || !fbCopyOf)
++                return fbBarrier(g);
++            int x0 = 1, y0 = 0, x1 = 0, y1 = 0;
++            if (!selfSample)
++                fbBox(dverts, from, to, x0, y0, x1, y1);
++            fbSnapshot(g, rt, false, true, x0, y0, x1, y1);
++        };
+         const auto drawRuns = [&](GLint at, size_t count)
+         {
+             uint32_t from = 0;
+@@ -3568,7 +3735,7 @@ struct GSHwBackend::Impl
              {
                  const uint32_t to = r < fbReadRuns.size() ? fbReadRuns[r] : static_cast<uint32_t>(count / 3u);
                  if (r != 0)
 -                    g.TextureBarrier();
-+                    fbBarrier(g);
++                    refresh(from, to);
                  g.DrawArrays(kTriangles, at + static_cast<GLint>(from * 3u), static_cast<GLsizei>((to - from) * 3u));
                  from = to;
              }
-@@ -3583,7 +3600,7 @@ struct GSHwBackend::Impl
+@@ -3583,7 +3750,7 @@ struct GSHwBackend::Impl
              for (size_t i = 0; i + 3 <= verts.size(); i += 3)
              {
                  if (i != 0)
 -                    g.TextureBarrier();
-+                    fbBarrier(g);
++                    refresh(i / 3u, i / 3u + 1u);
                  g.DrawArrays(kTriangles, first + static_cast<GLint>(i), 3);
              }
          }
-@@ -3613,7 +3630,7 @@ struct GSHwBackend::Impl
+@@ -3613,7 +3780,7 @@ struct GSHwBackend::Impl
              else if (afail == 2u) { g.ColorMask(kFalse, kFalse, kFalse, kFalse); }
              else { g.DepthMask(kFalse); g.ColorMask(mr, mg, mb, kFalse); }
              if (readsDest && fbSplit)
 -                g.TextureBarrier();
-+                fbBarrier(g);
++                refresh(0, verts.size() / 3u);
              if (!fbReadRuns.empty())
                  drawRuns(first, verts.size());
              else
+@@ -3632,6 +3799,14 @@ struct GSHwBackend::Impl
+             g.Uniform1i(locFailTint, 0);
+         }
+         ++stats.batches, PS2_PERF_COUNT(glBatches);
++        if (fbCopy && presentCount >= fbCopyPresent + 600)
++        {
++            if (fbCopyPresent)
++                std::fprintf(stderr, "[gs-gl33] p=%d draws reading their target %.2f a picture, copies %.2f a picture, %.2f Mpixel a picture\n",
++                             presentCount, fbCopyDraws / 600.0, fbCopyCount / 600.0, fbCopyPixels / 600.0 / 1e6);
++            fbCopyDraws = fbCopyCount = fbCopyPixels = 0;
++            fbCopyPresent = presentCount;
++        }
+         g.Disable(kScissorTest);
+         static const int rtDumpAt = std::getenv("GOW_GS_HW_RTDUMP") ? std::atoi(std::getenv("GOW_GS_HW_RTDUMP")) : -1;
+         static const double rtDumpSec = std::getenv("GOW_GS_HW_RTDUMPAT") ? std::atof(std::getenv("GOW_GS_HW_RTDUMPAT")) : -1.0;
+@@ -4278,6 +4453,47 @@ PresentationFrame GSHwBackend::Present(const GSPresentationRequest &request)
+     g.UseProgram(d.program);
+     frame.width = curW;
+     frame.height = curH;
++    {
++        // Tekken 4 port (OpenGL 3.3 path, test hook): PS2X_GL_SHOTS=<tick>[,<tick>...] writes the composed picture of
++        // the first present at or after each guest vsync tick to gl_shot_t<tick>.ppm in the working directory (frame-
++        // exact pictures of two runs with the same inputs, e.g. the 3.3 path against the 4.x path). Reads pixels only.
++        static std::vector<uint64_t> shots = [] {
++            std::vector<uint64_t> list;
++            if (const char *spec = std::getenv("PS2X_GL_SHOTS"))
++                for (const char *p = spec; *p;)
++                {
++                    char *end = nullptr;
++                    const unsigned long long v = std::strtoull(p, &end, 10);
++                    if (end == p)
++                        break;
++                    list.push_back(v);
++                    p = *end ? end + 1 : end;
++                }
++            std::sort(list.begin(), list.end());
++            return list;
++        }();
++        while (!shots.empty() && request.vsyncTick >= shots.front())
++        {
++            const uint64_t tick = shots.front();
++            shots.erase(shots.begin());
++            std::vector<uint8_t> px(static_cast<size_t>(curW) * curH * 4u);
++            g.BindFramebuffer(kFramebuffer, finalFbo);
++            g.PixelStorei(kPackAlignment, 1);
++            g.ReadPixels(0, 0, curW, curH, kRgba, kUnsignedByte, px.data());
++            char name[64];
++            std::snprintf(name, sizeof(name), "gl_shot_t%llu.ppm", static_cast<unsigned long long>(tick));
++            if (FILE *f = std::fopen(name, "wb"))
++            {
++                std::fprintf(f, "P6\n%u %u\n255\n", curW, curH);
++                for (uint32_t y = 0; y < curH; ++y)
++                    for (uint32_t x = 0; x < curW; ++x)
++                        std::fwrite(&px[(static_cast<size_t>(y) * curW + x) * 4u], 1, 3, f);
++                std::fclose(f);
++                std::fprintf(stderr, "[gs-gl33] shot %s at vsync %llu (present %d)\n", name,
++                             static_cast<unsigned long long>(request.vsyncTick), d.presentCount);
++            }
++        }
++    }
+     if (shared)
+     {
+         // GOW-Port: zero-copy presentation: GPU copy into a texture shared with the host window, no pixels returned.
