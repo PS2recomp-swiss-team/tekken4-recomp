@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: t5dr <t5dr@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 13:49:43 +0100
+Subject: [PATCH] Offline: power throttling off, so Windows 11 keeps the 1 ms
+ timer while the window is covered
+
+Tekken 4 port (t4-perf-019). Windows 11 ignores a process's timeBeginPeriod(1) while its window is fully covered,
+minimized or otherwise invisible, and may run a process without the foreground window under EcoQoS. The offline
+presenter waits in 1 ms steps for its swap time (2 ms after each guest vblank); with the 15.6 ms system tick it showed
+about 22 pictures a second while the game simulated 60 (gaps of 30 and 107 ms). Netplay already opted out in
+tekken4_net.cpp; offline did not. The process now opts out of both when the window is created
+(SetProcessInformation ProcessPowerThrottling: EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, StateMask 0, as the netplay
+and T5DR's runtime do; Windows 10 without the timer bit: execution speed only). TEKKEN4_POWER_THROTTLE=1 keeps
+Windows' default. Logged as [present-config] power_throttling=off|default|failed.
+
+Host timing only: no guest state is read or written.
+---
+ ps2xRuntime/src/lib/ps2_runtime.cpp | 50 +++++++++++++++++++++++++++++
+ 1 file changed, 50 insertions(+)
+
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index ac65849..7f946ec 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -24,6 +24,49 @@
+ #if defined(PS2X_GS_GL)
+ #include "runtime/gs/gs_shared_present.h"
+ #endif
++
++#if defined(_WIN32)
++// This file includes raylib, not windows.h (ThreadPriority.h declares what it needs the same way).
++extern "C"
++{
++    __declspec(dllimport) void *__stdcall GetModuleHandleA(const char *name);
++    __declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
++    __declspec(dllimport) void *__stdcall GetCurrentProcess(void);
++}
++#endif
++
++namespace
++{
++    // Tekken 4 port: Windows 11 ignores a process's timeBeginPeriod(1) while its window is covered, minimized or
++    // otherwise invisible, and may run a process without the foreground window under EcoQoS. The presenter's 1 ms waits
++    // then end on the 15.6 ms system tick and it shows about 22 of the 60 pictures a second (offline; netplay already
++    // turns this off in tekken4_net.cpp). Opt out of both, as the netplay and T5DR's runtime do: ControlMask = what we
++    // decide, StateMask 0 = off. Host timing only, no guest state. TEKKEN4_POWER_THROTTLE=1 keeps Windows' default.
++    // Returns 1 = off, 0 = could not be turned off, -1 = left as Windows has it.
++    int powerThrottlingOff()
++    {
++        const char *keep = std::getenv("TEKKEN4_POWER_THROTTLE");
++        if (keep && std::strcmp(keep, "1") == 0)
++            return -1;
++#if defined(_WIN32)
++        struct State
++        {
++            unsigned long Version, ControlMask, StateMask;
++        };
++        using SetInfo = int(__stdcall *)(void *, int, void *, unsigned long);
++        const auto set = reinterpret_cast<SetInfo>(GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetProcessInformation"));
++        if (!set)
++            return 0;
++        State state{1u, 0x1u | 0x4u, 0u}; // EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION; ProcessPowerThrottling = 4
++        if (set(GetCurrentProcess(), 4, &state, sizeof state))
++            return 1;
++        state.ControlMask = 0x1u; // Windows 10: no timer-resolution bit
++        return set(GetCurrentProcess(), 4, &state, sizeof state) ? 1 : 0;
++#else
++        return 0;
++#endif
++    }
++}
+ 
+ #include <iostream>
+ #include <stdexcept>
+@@ -2701,6 +2744,13 @@ void PS2Runtime::run()
+     // against that return: the legacy limiter sleep happens after the stamp.
+     if (!legacyPresent || ps2_input_latency::enabled())
+         SetTargetFPS(0);
++    {
++        const int throttleOff = powerThrottlingOff();
++        if (ps2_perf_stats::enabled())
++            std::cerr << "[present-config] power_throttling="
++                      << (throttleOff > 0 ? "off" : throttleOff < 0 ? "default" : "failed")
++                      << " (TEKKEN4_POWER_THROTTLE=1 keeps Windows' default)" << std::endl;
++    }
+     ps2_input_latency::attachWindow(GetWindowHandle());
+ 
+     auto presentHostFrame = [this, &frameTex]()
+-- 
+2.55.0.windows.3
+

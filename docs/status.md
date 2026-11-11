@@ -1,3 +1,21 @@
+## 2026-11-11: t4-perf-019 (VU1 patch 99i on the beta base + patch 99k)
+
+Patch 99k: offline the game now keeps the 1 ms timer when its window is covered or not in front (Windows 11 power
+throttling off, as the netplay already did). Before, such a window showed about 22 of the 60 pictures a second -- the
+"32 pictures a second" of the day's measure runs. 99i re-checked on the Mall stage (VU1 output and state hash equal,
+rollback pair 0 mismatches). Thread priorities measured, not shipped. Both patches change the netplay build id, not the
+game DLL. The POPCNT patch is 99j (sse2-probe-019), not needed for the beta. Details: `docs/PERF.md` "2026-11-11
+(t4-perf-019)".
+
+## 2026-11-11: VU1 worker, flag path (branch vu1-perf-018, patch 99i)
+
+The VU1 worker spent a quarter of its time in the exact flag path of the lifted VU code (`vl::finSlow` and its
+helpers, about 200,000 calls a frame). Patch 99i answers 99.9 % of them from the operands' bits, without arithmetic, and
+the rest four lanes at once. 2-core stand-in: worker 11.2-11.3 -> 10.2-10.4 ms a frame, fight 55 -> 60 game frames a
+second. Same VU1 output (9,024 vblanks, 8.4 M packets) and state hash (9,046 frames), 1.8 G calls checked
+against the old functions, old-vs-new rollback pairs at RTT 60 and 150 with 0 mismatches. Runtime only: game DLL and
+build id unchanged. Not tried on a real old PC. Details: `docs/PERF.md` "2026-11-11 (vu1-perf-018)".
+
 ## 2026-11-10: HON-MARU stage (branch honmaru-018)
 
 The US build has the stage (stage id 16, own name, card picture and music; the game unlocks it when TEKKEN FORCE is

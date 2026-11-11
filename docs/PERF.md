@@ -435,3 +435,159 @@ same game (0 hash mismatches, NETHASH equal to integ-015). `TEKKEN4_NET_EARLY_MS
 
 See [TOASTER.md](TOASTER.md): fights 52 fps offline, 50-55 fps online on the stand-in (VU1 worker 12.6 ms a frame), 60 fps on
 the same 2 cores unslowed; 0 hash mismatches; patch 99h (no OpenGL 4.3: a message instead of a black window).
+
+## 2026-11-11 (vu1-perf-018): the VU1 worker's flag path (patch 99i)
+
+Branch `vu1-perf-018` (on t4-intro-set-018 0821216). Target: blocker 1 of [TOASTER.md](TOASTER.md), the VU1 worker on a
+2-core PC. Stand-in as there, on logical processors 16-19: 2 cores with SMT, `slow_core` 48 % of every 4 ms, BelowNormal,
+"Low" preset, sound on, Laboratory, Kazuya vs Paul, offline VS in measure mode, fight window = frames 3000 on. All three
+heavy slots held for every timing run.
+
+**Where the worker's time went** (T5DR `tools/thread_sampler.py`, 2,000 samples a second for 40 s of the fight, thread
+`VU1Worker`, exe with its PDB; 30 % of the samples are the worker waiting or switched out):
+
+| share of samples | what | where |
+|---|---|---|
+| 31.5 % | the lifted microprograms themselves | `ps2_game.dll` (built on the player's PC from `tools/vu/vu_lift.py`) |
+| 24.3 % | the exact flag path of FMAC results: `vl::fmacExact` 9.4, `vl::finSlow` 7.6, `vl::productStickyExact` 3.6, `vl::stickySlow` 1.8, C library `_ldsign` / `signbit` 2.0 | `ps2xRuntime/src/lib/vu/ps2_vu_lift.cpp`: fmacExact line 35, productStickyExact 81, finSlow 110, stickySlow 123 |
+| 3.1 % | VIF1 UNPACK into VU1 memory | `ps2_vif1_interpreter.cpp:434` `applyVif1Unpack` |
+| 2.0 % | the XGKICK transfer | `ps2_vu1_core.cpp:1038` `progressXgkick` |
+
+`vl::fin()` (inline in the lifted code) leaves its fast path when a DEST lane of an ADD/SUB/MUL/MADD/MSUB/OPMSUB result
+is not a normal number. A zero is enough -- w of a normal, an unused coordinate -- so the slow path ran about 200,000
+times a frame (1.8 G calls in a 150 s run): four aligned stores, a call per helper, per lane a switch, double
+arithmetic and a C-library `signbit` call.
+
+**Patch 99i** (runtime only; signatures and exports unchanged, so the game DLL and the build id stay):
+`finSlow` first looks at the operands' bits. The class of a slow lane usually follows from them: a product with a zero
+factor, a sum of two zeros, x - x (an exact zero from terms of opposite signs is -0 when rounding down and +0 in every
+other rounding mode), and for MUL / OPMULA two normal factors whose exponents keep the product inside the float range
+(only its sign counts). When every slow lane is of that kind the flags and the result lanes are set without
+arithmetic: 99.9 % of the calls of a fight (536,389,020 of 536,870,912, counted with a temporary build). Everything
+else runs the reference's double operations on the same lanes under the same MXCSR, four lanes at once (SSE2), and the
+reference's compare chain. `stickySlow`: four lanes at once. `fmacExact` / `productStickyExact` stay as the reference.
+`PS2X_VULIFT_FLAGS=ref` = the old functions, `=check` = all versions on every call, differences counted
+(`[vulift-flags]`); `PS2X_VULIFT_FLAGS_FUZZ=<n>` = n random inputs before the game starts.
+`PS2X_VU1_KICK_HASH=<file>`: per vblank the number of XGKICK packets the VU1 has sent, their bytes and a running hash.
+
+**Speed** (three interleaved pairs old exe / new exe, 121 s of fight each, 3.0-3.2 other logical processors busy):
+
+| | game frames/s | frame ms p50 / p90 / p99 | frames > 25 ms | VU1 worker ms per frame p50 / p99 |
+|---|---|---|---|---|
+| before (0821216) | 55.2 / 54.9 / 55.0 | 16.0 / 28.4 / 36.0, 16.1 / 28.4 / 36.0, 16.1 / 28.6 / 36.2 | 13 / 13 / 14 % | 11.2 / 26.9, 11.3 / 26.9, 11.3 / 27.2 |
+| after (99i) | 60.0 / 60.0 / 59.8 | 15.2 / 25.2 / 32.8, 15.2 / 25.1 / 32.7, 15.3 / 25.3 / 33.3 | 10 / 10 / 10 % | 10.2 / 24.3, 10.3 / 24.2, 10.4 / 24.8 |
+
+The worker needs 8-9 % less per frame (p99 9-10 % less) and the fight goes from 55 to 60 game frames a second on the
+stand-in; one frame in ten is still over 25 ms. The same 2 cores unslowed (with the output hash running): 8.2 / 18.5 ms
+-> 7.4 / 17.1 ms. After the patch the flag path is 17.6 % of the worker's samples at 59.5 frames a second instead of
+24.3 % at 55.2 (a third less per frame): what is left is the call from the lifted code, its four stores and the
+short test. Frame = the game thread's time for one frame; the presented pictures were not usable as a measure here
+(48-51 a second before and after in these runs, 55 -> 60 in the two profile runs: the test windows of several agents
+cover each other).
+
+**Same game** (old = exe of 0821216, new = the same tree + 99i, the same game DLL):
+- VU1 output: exe of 0821216 + the hash switch against the new exe, same scripted run, 2 cores unslowed:
+  **9,024 vblanks (5,878 with packets), 8,380,306 XGKICK packets, 7.37 GB: 0 vblanks differ**, same final hash.
+- Full state hash per frame (RDRAM, scratchpad, VU memories, scheduler, devices) of those runs: **9,046 frames, 0 differ**.
+- `PS2X_VULIFT_FLAGS=check` in a fight (reference, short path and four-lane version on every call):
+  **1,845,493,760 calls, 0 differ**, and its 9,046 frame hashes equal the old exe's.
+- `PS2X_VULIFT_FLAGS_FUZZ`: 600 M random inputs on the final code, the four rounding modes in turn, every kind and
+  lane set, normalised operands with many zeros and values at the ends of the float range: 0 differ (1,000 M on the
+  four-lane version alone before). With NaN operands, which no caller passes, the four-lane version can return
+  another NaN sign than the reference (found by a first fuzz without normalised operands); the short path leaves
+  lanes with a NaN or infinity to it.
+- Rollback pairs, old exe against new exe (2 cores each, unslowed): RTT 60 (jitter 2, loss 1 %; host old, joiner new)
+  and RTT 150 (jitter 5, loss 3 %; host new, joiner old): **209 hashes compared per side, 0 mismatches** in both;
+  NETHASH of all four sides against an old/old pair: **856 compared, 0 differ**. (These pairs ran at 53.5 game
+  frames a second with 6 s of waits, the old/old pair too: not looked into.)
+
+Not verified: a real 2-core PC (everything ran on the Ryzen 9 7950X stand-in), the SSE2-only build (the new code uses
+SSE2 intrinsics only; not built), other stages than Laboratory, a slowed pair online, VU0 (same functions, far fewer
+calls). Left for the worker: the lifted code itself (37 % of the samples now; a change there changes the DLL and the
+build id -- e.g. the zero test inline in `vl::fin()` instead of a call, which would remove most of the remaining
+17.6 %), UNPACK (3.7 %), the XGKICK transfer (2.2 %).
+
+Logs and scripts (local): `D:\t4-night\w018\vu1perf-runs` (`trun.py`, `prof.py`, `cmp.py`, `queue1.sh`, `queue2.sh`,
+`queue3.sh`; final exe = `rt_new3`: runs `kh_new3`, `chk_new3`, `t_base7-9` / `t_new7-9`, `pr3_mix*`, profiles `p1_base` / `p4_new3`).
+
+## 2026-11-11 (t4-perf-019): VU1 patch on the beta base, "32 pictures a second", thread priority, POPCNT
+
+Branch `t4-perf-019` = `vu1-perf-018` (67df7d0, on t4-intro-set-018 0821216 = integration-beta-018 a0c2dfd + beta-prep +
+intro setting) + patch 99k. The POPCNT patch of `sse2-probe-018` is renumbered to 99j on `sse2-probe-019`: both
+branches had named a patch 99i (patches apply in name order; `tools/t4_buildid.py` hashes each patch's name and text).
+The VU1 patch keeps 99i. Note: every patch, 99i and 99k too, changes the netplay build id (patches are hashed); the game
+DLL does not change.
+
+**99i on a second stage (Mall, the heavy one: VU1 worker 10.8-12.7 ms a frame unslowed on 2 cores vs ~7.5 on
+Laboratory).** Exe of 0821216 with the hash switch (`rt_kh`) vs 99i (`rt_new3`), 2 cores / 4 logical processors,
+unslowed: VU1 output of 8,640 vblanks (5,833 with packets, 13.5 M packets, 10.5 GB) 0 differ, same final hash; full
+state hash per frame vs the 0821216 exe: 8,757 frames, 0 differ. Rollback pair 0821216 host / 99i joiner on Mall,
+RTT 60 (jitter 2, loss 1 %): 209 hashes per side, 0 mismatches. Timing on the 2-core stand-in (slow_core 48 %, as
+vu1-perf-018), Mall, 121 s of fight, order old / new / new / old:
+
+| exe | game frames/s | frame ms p50 / p90 / p99 | frames > 25 ms | VU1 worker ms p50 / p99 | EE ms p50 |
+|---|---|---|---|---|---|
+| 0821216 | 40.3, 40.4 | 23.9 / 31.0 / 34.7, 24.0 / 30.7 / 32.7 | 36 %, 36 % | 17.0 / 24.9, 17.1 / 24.5 | 20.3, 20.3 |
+| 99i | 44.1, 43.7 | 21.9 / 28.3 / 31.4, 22.4 / 28.4 / 31.4 | 19 %, 20 % | 15.0 / 21.8, 15.3 / 21.9 | 18.9, 19.1 |
+
++9 % on Mall (worker -11 % a frame), but Mall stays far below 60 on this stand-in, where Laboratory now holds 60: the
+stage decides how weak a PC may be.
+
+**"32 pictures a second" (measure-mode runs of several agents): Windows 11, not the presenter's logic.** Windows 11
+ignores a process's `timeBeginPeriod(1)` while its window is fully covered / minimized / invisible (and may use EcoQoS
+for a background process). The offline presenter waits in 1 ms steps for its swap time (2 ms after each vblank); on the
+15.6 ms system tick it showed ~22 pictures a second (gaps of 30 and 107 ms, 38-41 vblanks a second never shown) while
+the game simulated 60. Netplay already opts out (`tekken4_net.cpp`); offline did not. Of the day's 38 offline runs before this branch (vu1-perf-018, sse2-probe-018), 31
+showed 21-29 pictures a second in menus, 1 showed 46 and 6 showed 60, with the same parameters (`t4perf-runs/early.py`): it depends on
+whether the test window was covered. A player whose window is visible gets 60 (clean run with nothing else heavy: 60.0-61
+a second in menus and fight); one whose window is covered, minimized or behind another program gets ~22, which matters
+for window capture / streaming and, through EcoQoS, for a weak PC whose game is not the foreground window.
+
+Patch **99k** (runtime only, `ps2_runtime.cpp`): at window creation the process opts out of power throttling
+(`SetProcessInformation(ProcessPowerThrottling)`, EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, as the netplay and T5DR's
+runtime do); `TEKKEN4_POWER_THROTTLE=1` keeps Windows' default; `[present-config] power_throttling=off|default|failed`.
+Same scripted session, 4 cores / 8 threads, interleaved, the test window as it lay on the screen (35-75 s also under a
+topmost window, `cover.py`):
+
+| run | exe | pictures a second (20 s windows) | vblanks never shown a second |
+|---|---|---|---|
+| `cov_old` 15:11 | 99i, no 99k | 20-36 | 25-42 |
+| `cov_fix` 15:13 | 99k (first build) | 60.0-64.7 | 0-4 |
+| `cov_fix_sw` 16:55 | 99k, `TEKKEN4_POWER_THROTTLE=1` | 21-33 | 27-42 |
+| `cov_fix2` 16:57 | 99k (first build) | 59.9-60.2 | 0-0.2 |
+| `fin_fix2` 17:05 | 99k (final build, the patch on this branch) | 59.9-60.3 | 0-0.2 |
+
+Same game: full state hash per frame of `cov_old` vs `cov_fix`, `cov_fix_sw`, `cov_fix2`, `fin_fix2`: 6,593 frames each,
+0 differ. Rollback pairs: 99i host / 99k joiner RTT 60 (jitter 2, loss 1 %) and 99k (final) host / 99i joiner RTT 150
+(jitter 5, loss 3 %, 818-946 rollbacks a side): 209 hashes per side, 0 mismatches in both. Python suite 197 OK (3
+skipped); the first version edited `ps2_input_latency.cpp`, which `test_pad_bindings` reserves for the pad patch, so the
+call moved to `ps2_runtime.cpp`.
+
+**Thread priority on the 2-core stand-in (not shipped).** Per-thread processor time in a Laboratory fight (2 cores /
+4 logical processors, `slow_core` 48 %, 99i + 99k): GameThread 0.51-0.56 of a processor, GSThread (GL) 0.41-0.44,
+VU1Worker 0.37-0.39, GSFrontWorker 0.18-0.19, two unnamed 0.02-0.11; 1.6-1.7 processors in all of the ~2.3 the stand-in
+leaves. GameThread and VU1Worker run at normal priority (only GSThread is above normal). Set from outside
+(`tweak.py`), two rounds A B C / C B A, 121 s of fight each:
+
+| variant | fps | frame p50 / p99 / max ms | frames > 34 ms | EE p99 | VU1 p99 |
+|---|---|---|---|---|---|
+| A as shipped | 60.0 / 60.0 | 16.0 / 32.0, 31.5 / 105, 55 | 39, 23 | 28.2, 27.7 | 21.8, 21.7 |
+| B GameThread + VU1Worker HIGHEST | 60.0 / 60.0 | 16.0 / 28.6, 28.2 / 224, 227 | 3, 1 | 25.0, 24.3 | 20.3, 20.6 |
+| C B + ideal processors on two cores | 60.0 / 60.0 | 16.0 / 28.5, 28.4 / 46, 37 | 1, 1 | 24.9, 24.8 | 20.3, 20.4 |
+
+p99 -3.5 ms and nearly no frame over 34 ms; the median and fps do not move (99i already holds 60 on this stand-in on
+Laboratory). B had one 225 ms frame at the same place in both runs (frame ~8015) that A and C did not: raising the two
+threads alone can starve something the game waits for. Not implemented: the gain is in the tail only, C needs the
+processor topology (which logical processors share a core), and a starvation risk on a real 2-core PC is not something
+to ship untested. Next step if wanted: C as a runtime change, then the same A/B plus a pair.
+
+**POPCNT (99j): not needed for the beta.** The shipped programs are built with clang-cl, which writes `__popcnt64` as
+shifts and masks: the SSE4.1 program has 4 POPCNT, all inside the C library's CPUID-dispatched routines
+(`outside_dispatch` 0, T5DR `tools/isa_audit.py`). Only an MSVC build would stop on a processor without POPCNT. The
+processors without POPCNT that could run T4 at all (Core 2 Penryn / Yorkfield, Phenom II has POPCNT) are 3-10 times too
+slow per core for 60 fps (`docs/SSE2_PROBE.md`). Keep 99j as source hardening for a later release; it changes the build
+id, so not tonight.
+
+Logs and scripts (local): `D:\t4-night\w018\t4perf-runs` (`trun.py` with `--hook`, `cover.py`, `tweak.py`,
+`threadcpu.py`, `fstat.py`, `early.py`, `q1-q8.sh`), build tree `D:\t4-night\w018\t4perf-bt` (ps2recomp commit
+4f5a3ed = 01..99i + 99k), exes `rt_fix2` (final) / `rt_fix`.

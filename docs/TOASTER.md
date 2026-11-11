@@ -159,3 +159,10 @@ of a re-simulated frame.
 Local harness (not in git, it needs the disc image): `D:\t4-night\w018\toaster-runs` -- `trun.py pair|single`
 (masks, `slow_core`, all heavy slots, peak memory, per-process GPU use), `analyze.py` / `offstat.py` /
 `hashcmp.py`, `calib2/calibration.json`, runs `q_*`.
+
+## 2026-11-11: blocker 1, a first step (branch vu1-perf-018)
+
+Patch 99i makes the VU1 worker's flag path cheaper: on the stand-in (logical processors 16-19) the worker needs
+10.2-10.4 instead of 11.2-11.3 ms a frame (p99 24.2-24.8 instead of 26.9-27.2) and the offline fight runs at 60 instead
+of 55 game frames a second; 10 % of the frames are still over 25 ms (13-14 % before). Same game state and the same VU1 output byte for byte.
+Measurements and proof: [PERF.md](PERF.md) "2026-11-11 (vu1-perf-018)". Not tried on a real old PC.

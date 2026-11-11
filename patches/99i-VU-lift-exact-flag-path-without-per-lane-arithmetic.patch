@@ -1,0 +1,480 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: t5dr <t5dr@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 09:08:33 +0100
+Subject: [PATCH] VU lift: the exact flag path of FMAC results without per-lane
+ arithmetic
+
+Old PCs (vu1-perf-018). The VU1 worker is the frame's critical path on a 2-core PC (docs/TOASTER.md). A sample profile
+of the worker in a fight showed a quarter of its time in vl::finSlow / vl::fmacExact / vl::stickySlow /
+vl::productStickyExact: fin() takes that path whenever a DEST lane of an FMAC result is not a normal number, and a
+zero (w, an unused coordinate) is the usual case, so most ADD/SUB/MUL/MADD/MSUB of a fight (about 200,000 calls a
+frame) went through four aligned stores, a call per helper, a switch and a C-library signbit call per lane.
+
+finSlow now has two steps, both with the reference's results bit for bit:
+- The class of a slow lane usually follows from the operands' bits: a product with a zero factor, a sum of two zeros,
+  x - x (an exact zero from terms of opposite signs is -0 when rounding down and +0 in every other mode), and for MUL /
+  OPMULA two normal factors whose exponents keep the product inside the float range. When every slow lane is of that
+  kind (99.9 % of the calls of a fight) the flags and the result lanes are set without arithmetic.
+- Every other call: the same double operations as fmacExact on the same lanes under the same MXCSR, four lanes at once
+  (SSE2; lanes outside the slow set get zero operands, as they had no arithmetic before), then the reference's compare
+  chain (zero, else above FLT_MAX, else below FLT_MIN).
+stickySlow: four lanes at once. The operands are normalised by every caller (tools/vu/vu_lift.py: vl::nrm / vl::nrmf),
+so no NaN is involved. Signatures and exports are unchanged: the game DLL and the build id stay as they are. fmacExact
+and productStickyExact stay as the reference.
+
+PS2X_VULIFT_FLAGS=ref runs the reference functions, =check runs all versions on every call and counts differences
+("[vulift-flags]" lines). PS2X_VULIFT_FLAGS_FUZZ=<n> compares them on n random inputs before the game starts.
+
+PS2X_VU1_KICK_HASH=<file>: at every vblank one line with the number of XGKICK packets the VU1 has sent, their bytes
+and a running hash of them -- the VU1's output, to compare two builds on the same scripted frames.
+
+No guest state changes: same results bit for bit (docs/PERF.md "vu1-perf-018").
+---
+ ps2xRuntime/src/lib/Kernel/EeScheduler.cpp |   3 +
+ ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp    |  42 +++
+ ps2xRuntime/src/lib/vu/ps2_vu_lift.cpp     | 334 ++++++++++++++++++++-
+ 3 files changed, 377 insertions(+), 2 deletions(-)
+
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 0bf8405..3cf95e8 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -2056,6 +2056,8 @@ void EeScheduler::processDueDeadlines()
+     }
+ }
+ 
++void ps2Vu1KickHashVblank();
++
+ void EeScheduler::processEvent(const EeEvent &event)
+ {
+     switch (event.type)
+@@ -2066,6 +2068,7 @@ void EeScheduler::processEvent(const EeEvent &event)
+     case EeEventType::VBlankStart:
+         // The frame's VU1/GS work is done before the vblank shows it (presenter latch, CSR FIELD, vsync tick).
+         ps2_vu1_async::sync();
++        ps2Vu1KickHashVblank(); // PS2X_VU1_KICK_HASH (ps2_vu1_core.cpp)
+         if (ps2_input_latency::vblankHash())
+         {
+             // The picture scanned out during the frame that ends here (docs/INPUT.md: game frames of lag).
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+index 60c244e..6499b81 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
+@@ -1153,6 +1153,37 @@ namespace
+     thread_local std::vector<uint8_t> g_vuVerifyPackets;
+ }
+ 
++namespace
++{
++    // Tekken 4 port (perf): PS2X_VU1_KICK_HASH=<file> writes, at every vblank, how many XGKICK packets the VU1 has sent
++    // and a running hash of their bytes ("v=<vblank> k=<packets> b=<bytes> h=<hash>"): the VU1's output, to compare two
++    // builds on the same scripted frames. The VU1 runs on one thread at a time and the vblank waits for it first.
++    struct KickHash
++    {
++        std::FILE *file = nullptr;
++        uint64_t vblanks = 0, kicks = 0, bytes = 0, hash = 1469598103934665603ull;
++    };
++    KickHash g_kickHash = []
++    {
++        KickHash k;
++        if (const char *path = std::getenv("PS2X_VU1_KICK_HASH"); path && *path)
++            k.file = std::fopen(path, "w");
++        return k;
++    }();
++}
++
++void ps2Vu1KickHashVblank()
++{
++    KickHash &k = g_kickHash;
++    if (!k.file)
++        return;
++    std::fprintf(k.file, "v=%llu k=%llu b=%llu h=%016llx\n", static_cast<unsigned long long>(k.vblanks++),
++                 static_cast<unsigned long long>(k.kicks), static_cast<unsigned long long>(k.bytes),
++                 static_cast<unsigned long long>(k.hash));
++    if ((k.vblanks & 63u) == 0u)
++        std::fflush(k.file);
++}
++
+ void VU1Interpreter::finishXgkick()
+ {
+     if (!m_xgkick.active)
+@@ -1206,6 +1237,17 @@ void VU1Interpreter::finishXgkick()
+                          m_xgkick.totalBytes, kicks, noKicks);
+         }
+     }
++    if (g_kickHash.file && m_unit == Unit::VU1)
++    {
++        KickHash &k = g_kickHash;
++        uint64_t h = (k.hash ^ m_xgkick.totalBytes) * 1099511628211ull;
++        const uint8_t *bytes = m_xgkick.packet.data();
++        for (uint32_t i = 0; i < m_xgkick.totalBytes; ++i)
++            h = (h ^ bytes[i]) * 1099511628211ull;
++        k.hash = h;
++        ++k.kicks;
++        k.bytes += m_xgkick.totalBytes;
++    }
+     if (m_activeMemory)
+         m_activeMemory->submitGifPacket(GifPathId::Path1, m_xgkick.packet.data(), m_xgkick.totalBytes);
+     else if (m_activeGs)
+diff --git a/ps2xRuntime/src/lib/vu/ps2_vu_lift.cpp b/ps2xRuntime/src/lib/vu/ps2_vu_lift.cpp
+index bb47dba..eb98d76 100644
+--- a/ps2xRuntime/src/lib/vu/ps2_vu_lift.cpp
++++ b/ps2xRuntime/src/lib/vu/ps2_vu_lift.cpp
+@@ -107,7 +107,7 @@ namespace vl
+         return extra;
+     }
+ 
+-    VL_NOINLINE uint32_t finSlow(int kind, __m128 *r, const __m128 *a, const __m128 *b, const __m128 *acc, int m, int fast)
++    static uint32_t finSlowReference(int kind, __m128 *r, const __m128 *a, const __m128 *b, const __m128 *acc, int m, int fast)
+     {
+         alignas(16) float rr[4], aa[4], bb[4], cc[4];
+         _mm_store_ps(rr, *r);
+@@ -120,7 +120,7 @@ namespace vl
+         *r = _mm_load_ps(rr);
+         return lf;
+     }
+-    VL_NOINLINE uint32_t stickySlow(const __m128 *a, const __m128 *b, const __m128 *p, int m, int fast)
++    static uint32_t stickySlowReference(const __m128 *a, const __m128 *b, const __m128 *p, int m, int fast)
+     {
+         alignas(16) float aa[4], bb[4], pp[4];
+         _mm_store_ps(aa, *a);
+@@ -128,6 +128,336 @@ namespace vl
+         _mm_store_ps(pp, *p);
+         return ((_mm_movemask_ps(*p) & fast & m) ? 0x2u : 0u) | productStickyExact(aa, bb, pp, m & ~fast);
+     }
++    // finSlow / stickySlow run for most FMAC results of a fight (a zero in any DEST lane, such as w or an unused
++    // coordinate, fails fin()'s fast check). The versions below compute what fmacExact / productStickyExact compute,
++    // with the same double operations on the same lanes under the same MXCSR, for all four lanes at once and without
++    // the per-lane calls: lanes outside the slow set get zero operands (no arithmetic of their own, as before), the
++    // classification is the reference's compare chain (zero, else above FLT_MAX, else below FLT_MIN; a NaN matches
++    // none). The operands a, b and acc are normalised by every caller (signed zero or a normal number: no NaN, no
++    // infinity), so no result is a NaN; r and p are any bits. SSE2 only. PS2X_VULIFT_FLAGS=ref: the reference functions;
++    // =check: both, compared bit for bit on every call.
++    namespace
++    {
++        const int g_flagsMode = []
++        {
++            const char *e = std::getenv("PS2X_VULIFT_FLAGS");
++            return !e ? 0 : std::strcmp(e, "ref") == 0 ? 1 : std::strcmp(e, "check") == 0 ? 2 : 0;
++        }();
++        std::atomic<uint64_t> g_flagsChecked{0}, g_flagsDiffer{0};
++
++#define VL_LANES(x) {(x) & 1 ? ~0u : 0u, (x) & 2 ? ~0u : 0u, (x) & 4 ? ~0u : 0u, (x) & 8 ? ~0u : 0u}
++        alignas(16) const uint32_t kLaneMask[16][4] = {VL_LANES(0), VL_LANES(1), VL_LANES(2), VL_LANES(3), VL_LANES(4), VL_LANES(5),
++                                                       VL_LANES(6), VL_LANES(7), VL_LANES(8), VL_LANES(9), VL_LANES(10), VL_LANES(11),
++                                                       VL_LANES(12), VL_LANES(13), VL_LANES(14), VL_LANES(15)};
++#undef VL_LANES
++        // lane set -> bit 0 of each lane's 4-bit flag group (lane k at bits 4k)
++        constexpr uint32_t kSpread[16] = {0x0000u, 0x0001u, 0x0010u, 0x0011u, 0x0100u, 0x0101u, 0x0110u, 0x0111u,
++                                          0x1000u, 0x1001u, 0x1010u, 0x1011u, 0x1100u, 0x1101u, 0x1110u, 0x1111u};
++
++        VL_INLINE __m128 laneMask(int lanes) { return _mm_load_ps(reinterpret_cast<const float *>(kLaneMask[lanes & 15])); }
++
++        struct ExactClass
++        {
++            int negative, zero, over, under; // lane sets; under excludes zero (the reference's else-if order)
++        };
++        // signbit / == 0 / > FLT_MAX / < FLT_MIN of the magnitude, for the four doubles (lo = lanes 0-1, hi = 2-3)
++        VL_INLINE ExactClass classify(__m128d lo, __m128d hi)
++        {
++            const __m128d signBit = _mm_castsi128_pd(_mm_set1_epi64x(static_cast<long long>(0x8000000000000000ull)));
++            const __m128d magLo = _mm_andnot_pd(signBit, lo), magHi = _mm_andnot_pd(signBit, hi);
++            const __m128d zero = _mm_setzero_pd();
++            const __m128d fltMax = _mm_set1_pd(static_cast<double>(FLT_MAX)), fltMin = _mm_set1_pd(static_cast<double>(FLT_MIN));
++            ExactClass c;
++            c.negative = _mm_movemask_pd(lo) | (_mm_movemask_pd(hi) << 2);
++            c.zero = _mm_movemask_pd(_mm_cmpeq_pd(magLo, zero)) | (_mm_movemask_pd(_mm_cmpeq_pd(magHi, zero)) << 2);
++            c.over = _mm_movemask_pd(_mm_cmpgt_pd(magLo, fltMax)) | (_mm_movemask_pd(_mm_cmpgt_pd(magHi, fltMax)) << 2);
++            c.under = (_mm_movemask_pd(_mm_cmplt_pd(magLo, fltMin)) | (_mm_movemask_pd(_mm_cmplt_pd(magHi, fltMin)) << 2)) & ~c.zero;
++            return c;
++        }
++
++        VL_NOINLINE uint32_t finSlowGeneral(int kind, __m128 *r, const __m128 *a, const __m128 *b, const __m128 *acc, int m, int fast)
++        {
++            const int slow = m & ~fast & 15; // the lanes fmacExact works on
++            // OPMSUB / OPMULA: w is +0 without arithmetic
++            const bool wZero = (kind == kOpmsub || kind == kOpmula) && (slow & 8) != 0;
++            const __m128 sel = laneMask(wZero ? slow & 7 : slow);
++            const __m128 va = _mm_and_ps(*a, sel), vb = _mm_and_ps(*b, sel), vc = _mm_and_ps(*acc, sel);
++            const __m128d aLo = _mm_cvtps_pd(va), aHi = _mm_cvtps_pd(_mm_movehl_ps(va, va));
++            const __m128d bLo = _mm_cvtps_pd(vb), bHi = _mm_cvtps_pd(_mm_movehl_ps(vb, vb));
++            __m128d lo, hi;
++            switch (kind)
++            {
++            case kAdd:
++                lo = _mm_add_pd(aLo, bLo);
++                hi = _mm_add_pd(aHi, bHi);
++                break;
++            case kSub:
++                lo = _mm_sub_pd(aLo, bLo);
++                hi = _mm_sub_pd(aHi, bHi);
++                break;
++            case kMul:
++            case kOpmula:
++                lo = _mm_mul_pd(aLo, bLo);
++                hi = _mm_mul_pd(aHi, bHi);
++                break;
++            case kMadd:
++                lo = _mm_add_pd(_mm_cvtps_pd(vc), _mm_mul_pd(aLo, bLo));
++                hi = _mm_add_pd(_mm_cvtps_pd(_mm_movehl_ps(vc, vc)), _mm_mul_pd(aHi, bHi));
++                break;
++            case kMsub:
++            case kOpmsub:
++                lo = _mm_sub_pd(_mm_cvtps_pd(vc), _mm_mul_pd(aLo, bLo));
++                hi = _mm_sub_pd(_mm_cvtps_pd(_mm_movehl_ps(vc, vc)), _mm_mul_pd(aHi, bHi));
++                break;
++            default:
++                lo = hi = _mm_setzero_pd();
++                break;
++            }
++            if (wZero)
++                hi = _mm_unpacklo_pd(hi, _mm_setzero_pd());
++            const ExactClass c = classify(lo, hi);
++            const int negative = c.negative & slow, zero = c.zero & slow, over = c.over & slow, under = c.under & slow;
++            const int fastNegative = _mm_movemask_ps(*r) & fast & m & 15;
++            // r: signed zero where the exact value is zero or below FLT_MIN, signed FLT_MAX above FLT_MAX
++            const __m128 signBits = _mm_and_ps(laneMask(negative), _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(0x80000000u))));
++            const __m128 maxBits = _mm_and_ps(laneMask(over), _mm_castsi128_ps(_mm_set1_epi32(0x7F7FFFFF)));
++            const __m128 replace = laneMask(zero | over | under);
++            *r = _mm_or_ps(_mm_andnot_ps(replace, *r), _mm_and_ps(replace, _mm_or_ps(signBits, maxBits)));
++            return kSpread[negative | fastNegative] * 0x2u | kSpread[zero] * 0x1u | kSpread[over] * 0x8u | kSpread[under] * 0x5u;
++        }
++
++       // Most calls have only slow lanes whose class follows from the operands' bits, without arithmetic:
++        // - a product with a zero factor is a zero with the factors' signs xor-ed; two zeros of one sign add to that zero;
++        // - an exact zero from terms of opposite signs (zeros, or x - x) is -0 when rounding down and +0 in every other
++        //   rounding mode (IEEE 754; the reference's double arithmetic follows the same MXCSR);
++        // - MUL / OPMULA: two normal factors whose biased exponents add to 128..379 have FLT_MIN <= |a * b| < 2^127: the
++        //   lane is neither zero nor out of range, only its sign counts and the result lane stays.
++        // Zero = all bits but the sign clear. A lane with an infinity or a NaN factor (no caller passes one) and every
++        // lane not listed here send the call to finSlowGeneral.
++        VL_INLINE uint32_t finSlowFast(int kind, __m128 *r, const __m128 *a, const __m128 *b, const __m128 *acc, int m, int fast)
++        {
++            const int slow = m & ~fast & 15;
++            const __m128i magnitude = _mm_set1_epi32(0x7FFFFFFF), exponent = _mm_set1_epi32(0x7F800000);
++            const __m128i signBit = _mm_set1_epi32(static_cast<int>(0x80000000u)), w = _mm_setr_epi32(0, 0, 0, -1);
++            const __m128i ai = _mm_castps_si128(*a), bi = _mm_castps_si128(*b);
++            const __m128i aZero = _mm_cmpeq_epi32(_mm_and_si128(ai, magnitude), _mm_setzero_si128());
++            const __m128i bZero = _mm_cmpeq_epi32(_mm_and_si128(bi, magnitude), _mm_setzero_si128());
++            const __m128i special = _mm_or_si128(_mm_cmpeq_epi32(_mm_and_si128(ai, exponent), exponent),
++                                                 _mm_cmpeq_epi32(_mm_and_si128(bi, exponent), exponent));
++            const __m128i signsDiffer = _mm_srai_epi32(_mm_xor_si128(ai, bi), 31);
++            // per lane, all bits: zero = the exact value is a zero, mixed = ... whose sign is the rounding mode's,
++            // plain = neither zero nor out of range; sign: bit 31
++            __m128i zero, mixed, sign, plain = _mm_setzero_si128();
++            switch (kind)
++            {
++            case kAdd:
++                mixed = _mm_andnot_si128(special, _mm_cmpeq_epi32(ai, _mm_xor_si128(bi, signBit))); // a == -b
++                zero = _mm_or_si128(mixed, _mm_andnot_si128(signsDiffer, _mm_and_si128(aZero, bZero)));
++                sign = ai;
++                break;
++            case kSub:
++                mixed = _mm_andnot_si128(special, _mm_cmpeq_epi32(ai, bi)); // a == b
++                zero = _mm_or_si128(mixed, _mm_and_si128(signsDiffer, _mm_and_si128(aZero, bZero)));
++                sign = ai;
++                break;
++            case kMul:
++            case kOpmula:
++            {
++                const __m128i ea = _mm_srli_epi32(_mm_and_si128(ai, exponent), 23), eb = _mm_srli_epi32(_mm_and_si128(bi, exponent), 23);
++                const __m128i sum = _mm_add_epi32(ea, eb);
++                const __m128i inRange = _mm_and_si128(_mm_cmpgt_epi32(sum, _mm_set1_epi32(127)), _mm_cmpgt_epi32(_mm_set1_epi32(380), sum));
++                const __m128i notNormal = _mm_or_si128(special, _mm_or_si128(_mm_cmpeq_epi32(ea, _mm_setzero_si128()),
++                                                                             _mm_cmpeq_epi32(eb, _mm_setzero_si128())));
++                plain = _mm_andnot_si128(notNormal, inRange);
++                zero = _mm_andnot_si128(special, _mm_or_si128(aZero, bZero));
++                mixed = _mm_setzero_si128();
++                sign = _mm_xor_si128(ai, bi);
++                if (kind == kOpmula) // w: +0 without arithmetic
++                {
++                    zero = _mm_or_si128(zero, w);
++                    sign = _mm_andnot_si128(w, sign);
++                }
++                break;
++            }
++            case kMadd:  // acc + a * b
++            case kMsub:  // acc - a * b
++            case kOpmsub:
++            {
++                const __m128i ci = _mm_castps_si128(*acc);
++                const __m128i cZero = _mm_cmpeq_epi32(_mm_and_si128(ci, magnitude), _mm_setzero_si128());
++                const __m128i productSignDiffers = _mm_srai_epi32(_mm_xor_si128(_mm_xor_si128(ai, bi), ci), 31);
++                zero = _mm_andnot_si128(special, _mm_and_si128(_mm_or_si128(aZero, bZero), cZero)); // a zero and a zero product
++                mixed = kind == kMadd ? _mm_and_si128(productSignDiffers, zero) : _mm_andnot_si128(productSignDiffers, zero);
++                sign = ci;
++                if (kind == kOpmsub) // w: +0 without arithmetic
++                {
++                    zero = _mm_or_si128(zero, w);
++                    mixed = _mm_andnot_si128(w, mixed);
++                    sign = _mm_andnot_si128(w, sign);
++                }
++                break;
++            }
++            default:
++                return finSlowGeneral(kind, r, a, b, acc, m, fast);
++            }
++            const int zeroSet = _mm_movemask_ps(_mm_castsi128_ps(zero)) & slow;
++            if (((zeroSet | _mm_movemask_ps(_mm_castsi128_ps(plain))) & slow) != slow)
++                return finSlowGeneral(kind, r, a, b, acc, m, fast);
++            if (_mm_movemask_ps(_mm_castsi128_ps(mixed)) & zeroSet)
++                sign = (_mm_getcsr() & 0x6000u) == 0x2000u ? _mm_or_si128(sign, mixed) : _mm_andnot_si128(mixed, sign);
++            const int negative = _mm_movemask_ps(_mm_castsi128_ps(sign)) & slow;
++            const int fastNegative = _mm_movemask_ps(*r) & fast & m & 15;
++            const __m128 replace = laneMask(zeroSet);
++            const __m128 zeros = _mm_castsi128_ps(_mm_and_si128(sign, signBit));
++            *r = _mm_or_ps(_mm_andnot_ps(replace, *r), _mm_and_ps(replace, zeros));
++            return kSpread[negative | fastNegative] * 0x2u | kSpread[zeroSet];
++        }
++
++        VL_INLINE uint32_t stickySlowFast(const __m128 *a, const __m128 *b, const __m128 *p, int m, int fast)
++        {
++            const int slow = m & ~fast & 15; // the lanes productStickyExact works on
++            const __m128i magnitude = _mm_set1_epi32(0x7FFFFFFF);
++            const __m128i ai = _mm_castps_si128(*a), bi = _mm_castps_si128(*b);
++            const __m128i anyZero = _mm_or_si128(_mm_cmpeq_epi32(_mm_and_si128(ai, magnitude), _mm_setzero_si128()),
++                                                 _mm_cmpeq_epi32(_mm_and_si128(bi, magnitude), _mm_setzero_si128()));
++            const int zeroOperand = _mm_movemask_ps(_mm_castsi128_ps(anyZero)) & slow;
++            const int signsDiffer = _mm_movemask_ps(_mm_xor_ps(*a, *b));
++            uint32_t extra = (_mm_movemask_ps(*p) & fast & m & 15) ? 0x2u : 0u;
++            if (zeroOperand)
++                extra |= (signsDiffer & zeroOperand) ? 0x3u : 0x1u;
++            const int product = slow & ~zeroOperand;
++            if (product)
++            {
++                const __m128 sel = laneMask(product);
++                const __m128 va = _mm_and_ps(*a, sel), vb = _mm_and_ps(*b, sel);
++                const __m128d lo = _mm_mul_pd(_mm_cvtps_pd(va), _mm_cvtps_pd(vb));
++                const __m128d hi = _mm_mul_pd(_mm_cvtps_pd(_mm_movehl_ps(va, va)), _mm_cvtps_pd(_mm_movehl_ps(vb, vb)));
++                const ExactClass c = classify(lo, hi);
++                extra |= ((c.negative & product) ? 0x2u : 0u) | ((c.zero & product) ? 0x1u : 0u) | ((c.over & product) ? 0x8u : 0u) |
++                         ((c.under & product) ? 0x5u : 0u);
++            }
++            return extra;
++        }
++
++        VL_NOINLINE void flagsDiffer(const char *what, int kind, int m, int fast, uint32_t want, uint32_t got)
++        {
++            if (g_flagsDiffer.fetch_add(1) < 20u)
++                std::fprintf(stderr, "[vulift-flags] %s kind %d m %x fast %x: reference %x, new %x\n", what, kind, m, fast, want, got);
++        }
++        VL_NOINLINE void flagsChecked()
++        {
++            const uint64_t n = g_flagsChecked.fetch_add(1) + 1u;
++            if ((n & ((1ull << 24) - 1u)) == 0u)
++                std::fprintf(stderr, "[vulift-flags] %llu calls checked, %llu differ\n", static_cast<unsigned long long>(n),
++                             static_cast<unsigned long long>(g_flagsDiffer.load()));
++        }
++    }
++
++    // PS2X_VULIFT_FLAGS=ref / check
++    static VL_NOINLINE uint32_t finSlowChecked(int kind, __m128 *r, const __m128 *a, const __m128 *b, const __m128 *acc, int m, int fast)
++    {
++        if (g_flagsMode == 1)
++            return finSlowReference(kind, r, a, b, acc, m, fast);
++        __m128 fastR = *r, generalR = *r;
++        const uint32_t got = finSlowFast(kind, &fastR, a, b, acc, m, fast);
++        const uint32_t general = finSlowGeneral(kind, &generalR, a, b, acc, m, fast);
++        const uint32_t want = finSlowReference(kind, r, a, b, acc, m, fast);
++        if (got != want || std::memcmp(&fastR, r, sizeof fastR) != 0)
++            flagsDiffer("fin", kind, m, fast, want, got);
++        if (general != want || std::memcmp(&generalR, r, sizeof generalR) != 0)
++            flagsDiffer("fin (general)", kind, m, fast, want, general);
++        flagsChecked();
++        return want;
++    }
++
++    VL_NOINLINE uint32_t finSlow(int kind, __m128 *r, const __m128 *a, const __m128 *b, const __m128 *acc, int m, int fast)
++    {
++        if (g_flagsMode != 0)
++            return finSlowChecked(kind, r, a, b, acc, m, fast);
++        return finSlowFast(kind, r, a, b, acc, m, fast);
++    }
++
++    // PS2X_VULIFT_FLAGS_FUZZ=<n>: n random inputs (normalised operands as the callers pass them, special values, every
++    // kind and lane set, the four rounding modes in turn) through all versions before the game starts; one result line.
++    static void flagsFuzz(uint64_t n)
++    {
++        static const uint32_t special[] = {0u, 0x80000000u, 0x00800000u, 0x80800000u, 0x7F7FFFFFu, 0xFF7FFFFFu, 0x7F800000u,
++                                           0xFF800000u, 0x7FC00000u, 0x7FA00000u, 0x00000001u, 0x807FFFFFu, 0x3F800000u,
++                                           0xBF800000u, 0x7F000000u, 0x00FFFFFFu, 0x01000000u, 0x0C000000u, 0x7E800000u};
++        uint64_t x = 0x9E3779B97F4A7C15ull, differ = 0;
++        const auto next = [&x]
++        {
++            x ^= x << 13;
++            x ^= x >> 7;
++            x ^= x << 17;
++            return x;
++        };
++        const auto word = [&]() -> uint32_t
++        {
++            const uint64_t v = next();
++            const uint32_t pick = static_cast<uint32_t>(v >> 60);
++            if (pick < 4u) // signed zeros: most real calls
++                return (v >> 32) & 1u ? 0x80000000u : 0u;
++            if (pick < 7u)
++                return special[(v >> 32) % (sizeof special / sizeof special[0])];
++            if (pick < 9u) // near the float range's ends
++            {
++                const uint32_t e = static_cast<uint32_t>((v >> 44) & 31u);
++                return (static_cast<uint32_t>(v) & 0x807FFFFFu) | ((((v >> 40) & 1u) ? e : 0xFEu - e) << 23);
++            }
++            return static_cast<uint32_t>(v);
++        };
++        const auto vec = [&]
++        {
++            alignas(16) uint32_t w[4] = {word(), word(), word(), word()};
++            return _mm_load_ps(reinterpret_cast<const float *>(w));
++        };
++        const unsigned csr = _mm_getcsr();
++        for (uint64_t i = 0; i < n; ++i)
++        {
++            _mm_setcsr((csr & ~0x6000u) | (static_cast<unsigned>(i & 3u) << 13)); // nearest, down, up, toward zero
++            const __m128 a = nrm(vec()), b = (next() & 7u) == 0u ? _mm_xor_ps(a, _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(0x80000000u)))) : nrm(vec());
++            const __m128 acc = (next() & 7u) == 0u ? nrm(_mm_mul_ps(a, b)) : nrm(vec()), r = vec();
++            const uint64_t v = next();
++            const int kind = static_cast<int>(v % 7u), m = static_cast<int>((v >> 8) & 15u), fast = static_cast<int>((v >> 12) & 15u);
++            __m128 r1 = r, r2 = r;
++            __m128 r3 = r;
++            const uint32_t f1 = finSlowReference(kind, &r1, &a, &b, &acc, m, fast), f2 = finSlowFast(kind, &r2, &a, &b, &acc, m, fast);
++            if (finSlowGeneral(kind, &r3, &a, &b, &acc, m, fast) != f1 || std::memcmp(&r1, &r3, sizeof r1) != 0)
++                r2 = _mm_castsi128_ps(_mm_xor_si128(_mm_castps_si128(r1), _mm_set1_epi32(1))); // counts as a difference below
++            const uint32_t s1 = stickySlowReference(&a, &b, &r, m, fast), s2 = stickySlowFast(&a, &b, &r, m, fast);
++            if ((f1 != f2 || s1 != s2 || std::memcmp(&r1, &r2, sizeof r1) != 0) && differ++ < 10u)
++                std::fprintf(stderr, "[vulift-flags] fuzz %llu: kind %d m %x fast %x fin %x/%x sticky %x/%x\n",
++                             static_cast<unsigned long long>(i), kind, m, fast, f1, f2, s1, s2);
++        }
++        _mm_setcsr(csr);
++        std::fprintf(stderr, "[vulift-flags] fuzz: %llu inputs, %llu differ\n", static_cast<unsigned long long>(n),
++                     static_cast<unsigned long long>(differ));
++    }
++    namespace
++    {
++        const bool g_flagsFuzzed = []
++        {
++            if (const char *e = std::getenv("PS2X_VULIFT_FLAGS_FUZZ"))
++                flagsFuzz(std::strtoull(e, nullptr, 10));
++            return true;
++        }();
++    }
++
++    VL_NOINLINE uint32_t stickySlow(const __m128 *a, const __m128 *b, const __m128 *p, int m, int fast)
++    {
++        if (g_flagsMode == 0)
++            return stickySlowFast(a, b, p, m, fast);
++        const uint32_t want = stickySlowReference(a, b, p, m, fast);
++        if (g_flagsMode == 2)
++        {
++            const uint32_t got = stickySlowFast(a, b, p, m, fast);
++            if (got != want)
++                flagsDiffer("sticky", -1, m, fast, want, got);
++            flagsChecked();
++        }
++        return want;
++    }
+     float eatan(float v) { return ps2VuEatan(v); }
+     float esin(float v) { return ps2VuEsin(v); }
+     float eexp(float v) { return ps2VuEexp(v); }
+-- 
+2.55.0.windows.3
+
