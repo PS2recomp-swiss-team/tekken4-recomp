@@ -1,3 +1,12 @@
+## 2026-11-11: VU1 worker, flag path (branch vu1-perf-018, patch 99i)
+
+The VU1 worker spent a quarter of its time in the exact flag path of the lifted VU code (`vl::finSlow` and its
+helpers, about 200,000 calls a frame). Patch 99i answers 99.9 % of them from the operands' bits, without arithmetic, and
+the rest four lanes at once. 2-core stand-in: worker 11.2-11.3 -> 10.2-10.4 ms a frame, fight 55 -> 60 game frames a
+second. Same VU1 output (9,024 vblanks, 8.4 M packets) and state hash (9,046 frames), 1.8 G calls checked
+against the old functions, old-vs-new rollback pairs at RTT 60 and 150 with 0 mismatches. Runtime only: game DLL and
+build id unchanged. Not tried on a real old PC. Details: `docs/PERF.md` "2026-11-11 (vu1-perf-018)".
+
 ## 2026-11-10: HON-MARU stage (branch honmaru-018)
 
 The US build has the stage (stage id 16, own name, card picture and music; the game unlocks it when TEKKEN FORCE is

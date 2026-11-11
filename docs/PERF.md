@@ -435,3 +435,77 @@ same game (0 hash mismatches, NETHASH equal to integ-015). `TEKKEN4_NET_EARLY_MS
 
 See [TOASTER.md](TOASTER.md): fights 52 fps offline, 50-55 fps online on the stand-in (VU1 worker 12.6 ms a frame), 60 fps on
 the same 2 cores unslowed; 0 hash mismatches; patch 99h (no OpenGL 4.3: a message instead of a black window).
+
+## 2026-11-11 (vu1-perf-018): the VU1 worker's flag path (patch 99i)
+
+Branch `vu1-perf-018` (on t4-intro-set-018 0821216). Target: blocker 1 of [TOASTER.md](TOASTER.md), the VU1 worker on a
+2-core PC. Stand-in as there, on logical processors 16-19: 2 cores with SMT, `slow_core` 48 % of every 4 ms, BelowNormal,
+"Low" preset, sound on, Laboratory, Kazuya vs Paul, offline VS in measure mode, fight window = frames 3000 on. All three
+heavy slots held for every timing run.
+
+**Where the worker's time went** (T5DR `tools/thread_sampler.py`, 2,000 samples a second for 40 s of the fight, thread
+`VU1Worker`, exe with its PDB; 30 % of the samples are the worker waiting or switched out):
+
+| share of samples | what | where |
+|---|---|---|
+| 31.5 % | the lifted microprograms themselves | `ps2_game.dll` (built on the player's PC from `tools/vu/vu_lift.py`) |
+| 24.3 % | the exact flag path of FMAC results: `vl::fmacExact` 9.4, `vl::finSlow` 7.6, `vl::productStickyExact` 3.6, `vl::stickySlow` 1.8, C library `_ldsign` / `signbit` 2.0 | `ps2xRuntime/src/lib/vu/ps2_vu_lift.cpp`: fmacExact line 35, productStickyExact 81, finSlow 110, stickySlow 123 |
+| 3.1 % | VIF1 UNPACK into VU1 memory | `ps2_vif1_interpreter.cpp:434` `applyVif1Unpack` |
+| 2.0 % | the XGKICK transfer | `ps2_vu1_core.cpp:1038` `progressXgkick` |
+
+`vl::fin()` (inline in the lifted code) leaves its fast path when a DEST lane of an ADD/SUB/MUL/MADD/MSUB/OPMSUB result
+is not a normal number. A zero is enough -- w of a normal, an unused coordinate -- so the slow path ran about 200,000
+times a frame (1.8 G calls in a 150 s run): four aligned stores, a call per helper, per lane a switch, double
+arithmetic and a C-library `signbit` call.
+
+**Patch 99i** (runtime only; signatures and exports unchanged, so the game DLL and the build id stay):
+`finSlow` first looks at the operands' bits. The class of a slow lane usually follows from them: a product with a zero
+factor, a sum of two zeros, x - x (an exact zero from terms of opposite signs is -0 when rounding down and +0 in every
+other rounding mode), and for MUL / OPMULA two normal factors whose exponents keep the product inside the float range
+(only its sign counts). When every slow lane is of that kind the flags and the result lanes are set without
+arithmetic: 99.9 % of the calls of a fight (536,389,020 of 536,870,912, counted with a temporary build). Everything
+else runs the reference's double operations on the same lanes under the same MXCSR, four lanes at once (SSE2), and the
+reference's compare chain. `stickySlow`: four lanes at once. `fmacExact` / `productStickyExact` stay as the reference.
+`PS2X_VULIFT_FLAGS=ref` = the old functions, `=check` = all versions on every call, differences counted
+(`[vulift-flags]`); `PS2X_VULIFT_FLAGS_FUZZ=<n>` = n random inputs before the game starts.
+`PS2X_VU1_KICK_HASH=<file>`: per vblank the number of XGKICK packets the VU1 has sent, their bytes and a running hash.
+
+**Speed** (three interleaved pairs old exe / new exe, 121 s of fight each, 3.0-3.2 other logical processors busy):
+
+| | game frames/s | frame ms p50 / p90 / p99 | frames > 25 ms | VU1 worker ms per frame p50 / p99 |
+|---|---|---|---|---|
+| before (0821216) | 55.2 / 54.9 / 55.0 | 16.0 / 28.4 / 36.0, 16.1 / 28.4 / 36.0, 16.1 / 28.6 / 36.2 | 13 / 13 / 14 % | 11.2 / 26.9, 11.3 / 26.9, 11.3 / 27.2 |
+| after (99i) | 60.0 / 60.0 / 59.8 | 15.2 / 25.2 / 32.8, 15.2 / 25.1 / 32.7, 15.3 / 25.3 / 33.3 | 10 / 10 / 10 % | 10.2 / 24.3, 10.3 / 24.2, 10.4 / 24.8 |
+
+The worker needs 8-9 % less per frame (p99 9-10 % less) and the fight goes from 55 to 60 game frames a second on the
+stand-in; one frame in ten is still over 25 ms. The same 2 cores unslowed (with the output hash running): 8.2 / 18.5 ms
+-> 7.4 / 17.1 ms. After the patch the flag path is 17.6 % of the worker's samples at 59.5 frames a second instead of
+24.3 % at 55.2 (a third less per frame): what is left is the call from the lifted code, its four stores and the
+short test. Frame = the game thread's time for one frame; the presented pictures were not usable as a measure here
+(48-51 a second before and after in these runs, 55 -> 60 in the two profile runs: the test windows of several agents
+cover each other).
+
+**Same game** (old = exe of 0821216, new = the same tree + 99i, the same game DLL):
+- VU1 output: exe of 0821216 + the hash switch against the new exe, same scripted run, 2 cores unslowed:
+  **9,024 vblanks (5,878 with packets), 8,380,306 XGKICK packets, 7.37 GB: 0 vblanks differ**, same final hash.
+- Full state hash per frame (RDRAM, scratchpad, VU memories, scheduler, devices) of those runs: **9,046 frames, 0 differ**.
+- `PS2X_VULIFT_FLAGS=check` in a fight (reference, short path and four-lane version on every call):
+  **1,845,493,760 calls, 0 differ**, and its 9,046 frame hashes equal the old exe's.
+- `PS2X_VULIFT_FLAGS_FUZZ`: 600 M random inputs on the final code, the four rounding modes in turn, every kind and
+  lane set, normalised operands with many zeros and values at the ends of the float range: 0 differ (1,000 M on the
+  four-lane version alone before). With NaN operands, which no caller passes, the four-lane version can return
+  another NaN sign than the reference (found by a first fuzz without normalised operands); the short path leaves
+  lanes with a NaN or infinity to it.
+- Rollback pairs, old exe against new exe (2 cores each, unslowed): RTT 60 (jitter 2, loss 1 %; host old, joiner new)
+  and RTT 150 (jitter 5, loss 3 %; host new, joiner old): **209 hashes compared per side, 0 mismatches** in both;
+  NETHASH of all four sides against an old/old pair: **856 compared, 0 differ**. (These pairs ran at 53.5 game
+  frames a second with 6 s of waits, the old/old pair too: not looked into.)
+
+Not verified: a real 2-core PC (everything ran on the Ryzen 9 7950X stand-in), the SSE2-only build (the new code uses
+SSE2 intrinsics only; not built), other stages than Laboratory, a slowed pair online, VU0 (same functions, far fewer
+calls). Left for the worker: the lifted code itself (37 % of the samples now; a change there changes the DLL and the
+build id -- e.g. the zero test inline in `vl::fin()` instead of a call, which would remove most of the remaining
+17.6 %), UNPACK (3.7 %), the XGKICK transfer (2.2 %).
+
+Logs and scripts (local): `D:\t4-night\w018\vu1perf-runs` (`trun.py`, `prof.py`, `cmp.py`, `queue1.sh`, `queue2.sh`,
+`queue3.sh`; final exe = `rt_new3`: runs `kh_new3`, `chk_new3`, `t_base7-9` / `t_new7-9`, `pr3_mix*`, profiles `p1_base` / `p4_new3`).
