@@ -23,7 +23,10 @@ calm version, stay on 0.1.4.
 
 #### Known problems
 
-- **The intro's music starts before the intro video.** Sound and picture of the intro are not in sync.
+- **The intro opens with about 2 seconds of black while its music already plays.** That is how the movie on the disc
+  is made (1.77 s of black pictures, the sound track at full level from the start); the game starts sound and
+  picture together. `TEKKEN4_MOVIE_AUDIO_DELAY_MS=1770` holds the sound until the first scene (in OpenRecomp-FGC
+  0.1.7: Tekken 4 settings > Delay intro sound).
 - **Online, one side can stall.** One player can get seconds of waiting while the other runs fine. We have seen
   this with two games on one PC; whether it happens between two real PCs is what this beta should show.
 - **Loading pauses.** Short pauses at startup and after character select. A game that stays stuck is a bug:

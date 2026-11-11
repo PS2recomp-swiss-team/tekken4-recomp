@@ -7,8 +7,8 @@ The owner's two-PC test is still pending in the evidence available here.
 
 ## Reported issues
 
-* **The intro's music starts before the intro video.** The music is heard
-  about 2 seconds before the first scene. The movie on the disc opens with
+* **The intro opens with about 2 seconds of black while its music already
+  plays.** The music is heard about 2 seconds before the first scene. The movie on the disc opens with
   1.77 s of black pictures and a fade-in while its sound track is at full
   level from the start; the game starts sound and picture together
   (docs/MOVIE_AUDIO.md, "Intro: the music is heard before the picture").

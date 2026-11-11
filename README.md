@@ -22,7 +22,8 @@ server where one is set up; that server is not part of this release). The game d
 firewall: both players need a UDP port the other can reach.
 
 Known problems (the same list as in the release notes, details in [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md)):
-the intro's music starts before the intro video; online, one side can stall (seen with two games on one PC, not yet
+the intro opens with about 2 seconds of black while its music already plays (that is how the movie on the disc is
+made; `TEKKEN4_MOVIE_AUDIO_DELAY_MS=1770` shifts the sound); online, one side can stall (seen with two games on one PC, not yet
 checked between two real PCs); short loading pauses at startup and after character select; bright dots on the beach
 stage in the sand at high resolution; in widescreen, objects at the sides pop in; there is no measured minimum PC for
 60 fps online yet (a stand-in for a 2-core PC from 2012 ran fights at about 50-55 fps); every online match with a new
@@ -41,8 +42,8 @@ the 2-core / 4 GB "toaster" stand-in of 2026-11-10: [docs/TOASTER.md](docs/TOAST
 | Memory | 4 GB | 4 GB |
 | System | Windows 10/11 64-bit | |
 
-No AVX, AVX2 or FMA is needed. On a weak PC choose Internal resolution "Low: 480p native, no smoothing" (the
-launcher picks it on PCs with at most 4 logical processors).
+No AVX, AVX2 or FMA is needed. On a weak PC choose Internal resolution "Low: 480p native, no smoothing" (Tekken 4's
+own launcher picks it on PCs with at most 4 logical processors; in OpenRecomp-FGC choose Low yourself).
 
 Recorded developer-build results for SLUS-20328, 2026-10-29/30. These are
 historical reports; their logs and game data are absent from this review copy:
@@ -52,7 +53,7 @@ historical reports; their logs and game data are absent from this review copy:
 | Function map (headless Ghidra, 4454 + 359 functions), 40 jump tables, recompiles with 0 errors | done |
 | Boot, Namco logo, intro movie, difficulty, mode select, character select, Story prologue | done |
 | A fight (Story Battle, Kazuya vs Paul), native VU1, OpenGL renderer | reported working; the E2E run reached a fight but did not measure frame-accurate speed |
-| Sound incl. background music (real Namco driver on the emulated IOP) | done (confirmed by ear); the intro movie's music starts before its video |
+| Sound incl. background music (real Namco driver on the emulated IOP) | done (confirmed by ear); the intro movie opens on 1.77 s of black while its music plays (as on the disc) |
 | Other modes, stability | mode checks and a 7-minute run reported; long sessions remain unproved; all fighters unlocked by default |
 | PC picture: progressive, resolution steps to 4K, FXAA, fullscreen; XInput pads | developer checks reported; the [stage sweep](docs/PERF.md) records 60 fps on its test machine, not a minimum-PC guarantee |
 | Build from the player's own ISO (no BIOS): `tools/build_game.ps1` | [developer E2E steps](docs/E2E_BUILD.md) reached a fight using installed VS Build Tools; a single invocation of all steps was not checked in that run |
