@@ -522,7 +522,16 @@ DLL does not change.
 Laboratory).** Exe of 0821216 with the hash switch (`rt_kh`) vs 99i (`rt_new3`), 2 cores / 4 logical processors,
 unslowed: VU1 output of 8,640 vblanks (5,833 with packets, 13.5 M packets, 10.5 GB) 0 differ, same final hash; full
 state hash per frame vs the 0821216 exe: 8,757 frames, 0 differ. Rollback pair 0821216 host / 99i joiner on Mall,
-RTT 60 (jitter 2, loss 1 %): 209 hashes per side, 0 mismatches. Timing on the stand-in: see below.
+RTT 60 (jitter 2, loss 1 %): 209 hashes per side, 0 mismatches. Timing on the 2-core stand-in (slow_core 48 %, as
+vu1-perf-018), Mall, 121 s of fight, order old / new / new / old:
+
+| exe | game frames/s | frame ms p50 / p90 / p99 | frames > 25 ms | VU1 worker ms p50 / p99 | EE ms p50 |
+|---|---|---|---|---|---|
+| 0821216 | 40.3, 40.4 | 23.9 / 31.0 / 34.7, 24.0 / 30.7 / 32.7 | 36 %, 36 % | 17.0 / 24.9, 17.1 / 24.5 | 20.3, 20.3 |
+| 99i | 44.1, 43.7 | 21.9 / 28.3 / 31.4, 22.4 / 28.4 / 31.4 | 19 %, 20 % | 15.0 / 21.8, 15.3 / 21.9 | 18.9, 19.1 |
+
++9 % on Mall (worker -11 % a frame), but Mall stays far below 60 on this stand-in, where Laboratory now holds 60: the
+stage decides how weak a PC may be.
 
 **"32 pictures a second" (measure-mode runs of several agents): Windows 11, not the presenter's logic.** Windows 11
 ignores a process's `timeBeginPeriod(1)` while its window is fully covered / minimized / invisible (and may use EcoQoS
