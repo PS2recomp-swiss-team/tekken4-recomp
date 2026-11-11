@@ -186,22 +186,56 @@ namespace tekken4
     // source rate (48000 = the old behaviour, 44100 = without the vsync correction).
     double g_movieSourceHz = 44100.0 * 30.0 / 29.97;
     // The first unit is read (and its sound was queued) ~80 ms before the decoder hands out the first picture; the
-    // sound is held until then so it starts with the picture.
+    // sound is held until then so it starts with the picture (checked on every push and once per game frame).
+    // The intro itself opens on black: its first 53 pictures (1.77 s) are black and the scene fades in until ~2.9 s,
+    // while its sound track is at full level from the first sample (both decoded from the disc), so the music is
+    // heard before anything is seen although sound and picture start together. TEKKEN4_MOVIE_AUDIO_DELAY_MS=<ms>
+    // (0..5000, default 0) holds the sound that much longer after the first picture; it moves the whole track
+    // against the picture, not only its start. Host output only: no guest state.
     std::vector<int16_t> g_movieHeldPcm;
     uint32_t g_movieServedAtOpen = 0u;
     bool g_movieAudioStarted = false;
+    bool g_movieFirstPictureSeen = false;
+    double g_movieAudioDelayMs = 0.0;
+    std::chrono::steady_clock::time_point g_movieOpenAt{}, g_movieFirstPictureAt{};
+
+    // Seconds on the host's monotonic clock (QueryPerformanceCounter on Windows), for comparing with a recording.
+    double movieClockS(std::chrono::steady_clock::time_point t)
+    {
+        return std::chrono::duration<double>(t.time_since_epoch()).count();
+    }
 
     void pushMoviePcm(const int16_t *frames, size_t count)
     {
         if (!g_movieAudioStarted && ps2_stubs::mpegPicturesServed() != g_movieServedAtOpen)
         {
-            g_movieAudioStarted = true;
-            if (!g_movieHeldPcm.empty())
-                ps2PushMoviePcm(g_movieHeldPcm.data(), g_movieHeldPcm.size() / 2u);
-            g_movieHeldPcm.clear();
+            const auto now = std::chrono::steady_clock::now();
+            if (!g_movieFirstPictureSeen)
+            {
+                g_movieFirstPictureSeen = true;
+                g_movieFirstPictureAt = now;
+            }
+            if (std::chrono::duration<double, std::milli>(now - g_movieFirstPictureAt).count() >= g_movieAudioDelayMs)
+            {
+                g_movieAudioStarted = true;
+                if (!g_movieHeldPcm.empty())
+                    ps2PushMoviePcm(g_movieHeldPcm.data(), g_movieHeldPcm.size() / 2u);
+                RUNTIME_LOG("[tekken4] movie start: open at " << std::fixed << std::setprecision(4) << movieClockS(g_movieOpenAt)
+                                                              << " s, first picture handed out at "
+                                                              << movieClockS(g_movieFirstPictureAt) << " s, sound started at "
+                                                              << movieClockS(now) << " s (host clock), " << std::setprecision(1)
+                                                              << static_cast<double>(g_movieHeldPcm.size()) / 96.0
+                                                              << " ms of sound held, delay setting " << g_movieAudioDelayMs
+                                                              << " ms" << std::defaultfloat << std::setprecision(6) << "\n");
+                RUNTIME_LOG(""); // flushes: a run cut short still has this line
+                g_movieHeldPcm.clear();
+            }
         }
         if (!g_movieAudioStarted)
-            g_movieHeldPcm.insert(g_movieHeldPcm.end(), frames, frames + count * 2u);
+        {
+            if (count != 0u)
+                g_movieHeldPcm.insert(g_movieHeldPcm.end(), frames, frames + count * 2u);
+        }
         else if (count != 0u)
             ps2PushMoviePcm(frames, count);
     }
@@ -407,6 +441,8 @@ namespace tekken4
         resetMovieResampler();
         g_movieHeldPcm.clear();
         g_movieAudioStarted = false;
+        g_movieFirstPictureSeen = false;
+        g_movieOpenAt = std::chrono::steady_clock::now();
         g_movieServedAtOpen = ps2_stubs::mpegPicturesServed();
         (void)ps2_stubs::mpegServeStats(true);
         g_movieT0 = std::chrono::steady_clock::now();
@@ -1546,6 +1582,13 @@ namespace tekken4
         if (const char *hz = std::getenv("TEKKEN4_MOVIE_AUDIO_HZ"); hz && std::atof(hz) >= 8000.0)
             g_movieSourceHz = std::atof(hz);
         g_movieSyncLog = std::getenv("TEKKEN4_MOVIE_SYNC") != nullptr;
+        if (const char *delay = std::getenv("TEKKEN4_MOVIE_AUDIO_DELAY_MS"))
+        {
+            char *end = nullptr;
+            const double ms = std::strtod(delay, &end);
+            if (end != delay && *end == '\0' && std::isfinite(ms) && ms >= 0.0 && ms <= 5000.0)
+                g_movieAudioDelayMs = ms;
+        }
         if (const char *movieLog = std::getenv("TEKKEN4_MOVIE_LOG"))
         {
             g_movieLogLeft = std::atoi(movieLog);
