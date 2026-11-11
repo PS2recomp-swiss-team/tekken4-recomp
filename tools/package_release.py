@@ -56,7 +56,9 @@ MEDIA_PREFIXES = ("python/", "toolchain/", "source/fetch/", "source/ps2recomp/",
 DOCS_SKIP = {"__pycache__", "img", "ai"}
 # Windows' own DLLs the shipped programs and DLLs may import; anything else must be in bin\runtime.
 SYSTEM_DLLS = {"kernel32.dll", "user32.dll", "gdi32.dll", "shell32.dll", "winmm.dll", "ws2_32.dll", "opengl32.dll", "imm32.dll",
-               "ole32.dll", "bcrypt.dll"}
+               "ole32.dll", "bcrypt.dll",
+               # Patch 99c (PlayStation pads read as HID): Windows' own HID and device-setup libraries (System32)
+               "hid.dll", "setupapi.dll"}
 GAME_SYMBOL = re.compile(rb"(?:func_[0-9a-fA-F]{6,8}|[A-Za-z_]\w*_0x[0-9a-fA-F]{6,8})")
 KNOWN_GAME_SHA256 = {"ad6526bdeb68fd741d3a35ed5cd26dec2cf611cbaaf364b89102fbe831579eb0"}
 # Reviewed handwritten PAL reference source has many named guest entry points.
