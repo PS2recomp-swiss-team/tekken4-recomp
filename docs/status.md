@@ -1,3 +1,12 @@
+## 2026-11-11: t4-perf-019 (VU1 patch 99i on the beta base + patch 99k)
+
+Patch 99k: offline the game now keeps the 1 ms timer when its window is covered or not in front (Windows 11 power
+throttling off, as the netplay already did). Before, such a window showed about 22 of the 60 pictures a second -- the
+"32 pictures a second" of the day's measure runs. 99i re-checked on the Mall stage (VU1 output and state hash equal,
+rollback pair 0 mismatches). Thread priorities measured, not shipped. Both patches change the netplay build id, not the
+game DLL. The POPCNT patch is 99j (sse2-probe-019), not needed for the beta. Details: `docs/PERF.md` "2026-11-11
+(t4-perf-019)".
+
 ## 2026-11-11: VU1 worker, flag path (branch vu1-perf-018, patch 99i)
 
 The VU1 worker spent a quarter of its time in the exact flag path of the lifted VU code (`vl::finSlow` and its

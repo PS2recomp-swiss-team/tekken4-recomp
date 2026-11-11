@@ -509,3 +509,76 @@ build id -- e.g. the zero test inline in `vl::fin()` instead of a call, which wo
 
 Logs and scripts (local): `D:\t4-night\w018\vu1perf-runs` (`trun.py`, `prof.py`, `cmp.py`, `queue1.sh`, `queue2.sh`,
 `queue3.sh`; final exe = `rt_new3`: runs `kh_new3`, `chk_new3`, `t_base7-9` / `t_new7-9`, `pr3_mix*`, profiles `p1_base` / `p4_new3`).
+
+## 2026-11-11 (t4-perf-019): VU1 patch on the beta base, "32 pictures a second", thread priority, POPCNT
+
+Branch `t4-perf-019` = `vu1-perf-018` (67df7d0, on t4-intro-set-018 0821216 = integration-beta-018 a0c2dfd + beta-prep +
+intro setting) + patch 99k. The POPCNT patch of `sse2-probe-018` is renumbered to 99j on `sse2-probe-019`: both
+branches had named a patch 99i (patches apply in name order; `tools/t4_buildid.py` hashes each patch's name and text).
+The VU1 patch keeps 99i. Note: every patch, 99i and 99k too, changes the netplay build id (patches are hashed); the game
+DLL does not change.
+
+**99i on a second stage (Mall, the heavy one: VU1 worker 10.8-12.7 ms a frame unslowed on 2 cores vs ~7.5 on
+Laboratory).** Exe of 0821216 with the hash switch (`rt_kh`) vs 99i (`rt_new3`), 2 cores / 4 logical processors,
+unslowed: VU1 output of 8,640 vblanks (5,833 with packets, 13.5 M packets, 10.5 GB) 0 differ, same final hash; full
+state hash per frame vs the 0821216 exe: 8,757 frames, 0 differ. Rollback pair 0821216 host / 99i joiner on Mall,
+RTT 60 (jitter 2, loss 1 %): 209 hashes per side, 0 mismatches. Timing on the stand-in: see below.
+
+**"32 pictures a second" (measure-mode runs of several agents): Windows 11, not the presenter's logic.** Windows 11
+ignores a process's `timeBeginPeriod(1)` while its window is fully covered / minimized / invisible (and may use EcoQoS
+for a background process). The offline presenter waits in 1 ms steps for its swap time (2 ms after each vblank); on the
+15.6 ms system tick it showed ~22 pictures a second (gaps of 30 and 107 ms, 38-41 vblanks a second never shown) while
+the game simulated 60. Netplay already opts out (`tekken4_net.cpp`); offline did not. Of the day's 38 offline runs before this branch (vu1-perf-018, sse2-probe-018), 31
+showed 21-29 pictures a second in menus, 1 showed 46 and 6 showed 60, with the same parameters (`t4perf-runs/early.py`): it depends on
+whether the test window was covered. A player whose window is visible gets 60 (clean run with nothing else heavy: 60.0-61
+a second in menus and fight); one whose window is covered, minimized or behind another program gets ~22, which matters
+for window capture / streaming and, through EcoQoS, for a weak PC whose game is not the foreground window.
+
+Patch **99k** (runtime only, `ps2_runtime.cpp`): at window creation the process opts out of power throttling
+(`SetProcessInformation(ProcessPowerThrottling)`, EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, as the netplay and T5DR's
+runtime do); `TEKKEN4_POWER_THROTTLE=1` keeps Windows' default; `[present-config] power_throttling=off|default|failed`.
+Same scripted session, 4 cores / 8 threads, interleaved, the test window as it lay on the screen (35-75 s also under a
+topmost window, `cover.py`):
+
+| run | exe | pictures a second (20 s windows) | vblanks never shown a second |
+|---|---|---|---|
+| `cov_old` 15:11 | 99i, no 99k | 20-36 | 25-42 |
+| `cov_fix` 15:13 | 99k (first build) | 60.0-64.7 | 0-4 |
+| `cov_fix_sw` 16:55 | 99k, `TEKKEN4_POWER_THROTTLE=1` | 21-33 | 27-42 |
+| `cov_fix2` 16:57 | 99k (first build) | 59.9-60.2 | 0-0.2 |
+| `fin_fix2` 17:05 | 99k (final build, the patch on this branch) | 59.9-60.3 | 0-0.2 |
+
+Same game: full state hash per frame of `cov_old` vs `cov_fix`, `cov_fix_sw`, `cov_fix2`, `fin_fix2`: 6,593 frames each,
+0 differ. Rollback pairs: 99i host / 99k joiner RTT 60 (jitter 2, loss 1 %) and 99k (final) host / 99i joiner RTT 150
+(jitter 5, loss 3 %, 818-946 rollbacks a side): 209 hashes per side, 0 mismatches in both. Python suite 197 OK (3
+skipped); the first version edited `ps2_input_latency.cpp`, which `test_pad_bindings` reserves for the pad patch, so the
+call moved to `ps2_runtime.cpp`.
+
+**Thread priority on the 2-core stand-in (not shipped).** Per-thread processor time in a Laboratory fight (2 cores /
+4 logical processors, `slow_core` 48 %, 99i + 99k): GameThread 0.51-0.56 of a processor, GSThread (GL) 0.41-0.44,
+VU1Worker 0.37-0.39, GSFrontWorker 0.18-0.19, two unnamed 0.02-0.11; 1.6-1.7 processors in all of the ~2.3 the stand-in
+leaves. GameThread and VU1Worker run at normal priority (only GSThread is above normal). Set from outside
+(`tweak.py`), two rounds A B C / C B A, 121 s of fight each:
+
+| variant | fps | frame p50 / p99 / max ms | frames > 34 ms | EE p99 | VU1 p99 |
+|---|---|---|---|---|---|
+| A as shipped | 60.0 / 60.0 | 16.0 / 32.0, 31.5 / 105, 55 | 39, 23 | 28.2, 27.7 | 21.8, 21.7 |
+| B GameThread + VU1Worker HIGHEST | 60.0 / 60.0 | 16.0 / 28.6, 28.2 / 224, 227 | 3, 1 | 25.0, 24.3 | 20.3, 20.6 |
+| C B + ideal processors on two cores | 60.0 / 60.0 | 16.0 / 28.5, 28.4 / 46, 37 | 1, 1 | 24.9, 24.8 | 20.3, 20.4 |
+
+p99 -3.5 ms and nearly no frame over 34 ms; the median and fps do not move (99i already holds 60 on this stand-in on
+Laboratory). B had one 225 ms frame at the same place in both runs (frame ~8015) that A and C did not: raising the two
+threads alone can starve something the game waits for. Not implemented: the gain is in the tail only, C needs the
+processor topology (which logical processors share a core), and a starvation risk on a real 2-core PC is not something
+to ship untested. Next step if wanted: C as a runtime change, then the same A/B plus a pair.
+
+**POPCNT (99j): not needed for the beta.** The shipped programs are built with clang-cl, which writes `__popcnt64` as
+shifts and masks: the SSE4.1 program has 4 POPCNT, all inside the C library's CPUID-dispatched routines
+(`outside_dispatch` 0, T5DR `tools/isa_audit.py`). Only an MSVC build would stop on a processor without POPCNT. The
+processors without POPCNT that could run T4 at all (Core 2 Penryn / Yorkfield, Phenom II has POPCNT) are 3-10 times too
+slow per core for 60 fps (`docs/SSE2_PROBE.md`). Keep 99j as source hardening for a later release; it changes the build
+id, so not tonight.
+
+Logs and scripts (local): `D:\t4-night\w018\t4perf-runs` (`trun.py` with `--hook`, `cover.py`, `tweak.py`,
+`threadcpu.py`, `fstat.py`, `early.py`, `q1-q8.sh`), build tree `D:\t4-night\w018\t4perf-bt` (ps2recomp commit
+4f5a3ed = 01..99i + 99k), exes `rt_fix2` (final) / `rt_fix`.
