@@ -18,6 +18,10 @@ calm version, stay on 0.1.4.
 - **Picture fix for stages that flickered on some graphics cards** (backdrop and HUD vanishing on Shinjuku and
   Building, dots from overlapping draws). Not tried on an AMD card yet.
 - **Laptops with two graphics chips** now start the game on the faster one.
+- **Faster on weak processors.** The 3D geometry work takes less time (on a 2-core stand-in the Mall stage went
+  from 40 to 44 frames a second).
+- **60 pictures a second even when the window is covered** or behind other programs (Windows used to slow a hidden
+  game window down to about 22).
 - **Rematch question in the game (off for now).** The game can ask "Rematch?" after an online match and play on
   without a new start. It is switched off by default in this beta: it still needs a test between two real PCs.
 
