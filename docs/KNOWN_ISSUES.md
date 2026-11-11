@@ -7,8 +7,12 @@ The owner's two-PC test is still pending in the evidence available here.
 
 ## Reported issues
 
-* **The intro's music starts before the intro video.** Sound and picture of
-  the intro movie are not in sync: the music begins before the first picture.
+* **The intro's music starts before the intro video.** The music is heard
+  about 2 seconds before the first scene. The movie on the disc opens with
+  1.77 s of black pictures and a fade-in while its sound track is at full
+  level from the start; the game starts sound and picture together
+  (docs/MOVIE_AUDIO.md, "Intro: the music is heard before the picture").
+  `TEKKEN4_MOVIE_AUDIO_DELAY_MS=1770` holds the sound until the first scene.
   Sound and background music were reported working in the developer build.
   Lower volume is not a fix; sound-on testing of the release build, with a
   check of the intro's sync, is still required.

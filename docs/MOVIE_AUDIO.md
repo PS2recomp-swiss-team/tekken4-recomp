@@ -259,3 +259,37 @@ Player-facing changelog lines (CHANGELOG.md was not edited):
 
 - Correct intro-movie stereo decoding and prevent audio gaps after host stalls.
 - Restore original sustained movie volume and remove interpolation clipping.
+
+## Intro: the music is heard before the picture (2026-11-10)
+
+Report: the intro's sound starts 2-3 s before its picture; in fights sound and picture are in sync.
+
+What the runtime does (`runtime/tekken4_overrides.cpp`): `movieOpen` clears the queue and remembers the decoder's
+picture count; `queueMovieAudio` decodes each unit as `movieRead` reaches it; `pushMoviePcm` holds that sound in
+`g_movieHeldPcm` until `sceMpegGetPicture` has handed out the movie's first picture (checked on every push and once per
+game frame from the 0x100 sound call) and only then gives it to the output (`ps2PushMoviePcm`). So the sound does not
+start at the open. A line now says so on the host clock (QueryPerformanceCounter):
+`[tekken4] movie start: open at .. s, first picture handed out at .. s, sound started at .. s`.
+
+What the movie holds (decoded from the disc, picture with the runtime's own avcodec, sound as the runtime does):
+pictures 0-52 are plain black (luma 16 everywhere), the scene fades in from picture 53 (1.77 s) to about picture 87
+(2.9 s); the sound track is at full level (-1 dBFS peaks) from its first 10 ms. The video is 121.4 s, the sound 123.4 s.
+The music over a black screen is in the movie itself.
+
+Measured here (window recorded at 60 fps, no sound device on this PC), 5 runs each, seconds after the game's start:
+
+| Build | movie open | first picture handed out | sound start | first visible (non-black) picture |
+|---|---:|---:|---:|---:|
+| before this change (5 runs) | - | - | - | 8.82-11.05 (no timing line) |
+| this change, default (5 runs) | 6.99-7.11 | +133 ms | same instant as the first picture | 1854-1858 ms after the sound |
+| `TEKKEN4_MOVIE_AUDIO_DELAY_MS=1770` (5 runs) | 6.99-7.24 | +133 ms | 1801-1802 ms after the first picture | 54-61 ms after the sound |
+
+The 1.85 s is the movie's own black lead (53 pictures at the 30 fps the pictures are handed out = 1.77 s) plus the
+recording's threshold (a fade is seen 2-3 pictures in) and the display path; there is no hidden decoder delay.
+
+`TEKKEN4_MOVIE_AUDIO_DELAY_MS=<ms>` (0..5000, default 0) holds the sound that long after the first picture. With 1770
+the music starts with the first visible picture, but the whole track then sits 1.77 s later against the picture
+for the rest of the movie, and the movie's close cuts that much more of the music's end. Default behaviour is
+unchanged. Not checked: what a console does at this spot, and the sound at the device (no output device here).
+The movie player is host output only; a rollback pair (RTT 60, 5,000 frames) on this build: 168 state hashes
+compared, 0 different, match hash as on the integration build.
