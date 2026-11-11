@@ -172,12 +172,38 @@ Not done:
 
 - The Radeon iGPU of this PC: Windows gives every OpenGL process the primary display's driver (NVIDIA). A window on
   the Radeon's monitor still got NVIDIA 4.6 (`glprobe.py`). Testing on it needs a Windows graphics setting (per-app
-  GPU preference) that only the owner should set. The shaders were read for GLSL 3.30 strictness (explicit
+  GPU preference, Settings > Display > Graphics; documented for DirectX, not known to steer OpenGL between two
+  vendors' cards) that only the owner should set: not done by the agent (2026-11-12). The shaders were read for GLSL 3.30 strictness (explicit
   `uint()` / `u` literals everywhere, no 4.x built-ins), not compiled by a strict driver.
 - Item 7 player texts (README, TOASTER.md, launcher, release notes): unchanged on purpose until a real old PC has
   run it. Item 9: an Intel HD 2500/4000 PC (driver bugs, speed).
-- Rollback pairs old-vs-new path were not run; the state hashes above are equal frame for frame, and the patch reads
-  and writes no guest state.
+
+Follow-up (2026-11-11, 23:40, after OWNER_DONE):
+
+- Message below 3.3: `PS2X_GL_MAX_MAJOR=2` (no context at all) -> `[gs-hw] the game cannot draw on this PC (OpenGL
+  3.3 core context unavailable (the graphics driver offers no OpenGL 3.3-4.6)): stopping, exit code 4` after 3 s
+  (`PS2X_NO_MESSAGE_BOX=1` in the harness, so the box itself was not looked at; its text is in `gs_gl.cpp`).
+- Rollback pairs, one game forced to 3.3 with copies (`PS2X_GL_MAX_MAJOR=3;PS2X_GL_TEXTURE_BARRIER=0`), the other
+  on 4.6, same exe; harness `D:\t4-night\w018\pair.py` (scripted VS, both pads fuzzed from 2700, 3 % loss, 5 ms
+  jitter, to logical frame 6000), report `tools/net_smooth_report.py`:
+
+| pair | 3.3 side | hashes compared / mismatches (each side) | NETHASH vs the RTT 60 pair | game f/s | frame p50 3.3 / 4.6 side | rollbacks/s, depth 3.3 / 4.6 side |
+|---|---|---|---|---|---|---|
+| RTT 60 (`runs\gl33_020_rtt60`) | host | 199 / 0 | (reference) | 36.6 / 36.7 | 20.6 / 16.3 ms | 6.0, 6.4 / 0.7, 2.1 |
+| RTT 150 (`runs\gl33_020_rtt150`) | joiner | 199 / 0 | 407 frames, 0 differ | 38.8 / 38.8 | 19.6 / 16.4 ms | 8.2, 5.0 / 3.7, 2.3 |
+
+  Same game on both sides and in both pairs (every NETHASH equal to the RTT 60 pair's).
+
+  Speed is not settled. The two mixed pairs (23:38-23:45) ran at 37-39 game f/s; two later 4.6-only pairs at RTT 60
+  (00:24-00:35, same exe, same script) ran at 52-53: both games on 4.6 (`runs\gl33_020_rtt60_ctl`: 52.2 / 52.3,
+  0 mismatches) and the host on 4.6 with the vertex ring off, i.e. `glBufferData` per batch as on the 3.3 path
+  (`runs\gl33_020_rtt60_noring`: 53.2 / 53.2, 0 mismatches) -- so the ring fallback costs nothing measurable here.
+  What speaks for outside load during the mixed pairs: the EE thread needed 30-33 Mcycles per live frame on BOTH
+  sides there (the 4.6 side included) against 25-26 in the later pairs, and the long GPU waits at the vblank sync
+  were on the 4.6 side (p95 94-121 ms) while the 3.3 side's were p95 18 ms. What speaks against: the 3.3 side had
+  the higher frame p50 (19.6-20.6 against 16.3-16.4 ms) and the deeper rollbacks. A repeat of the mixed pair right
+  after the control was queued and cancelled (the coordinator needed the heavy lock for the release); it is the
+  next run: mixed vs 4.6-only, interleaved, two each.
 
 ## 5. The three known graphics / intro issues (docs/KNOWN_ISSUES.md)
 
