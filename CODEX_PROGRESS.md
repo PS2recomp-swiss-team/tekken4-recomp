@@ -6197,7 +6197,7 @@ integration checks. Each agent read AGENTS.md; file ownership was exclusive.
 Decision: **NO-GO**. The Sunday target was 2026-11-01. Missing acceptance
 evidence moves the release date. No build or game was started in this copy.
 This file was absent when this session began; there was no earlier progress
-record to resume. Read [AGENTS.md](AGENTS.md) before continuing.
+record to resume. Read AGENTS.md (not part of this repository) before continuing.
 
 ## Done in this source-only copy
 

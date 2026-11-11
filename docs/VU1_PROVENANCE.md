@@ -1,5 +1,11 @@
 # VU1 generator provenance
 
+**Update 2026-11-10: the generator is GPL-3.0, with its author's permission.** The author (Waffle565) confirmed in
+a chat message on 2026-11-10 that the use is allowed and that GPL-3.0 applies; the file's first lines and
+[THIRD_PARTY.md](THIRD_PARTY.md) say so. The owner keeps the dated screenshot as evidence. Still open for a
+lawyer: rights of earlier contributors, and the author's remark that the code is AI-generated. The generator is
+not in the player zip since 0.1.4. The review below is the state before that confirmation, kept as a record.
+
 Source-only review, 2026-11-02. These statements come from this repository;
 the upstream repository and its history were not checked.
 

@@ -11,29 +11,22 @@ Target: **NTSC-U (USA), v1.00, SLUS-20328** on branch `us-slus20328` (PAL SCES-5
 
 ## Status
 
-The Sunday beta target was 2026-11-01. Status on 2026-11-02: **NO-GO pending
-acceptance evidence**. Scope remains offline play and online by direct IP or VPN,
-inside the new launcher, built from each player's own ISO. No lobby or ranked;
-T5DR 1.2.0 is outside this release.
-Release is conditional on the owner's two-PC test and the
-[go/no-go checklist](docs/BETA_GO_NO_GO.md). Shared-launcher integration and a
-clean-PC path-B build are not proved by this source copy.
-The new launcher's install/build/play/return flow, including pad navigation,
-still needs the owner's hands-on check.
+**Current test version: 0.1.5-beta** (the calm version is 0.1.4). Release notes:
+[docs/RELEASE_NOTES_0.1.5-beta.md](docs/RELEASE_NOTES_0.1.5-beta.md). It needs the launcher
+OpenRecomp-FGC 0.1.3 or newer. Both players need the same Tekken 4 version online (0.1.4 and 0.1.5-beta cannot play
+each other), and everybody builds once more after updating.
 
-See the [beta notes](docs/BETA_RELEASE_NOTES.md),
-[known issues](docs/KNOWN_ISSUES.md) and
-[announcement drafts](docs/BETA_ANNOUNCEMENTS.md). The intro's music starts before its video;
-one-sided stalls occurred with two games on one PC and are not proved fixed.
-Online still boots a new game for each match; persistent sessions and automatic
-VS entry are not release promises. `TEKKEN4_NET_AUTO_VS` stays off without its
-own passed pair test.
+Scope: offline play and rollback online play by direct IP or VPN, built on each player's PC from their own USA ISO.
+This release has no lobby, matchmaking or ranked play of its own (the launcher's Online page can use a T4 lobby
+server where one is set up; that server is not part of this release). The game does not set up your router or
+firewall: both players need a UDP port the other can reach.
 
-The supplied 2026-11-02 report for build `943fc4631acf2c13` reached 6000 frames
-with two games on one PC, 199 hash comparisons per side and zero mismatches.
-Both sides averaged 50.4 fps over the run and had long frame-time spikes. That
-report does not prove a playable 15-minute internet session, a clean-PC build
-or the current edited tree. It was not reproduced here.
+Known problems (the same list as in the release notes, details in [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md)):
+the intro's music starts before the intro video; online, one side can stall (seen with two games on one PC, not yet
+checked between two real PCs); short loading pauses at startup and after character select; bright dots on the beach
+stage in the sand at high resolution; in widescreen, objects at the sides pop in; there is no measured minimum PC for
+60 fps online yet (a stand-in for a 2-core PC from 2012 ran fights at about 50-55 fps); every online match with a new
+opponent starts the game again (about 20 seconds). The rematch question in the game is off by default.
 
 ## PC requirements
 
@@ -93,15 +86,16 @@ The day-to-day log, findings and next steps are in [docs/status.md](docs/status.
 
 ## Building (Windows)
 
-Player zip (path B, pending clean-PC validation): extract everything into a new writable folder and
-use the matching new launcher's T4 entry. The included `Tekken4.cmd` is the standalone T4
-starter; it does not establish shared-launcher integration. Private Python, LLVM, CMake, Ninja
-and vendored sources need no separate installation.
-The standalone T4 Online tab now has Host/Join controls for an IPv4 address and UDP
-port. Those controls have not been run here; they are not the external shared launcher.
-BUILD GAME asks you to accept Microsoft's terms before fetching the C++/SDK build libraries directly from Microsoft.
-Nothing from the game or a BIOS ships. The scripts are implemented; no portable zip or portable game build was tested here.
-Release preparation and the remaining gates: [docs/RELEASE_PATH_B.md](docs/RELEASE_PATH_B.md).
+Player zip: extract everything into a new writable folder and open **OpenRecomp-FGC** (`Start OpenRecomp-FGC.cmd`
+at the top of the zip, or its Setup). In the launcher choose Tekken 4 > Build, pick your own USA ISO and build
+(about 2 minutes the first time). Private Python, LLVM (clang-cl, lld-link), CMake and Ninja are in the zip; you
+install nothing, and **since 0.1.4 BUILD GAME downloads nothing**: the game program comes prebuilt in the release,
+there is no Microsoft download and no licence screen, and no Visual Studio, Git or internet is needed. The old
+standalone `Tekken4.cmd` is gone from the zip. The three programs in `bin\` contain Microsoft's static C/C++ runtime;
+both Microsoft licence texts are in `LICENSES\` for that reason (see [docs/MSVC_SYSROOT.md](docs/MSVC_SYSROOT.md)).
+0.1.3 and older fetched Microsoft's build libraries after you accepted their terms.
+Nothing from the game or a BIOS ships. Release preparation and the remaining gates:
+[docs/RELEASE_PATH_B.md](docs/RELEASE_PATH_B.md).
 The maintainer's player-package entry point is `tools/make_player_zip.ps1`
 with `-Inputs`, `-Version`, `-Stage` and `-Zip`. It requires reviewed path-B payloads.
 If those are unavailable, `tools/make_test_zip.ps1` makes a **source test zip**:
@@ -136,5 +130,6 @@ Details: `START_HIER.txt`, `docs/E2E_BUILD.md`. Project overview: `docs/PROJECT_
 
 GPL-3.0, like PS2Recomp (the patches and overrides are derived from its code). See [LICENSE](LICENSE).
 Copied components and unresolved provenance are listed in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
-The project's licence statement does not resolve the VU1 generator's missing licence evidence.
+The VU1 generator (`tools/vu1/vu1n_gen.py`, from the God of War native port) is used under GPL-3.0 with its author's
+permission (2026-11-10); it is not part of the player zip.
 Tekken is a trademark of Bandai Namco Entertainment; this project is not affiliated with or endorsed by them.

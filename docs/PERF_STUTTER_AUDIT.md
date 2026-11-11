@@ -5,7 +5,7 @@ that the 0 frames >20 ms/minute target or interpreter-free execution has been ac
 
 ## Surviving owner evidence
 
-[Owner analysis](../logs/stutter/owner-analysis.md) and [provenance](../logs/stutter/owner-provenance.json)
+Owner analysis (`logs/stutter/owner-analysis.md`) and provenance (`logs/stutter/owner-provenance.json`)
 record the preserved logs and their hashes. The requested 2026-11-04 19:45-20:30 session logs were overwritten
 by the launcher. Surviving logs cover approximately 20:31:42-20:33:39. They have no per-frame timing, hitch,
 NETHASH or fallback totals. Cumulative startup/movie fps cannot establish fight pacing.
@@ -117,7 +117,7 @@ It has not isolated every owner-session hitch or established a measured menu-lag
 
 The work-cost window is 3901 common logical frames2600..6500. It includes full-state hashing and concurrent
 processes, preemption and waits. It is not a controlled normal-player benchmark. See the full
-[work-cost table](../logs/stutter/hashpair/before_after_6500/work-cost-comparison.md).
+work-cost table (`logs/stutter/hashpair/before_after_6500/work-cost-comparison.md`).
 
 Correctness evidence:
 
@@ -147,10 +147,10 @@ required to complete the normal-pacing visible-desktop A/B. An instrumented sand
 that is not independent confirmation of the owner's visible60Hz display. Clarification remains pending.
 No display/security settings changed. Movie A/V synchronization remains the separate task's responsibility.
 
-[Every run/result](../logs/stutter/RUNS.md), [VU proof](../logs/stutter/fuzz-summary.md),
-[real audit intervals](../logs/stutter/runs/after_verify2/audit-phase-table.md),
-[offline hashes](../logs/stutter/hashpair/before_after_6500/comparison.json),
-[rollback proof](../logs/stutter/rollback-pair/frozen_rollback_4800/SUMMARY.md).
+Every run/result (`logs/stutter/RUNS.md`), VU proof (`logs/stutter/fuzz-summary.md`),
+real audit intervals (`logs/stutter/runs/after_verify2/audit-phase-table.md`),
+offline hashes (`logs/stutter/hashpair/before_after_6500/comparison.json`),
+rollback proof (`logs/stutter/rollback-pair/frozen_rollback_4800/SUMMARY.md`).
 
 The verification run also retains every recorded interval and every strict >20ms event in
 `logs/stutter/runs/after_verify2/frame_trace.csv` and `all-hitches.hitches.csv`. Its9799present intervals

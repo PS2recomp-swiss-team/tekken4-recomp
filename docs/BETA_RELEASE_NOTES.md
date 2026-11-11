@@ -1,3 +1,7 @@
+> **Old draft from 2026-11-02, not the release notes.** The notes of this version are in
+> [RELEASE_NOTES_0.1.5-beta.md](RELEASE_NOTES_0.1.5-beta.md). Where this draft differs (lobby, T5DR, the Sunday date,
+> the status), the release notes and README are right.
+
 # Tekken 4 Sunday beta — release notes draft
 
 Candidate only. The owner's two-PC result has not been supplied here. Fill in

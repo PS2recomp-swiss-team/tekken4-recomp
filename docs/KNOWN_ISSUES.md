@@ -23,14 +23,21 @@ The owner's two-PC test is still pending in the evidence available here.
   opponent sessions and direct entry into a fight are not implemented features.
   An in-game rematch is a separate path and must pass the two-PC test before
   being advertised. See [DIRECTFIGHT_T4.md](DIRECTFIGHT_T4.md).
-  2026-11-10: the rematch question in the game exists on branch
-  `t4-ingame-rematch-018` (a rematch plays on in the running game, no boot):
-  measured with two games on one PC only; the two-PC test and a run through a
-  real lobby are still open. A new opponent is still a new game.
+  2026-11-10: the rematch question in the game is in this version but off by
+  default (it needs `TEKKEN4_INGAME_REMATCH=1` and a peer that offers it too): a
+  rematch plays on in the running game, no boot. Measured with two games on one
+  PC only; the two-PC test and a run through a real lobby are still open. A new
+  opponent is still a new game.
 * **Startup and loading can pause.** Short pauses at startup and after character
   selection were reported. A game that remains stuck needs investigation;
   indefinite loading is not accepted as normal.
 * **Beach-stage rendering can show bright dots** in the sand at high resolution.
+* **Widescreen: objects at the sides pop in.** At 16:9 the game shows more at
+  the left and right than it was made for, and some objects appear late there
+  ([WIDESCREEN.md](WIDESCREEN.md)).
+* **No minimum PC for 60 fps online yet.** Which processor holds 60 fps online
+  has not been measured. A stand-in for a 2-core PC from 2012 ran fights at
+  about 50-55 fps ([TOASTER.md](TOASTER.md)).
 
 ## Limits that still need release proof
 
@@ -49,9 +56,10 @@ The owner's two-PC test is still pending in the evidence available here.
   their run folder (`TEKKEN4_NET_CARD`), not the offline save.
 * The portable path B scripts exist, but this source copy proves no complete
   player zip, clean-PC build or integration with the new launcher. The standalone
-  `Tekken4.cmd` starter does not establish that integration. Microsoft build
-  libraries are fetched on the player's PC after licence acceptance; they must
-  not ship in the zip. See [RELEASE_PATH_B.md](RELEASE_PATH_B.md).
+  `Tekken4.cmd` starter does not establish that integration (the player zip no
+  longer carries it). Since 0.1.4 the build fetches nothing: no Microsoft
+  libraries are downloaded and there is no licence screen; the game program
+  comes prebuilt in the release. See [RELEASE_PATH_B.md](RELEASE_PATH_B.md).
 * Trusted online winner/score reporting and persistent sessions remain future
   work. An incomplete session report is not proof of a win. Do not advertise
   automatic updates or recovery without testing the actual launcher path.
