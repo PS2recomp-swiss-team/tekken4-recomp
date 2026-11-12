@@ -158,6 +158,16 @@ layers (+x step on Z-masked GEQUAL draws) would fix the stripes but also lets a 
 Z step (HUD parts are stacked that way), and a half step rounds differently per GPU; it needs a check on an AMD card
 first.
 
+With the owner's settings (his launcher: internal resolution auto = 1440p, scale 3.214, FXAA, aniso 4, 4:3,
+progressive), same scripted fights, RTX 3090: this branch, the 0.1.5 renderer with 99d switched off
+(`PS2X_GL_ZFORMAT=float`, `PS2X_GL_FBREAD_SPLIT=0`) and a copy of the owner's installed 0.1.4 runtime (`C:\T4`, read
+only) all match the CPU renderer like at native (Building B mean 174-176 pixels a picture, Shinjuku A 454-582); 0.1.4
+gives byte-identical pictures to the 0.1.5 renderer with 99d off (301 of 301). Per game frame, the samples the
+Ad-blend draws write (`PS2X_GL_GLASS_LOG=1`, an occlusion query per draw, summed per back -> display copy) never drop
+for one frame (8,340 frames Shinjuku A, 0 drops). A live window capture (PrintWindow, ~28 pictures a second for 15 s
+of the Shinjuku A fight) shows the glass in every picture. So the owner's flicker was not reproduced by these captures
+either; it needs his own capture of the moment (stage, time, a phone video is enough).
+
 Next test for the glass report: the player's GPU, a screenshot or short video of the moment, and the same moment with
 `PS2X_GL_FBREAD_SPLIT=0` and with `PS2X_GL_ZFORMAT=float` (99d's switches: if the picture then changes, the report is
 the overlapping-triangle or the depth path). Once the OpenGL 3.3 path (99l, branch t4-gl33-020) is in a build,
