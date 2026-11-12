@@ -51,3 +51,26 @@ with Left once from the random card), muted, LPs 16-31, BelowNormal; other agent
 
 Not checked: the Practice stage select (same callback and list code, FUN_001e5768, own card picture 0x1c4), a peer
 without a build id on one side only, the stage's fps on its own (the runs shared their processors).
+
+## How a player reaches it (checked 2026-11-12 on the published 0.1.5-beta through OpenRecomp-FGC 0.1.8)
+
+Report: the owner did not find the stage in VS. Checked with the published files only (OpenRecomp-v0.1.8.zip, sha
+170d9ac1..., and OpenRecomp-Tekken4-v0.1.5-beta.zip, built with the launcher's own Bauen in a scratch folder), started
+through the launcher's own Play code (adapter `start()`), default settings (`TEKKEN4_UNLOCK_ALL=1` reaches the game:
+the log says `HON-MARU stage unlocked (override of 0x1e9ec8)`). Pads scripted (`TEKKEN4_RB_MODE=measure`), frame dumps
+with `TEKKEN4_RB_SHOTS`.
+
+- **VS BATTLE: the stage is chosen by the 2P side.** After both fighters are picked, "SELECT A STAGE" stands under 2P
+  and "PLEASE WAIT" under 1P, also when 1P confirmed last. 1P's Left/Right do nothing there. The stage is a name on a
+  bar at the bottom right (no picture card); the starting entry is the random one, whose name keeps changing. From it,
+  with the 2P pad: Left once = HON-MARU; Right goes AIRPORT A, BUILDING A, MALL A, JUNGLE, SHINJUKU A, BEACH A,
+  LABORATORY, PARKING AREA, UNDERGROUND, ARENA, HON-MARU (11 presses), then random again. Confirmed with 2P's button:
+  the match line says `stage=16` and the fight runs in the hall.
+- **PRACTICE: 1P chooses** (picture card at the bottom left). From the random card Left once = the HON-MARU card;
+  confirmed -> `stage=16`. (The Practice check that was open above is done.)
+- So with one pad on 1P the VS stage cannot be moved; the random entry can land on HON-MARU by chance. A second pad
+  (or the keyboard as 2P) chooses it, or use Practice.
+
+Not the cause here, but seen in the 0.1.7 dev launcher's T4 folder on this PC (or017-dev\T4): it was replaced by a
+v0.1.4 install on 2026-11-11 22:39 and built at 22:41; that program has neither HON-MARU nor the intro delay switch
+(neither string is in its ps2EntryRunner.exe). A test started there shows 11 stages.
