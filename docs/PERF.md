@@ -675,3 +675,23 @@ measured); no real old PC tried.
 Logs and scripts (local): `D:\t4-night\w018\t4sched-runs` (`q.sh`, `summ.py`, `trun.py`, `tweak.py`, `lock.py`),
 build tree `D:\t4-night\w018\t4sched-bt` (ps2recomp 4f5a3ed + 9758c07 = 99m narrowed); the measured exe `rt_sched`
 is the first version (71c0ba0).
+
+### 2026-11-12 (release-t4-016-dev): the narrowed 99m on the 2-core stand-in, and TEKKEN4_THREAD_PLACE=0
+
+Exe `rt_sched2` = the narrowed 99m (t4sched-bt, ps2recomp 9758c07), the same game DLL; same stand-in (mask
+0x000F0000, slow_core 48 %), Laboratory, 121 s of fight from frame 3000. Log line in every default run:
+`[thread-place] 2 cores / 4 logical processors, hyper-threading: placed, GameThread and VU1Worker at highest priority
+| GameThread 0:16 highest | VU1Worker 0:18 highest`, then `ideal 0:16 ok` / `ideal 0:18 ok, priority 2 set`. With
+`TEKKEN4_THREAD_PLACE=0`: `off (TEKKEN4_THREAD_PLACE=0)` and every thread at its old priority.
+
+| run (other processors busy, median / max) | game frames/s | frame p50 / p90 / p99 / max | frames > 34 ms |
+|---|---|---|---|
+| on #1 (3.6 / 4.8) | 60.00 | 16.0 / 23.1 / 28.1 / 76.8 | 9 |
+| off #1 (4.1 / 21.5) | 55.71 | 16.3 / 25.8 / 34.7 / 80.8 | 76 |
+| on #3 (4.5 / 5.7) | 60.17 | 16.0 / 24.0 / 29.1 / 88.3 | 19 |
+| off #3 (4.7 / 6.7) | 59.95 | 15.9 / 23.9 / 32.4 / 38.7 | 41 |
+
+A second pair (#2) is not counted: something else on the PC stalled the off run for 6 s and kept 13 processors busy
+in the on run. Quiet pair #3: p99 32.4 -> 29.1 ms, frames over 34 ms 41 -> 19, as the first version measured
+(31.8-32.2 -> 28.5-29.1). The on runs' single 77-88 ms frames sit in the fight's first second like before. Full state
+hash of every frame vs l2_old1: 0 differ in all four runs. Cosmetic: the off line names the switch twice.
