@@ -36,7 +36,7 @@ No guest state changes: same results bit for bit (docs/PERF.md "vu1-perf-018").
  3 files changed, 377 insertions(+), 2 deletions(-)
 
 diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
-index 0bf8405..3cf95e8 100644
+index 04dbce2..879163a 100644
 --- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
 @@ -2056,6 +2056,8 @@ void EeScheduler::processDueDeadlines()
@@ -57,7 +57,7 @@ index 0bf8405..3cf95e8 100644
          {
              // The picture scanned out during the frame that ends here (docs/INPUT.md: game frames of lag).
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
-index 60c244e..6499b81 100644
+index b373b97..a79e4dc 100644
 --- a/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu1_core.cpp
 @@ -1153,6 +1153,37 @@ namespace
