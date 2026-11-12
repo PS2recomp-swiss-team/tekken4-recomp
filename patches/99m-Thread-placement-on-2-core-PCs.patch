@@ -40,7 +40,7 @@ Host scheduling only: no guest state is read or written.
  create mode 100644 ps2xRuntime/src/lib/ps2_thread_placement.cpp
 
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
-index ae782c9..c0b2f55 100644
+index 80ee1bf..0cf852e 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
 @@ -403,6 +403,7 @@ add_library(ps2_runtime STATIC
@@ -334,7 +334,7 @@ index 0d0c929..362b756 100644
      for (;;)
      {
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index 7f946ec..5563190 100644
+index c0674f0..ec70db4 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
 @@ -9,6 +9,7 @@
