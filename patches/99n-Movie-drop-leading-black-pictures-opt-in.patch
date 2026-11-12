@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: t5dr <t5dr@users.noreply.github.com>
+Date: Thu, 12 Nov 2026 15:00:00 +0100
+Subject: [PATCH] Movie: drop a movie's leading black pictures (opt-in hook for
+ a game override); device-callback time of the first movie sample
+
+Tekken 4 port (t4-next). Tekken 4's intro opens on 53 plain-black pictures (1.77 s) while its music already plays.
+A game override can now ask the MPEG stub to drop up to N leading plain-black pictures of the movie decoded next
+(ps2_stubs::mpegSkipLeadingBlack(N), 0 = off, the default; mpegLeadPicturesSkipped() says how many). They are
+taken out right after the decoder (every feed ends in flushDecoderIfEnded, and sceMpegFlush), so they never reach
+sceMpegGetPicture, never start the presentation clock and never count against the decode-ahead limit. The guest's
+frame number (mpeg+0x08) still counts handed-out pictures from 0 (with the stream's own numbering Tekken 4 closed its
+intro after one picture). "Black" = every second pixel of every second row has R, G and B <= 3 (MPEG Y=16 is 0).
+
+ps2_audio.cpp: with TEKKEN4_MOVIE_SYNC set, one line per movie when its first sample is mixed in the audio device
+callback, on the host clock (steady_clock) the game's own movie lines use: where the sound really starts, also with
+TEKKEN4_AUDIO_TEST_CLOCK on a PC without an output device.
+
+Host output only: no guest state is read or written beyond what the stub already writes.
+---
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp
+index b23caff..13617f7 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.cpp
+@@ -1009,12 +1009,56 @@ namespace ps2_stubs
+             return result;
+         }
+ 
++        // Tekken 4 port: a game override can ask to drop the leading black pictures of the next movie (its intro opens on
++        // 1.77 s of plain black). Off (0) unless armed by ps2_stubs::mpegSkipLeadingBlack. A dropped picture never
++        // reaches sceMpegGetPicture and never sets the presentation clock, so the first picture handed out is the first
++        // one with something in it and is shown at once. The guest's frame number (mpeg+0x08) counts handed-out pictures
++        // as before, so it starts at 0 with that picture (numbered from the stream's own picture 53, Tekken 4 closed its
++        // intro after one picture). Host decode side only: the demux, the ring and the guest's reads are unchanged.
++        std::atomic<uint32_t> g_leadSkipLeft{0u};
++        std::atomic<uint32_t> g_leadSkipped{0u};
++
++        bool nearBlackPicture(const MpegDecodedFrame &frame)
++        {
++            const size_t w = frame.width > 0 ? static_cast<size_t>(frame.width) : 0u;
++            const size_t h = frame.height > 0 ? static_cast<size_t>(frame.height) : 0u;
++            if (w == 0u || h == 0u || frame.rgba.size() < w * h * 4u)
++                return false;
++            for (size_t y = 0; y < h; y += 2u)
++            {
++                const uint8_t *row = frame.rgba.data() + y * w * 4u;
++                for (size_t x = 0; x < w; x += 2u)
++                {
++                    const uint8_t *px = row + x * 4u;
++                    if (px[0] > 3u || px[1] > 3u || px[2] > 3u) // MPEG black (Y=16) converts to RGB 0
++                        return false;
++                }
++            }
++            return true;
++        }
++
++        void dropLeadPictures(MpegPlaybackState &playback)
++        {
++            while (g_leadSkipLeft.load(std::memory_order_relaxed) != 0u && !playback.decodedFrames.empty())
++            {
++                if (!nearBlackPicture(playback.decodedFrames.front()))
++                {
++                    g_leadSkipLeft.store(0u, std::memory_order_relaxed);
++                    return;
++                }
++                playback.decodedFrames.pop_front();
++                g_leadSkipLeft.fetch_sub(1u, std::memory_order_relaxed);
++                g_leadSkipped.fetch_add(1u, std::memory_order_relaxed);
++            }
++        }
++
+         void flushDecoderIfEnded(MpegPlaybackState &playback)
+         {
+             if (playback.streamEnded && playback.decoder)
+             {
+                 playback.decoder->flush(playback.decodedFrames);
+             }
++            dropLeadPictures(playback); // every decoder feed ends here
+         }
+ 
+         void feedElementaryStream(MpegPlaybackState &playback, const uint8_t *data, size_t size, int64_t pts90k = -1, int64_t dts90k = -1)
+@@ -1867,6 +1911,7 @@ namespace ps2_stubs
+             {
+                 playback.decoder->flush(playback.decodedFrames);
+             }
++            dropLeadPictures(playback);
+             wakePictureWaiter = playback.decodedFrames.size() != framesBefore ||
+                                 playback.streamEnded ||
+                                 playback.decoderFailed;
+@@ -2301,6 +2346,18 @@ namespace ps2_stubs
+         std::chrono::steady_clock::time_point g_mpegLastServe{};
+     }
+ 
++    void mpegSkipLeadingBlack(uint32_t maxPictures) noexcept
++    {
++        std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
++        g_leadSkipLeft.store(maxPictures, std::memory_order_relaxed);
++        g_leadSkipped.store(0u, std::memory_order_relaxed);
++    }
++
++    uint32_t mpegLeadPicturesSkipped() noexcept
++    {
++        return g_leadSkipped.load(std::memory_order_relaxed);
++    }
++
+     uint32_t mpegPicturesServed() noexcept
+     {
+         return g_mpegPicturesServedTotal.load(std::memory_order_relaxed);
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.h b/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.h
+index be01a52..f1e589f 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.h
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/MPEG.h
+@@ -31,6 +31,11 @@ namespace ps2_stubs
+     void sceMpegGetPicture(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+     // Pictures sceMpegGetPicture has handed out since start (all movies): a game override can time them.
+     uint32_t mpegPicturesServed() noexcept;
++    // Tekken 4 port (opt-in): drop up to maxPictures leading plain-black pictures of the movie decoded next (0 = off);
++    // they are never handed out and never start the movie's presentation clock. mpegLeadPicturesSkipped() = how many
++    // were dropped since the last call that armed it (a game override drops the same span of the movie's sound).
++    void mpegSkipLeadingBlack(uint32_t maxPictures) noexcept;
++    uint32_t mpegLeadPicturesSkipped() noexcept;
+     // Wall-clock timing of the pictures sceMpegGetPicture handed out (since the last reset): count, intervals
+     // between consecutive pictures in buckets <20, 20-28, 28-38, 38-45, 45-60, >=60 ms, the largest, their sum.
+     struct MpegServeStats
+diff --git a/ps2xRuntime/src/lib/ps2_audio.cpp b/ps2xRuntime/src/lib/ps2_audio.cpp
+index de0a9a8..dab9764 100644
+--- a/ps2xRuntime/src/lib/ps2_audio.cpp
++++ b/ps2xRuntime/src/lib/ps2_audio.cpp
+@@ -503,6 +503,15 @@ namespace
+         const size_t have = (g_movieDevPcm.size() - g_movieDevRead) / 2u;
+         const size_t n = frames < have ? frames : have;
+         const int16_t *in = g_movieDevPcm.data() + g_movieDevRead;
++        if (n != 0u && g_movieDevPlayed.load() == 0u)
++        {
++            // TEKKEN4_MOVIE_SYNC: when the movie's first sample reaches the device callback, on the host clock the game
++            // override's "movie start" line uses (steady_clock = QueryPerformanceCounter on Windows).
++            static const bool syncLog = std::getenv("TEKKEN4_MOVIE_SYNC") != nullptr;
++            if (syncLog)
++                std::fprintf(stderr, "[audio-device] movie sound reached the device callback at %.4f s (host clock)\n",
++                             std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
++        }
+         for (size_t i = 0; i < n * 2u; ++i)
+         {
+             const int32_t sum = static_cast<int32_t>(out[i]) + static_cast<int32_t>(in[i]);
+-- 
+2.55.0.windows.3
+

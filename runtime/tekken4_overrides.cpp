@@ -198,6 +198,35 @@ namespace tekken4
     bool g_movieFirstPictureSeen = false;
     double g_movieAudioDelayMs = 0.0;
     std::chrono::steady_clock::time_point g_movieOpenAt{}, g_movieFirstPictureAt{};
+    // TEKKEN4_INTRO_EARLY=1 (opt-in prototype, default off): the intro (movie file 0x1) shows its first scene sooner
+    // after the Namco logo, with its music starting on the first picture the game shows.
+    // Measured (TEKKEN4_MOVIE_SYNC=2/3 traces): the movie player takes every picture from the first one on (~133 ms after
+    // the open) but shows nothing for its first ~42 (~1.4 s, its start-up: display counter 0x1ccac20 stays -1); the intro
+    // itself opens on 53 plain-black pictures, so a player sees ~1.4 s of hidden start-up plus 11 shown black pictures
+    // (0.37 s) while, by default, the music has been playing since the first picture.
+    // Here: (1) the runtime drops up to kIntroLeadDropPictures of the leading plain-black pictures before they are handed
+    // out (ps2_stubs::mpegSkipLeadingBlack): picture 53, the start of the fade-in, then lands on the first shown slot;
+    // dropping all 53 would hand pictures 53..95 to the hidden start-up and cut the fade-in. (2) The sound is held until
+    // the player shows its first picture (0x1ccac20 >= 0) and starts at that picture's place in the movie: everything
+    // before it (dropped + hidden pictures, / 29.97 s of the 44.1 kHz track, in 48 kHz output frames) is dropped from the
+    // front. TEKKEN4_INTRO_EARLY=<n> (2..90) drops n pictures instead (measuring). TEKKEN4_MOVIE_AUDIO_DELAY_MS is not
+    // used for the intro in this mode. Host output only.
+    constexpr uint32_t kIntroMovieFile = 0x1u;
+    constexpr uint32_t kIntroLeadDropPictures = 11u;       // 53 black - 42 hidden by the player's start-up
+    constexpr uint32_t kMoviePlayerShown = 0x01ccabe4u;   // index of the picture the player shows (from 0)
+    constexpr uint32_t kMoviePlayerDisplay = 0x01ccac20u; // the player's display counter, -1 until it shows a picture
+    uint32_t g_introDrop = 0u;       // 0 = off
+    bool g_movieLeadArmed = false;   // this movie is the intro and the mode is on
+    size_t g_movieDropFrames = 0u;   // 48 kHz frames of this movie's sound still to drop
+    const uint8_t *g_movieRdram = nullptr;
+
+    int32_t movieWord(uint32_t addr)
+    {
+        int32_t v = 0;
+        if (g_movieRdram)
+            std::memcpy(&v, g_movieRdram + addr, 4);
+        return v;
+    }
 
     // Seconds on the host's monotonic clock (QueryPerformanceCounter on Windows), for comparing with a recording.
     double movieClockS(std::chrono::steady_clock::time_point t)
@@ -215,7 +244,30 @@ namespace tekken4
                 g_movieFirstPictureSeen = true;
                 g_movieFirstPictureAt = now;
             }
-            if (std::chrono::duration<double, std::milli>(now - g_movieFirstPictureAt).count() >= g_movieAudioDelayMs)
+            bool go = std::chrono::duration<double, std::milli>(now - g_movieFirstPictureAt).count() >= g_movieAudioDelayMs;
+            if (g_movieLeadArmed)
+            {
+                go = movieWord(kMoviePlayerDisplay) >= 0;
+                if (go)
+                {
+                    // The player shows its first picture now: start the sound at that picture's place in the movie.
+                    const uint32_t skipped = ps2_stubs::mpegLeadPicturesSkipped();
+                    const uint32_t shown = static_cast<uint32_t>(std::max(0, movieWord(kMoviePlayerShown)));
+                    const double leadS = static_cast<double>(skipped + shown) / 29.97;
+                    g_movieDropFrames = static_cast<size_t>(std::llround(leadS * 44100.0 * 48000.0 / g_movieSourceHz));
+                    const size_t held = g_movieHeldPcm.size() / 2u;
+                    const size_t fromHeld = std::min(held, g_movieDropFrames);
+                    g_movieHeldPcm.erase(g_movieHeldPcm.begin(), g_movieHeldPcm.begin() + static_cast<std::ptrdiff_t>(fromHeld * 2u));
+                    RUNTIME_LOG("[tekken4] intro early start: " << skipped << " black pictures dropped, the player shows its "
+                                                                << "first picture at #" << shown << " = movie picture "
+                                                                << skipped + shown << ", " << std::fixed << std::setprecision(1)
+                                                                << leadS * 1000.0 << " ms of sound dropped ("
+                                                                << g_movieDropFrames << " frames, " << fromHeld << " held)"
+                                                                << std::defaultfloat << std::setprecision(6) << "\n");
+                    g_movieDropFrames -= fromHeld;
+                }
+            }
+            if (go)
             {
                 g_movieAudioStarted = true;
                 if (!g_movieHeldPcm.empty())
@@ -230,6 +282,13 @@ namespace tekken4
                 RUNTIME_LOG(""); // flushes: a run cut short still has this line
                 g_movieHeldPcm.clear();
             }
+        }
+        if (g_movieDropFrames != 0u && count != 0u && g_movieAudioStarted)
+        {
+            const size_t drop = std::min(g_movieDropFrames, count); // the rest of the intro's lead (TEKKEN4_INTRO_EARLY)
+            frames += drop * 2u;
+            count -= drop;
+            g_movieDropFrames -= drop;
         }
         if (!g_movieAudioStarted)
         {
@@ -308,8 +367,59 @@ namespace tekken4
     // TEKKEN4_MOVIE_SYNC: A/V offset = movie time of the sound played (48 kHz frames the mixer took from the movie
     // queue, scaled back to the 44.1 kHz source) minus that of the pictures sceMpegGetPicture handed out (29.97 fps);
     // > 0 = sound ahead of the picture.
+    // TEKKEN4_MOVIE_SYNC=2: also one line per game frame in which the pictures handed out or the movie player's own
+    // frame / shown words (0x1ccab58 / 0x1ccabe4, see TEKKEN4_MOVIE_LOG) changed, for the movie's first 400 such frames,
+    // in ms after the open on the host clock: when each picture is handed out and when the player takes it.
+    uint8_t *g_movieTraceRdram = nullptr;
+    PS2Runtime *g_movieTraceRuntime = nullptr;
+    bool g_movieTraceDump = false; // TEKKEN4_MOVIE_SYNC=3: the player's block 0x1ccab00..0x1ccac80 with every trace line
+    int g_movieTraceLeft = 0;
+    uint32_t g_movieTraceLast[3] = {~0u, ~0u, ~0u};
+    void movieTraceFrame()
+    {
+        if (!g_movieTraceRdram || g_movieTraceLeft <= 0 || g_movieSize == 0u)
+            return;
+        uint32_t now[3] = {ps2_stubs::mpegPicturesServed() - g_movieServedAtOpen, 0u, 0u};
+        std::memcpy(&now[1], g_movieTraceRdram + 0x01ccab58u, 4);
+        std::memcpy(&now[2], g_movieTraceRdram + 0x01ccabe4u, 4);
+        // the picture on screen: mean of R+G+B (0..765) of the latest presented frame, every 8th pixel
+        double screen = -1.0;
+        std::vector<uint8_t> px;
+        uint32_t pw = 0u, ph = 0u;
+        if (g_movieTraceRuntime && g_movieTraceRuntime->gs().copyLatchedHostPresentationFrame(px, pw, ph) && pw && ph &&
+            px.size() >= static_cast<size_t>(pw) * ph * 4u)
+        {
+            double sum = 0.0;
+            size_t n = 0u;
+            for (size_t i = 0; i < static_cast<size_t>(pw) * ph; i += 8u, ++n)
+                sum += px[i * 4u] + px[i * 4u + 1u] + px[i * 4u + 2u];
+            screen = n ? sum / static_cast<double>(n) : 0.0;
+        }
+        if (std::memcmp(now, g_movieTraceLast, sizeof(now)) == 0 && screen < 0.0)
+            return;
+        std::memcpy(g_movieTraceLast, now, sizeof(now));
+        --g_movieTraceLeft;
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_movieOpenAt).count();
+        RUNTIME_LOG("[tekken4] movie trace " << std::fixed << std::setprecision(1) << ms
+                                             << " ms: handed out " << now[0] << ", player frame " << static_cast<int32_t>(now[1])
+                                             << " shown " << static_cast<int32_t>(now[2]) << ", screen " << screen << std::defaultfloat << std::setprecision(6) << "\n");
+        if (g_movieTraceDump)
+        {
+            std::ostringstream d;
+            d << std::hex;
+            for (uint32_t a = 0x01ccab00u; a < 0x01ccac80u; a += 4u)
+            {
+                uint32_t v = 0u;
+                std::memcpy(&v, g_movieTraceRdram + a, 4);
+                d << " " << v;
+            }
+            RUNTIME_LOG("[tekken4] movie dump" << d.str() << "\n");
+        }
+    }
+
     void movieSyncTick()
     {
+        movieTraceFrame();
         if (!g_movieSyncLog || g_movieSize == 0u)
             return;
         const auto now = std::chrono::steady_clock::now();
@@ -442,10 +552,16 @@ namespace tekken4
         g_movieHeldPcm.clear();
         g_movieAudioStarted = false;
         g_movieFirstPictureSeen = false;
+        g_movieDropFrames = 0u;
+        g_movieLeadArmed = g_introDrop != 0u && args[2] == kIntroMovieFile;
+        if (g_introDrop != 0u)
+            ps2_stubs::mpegSkipLeadingBlack(g_movieLeadArmed ? g_introDrop : 0u);
         g_movieOpenAt = std::chrono::steady_clock::now();
         g_movieServedAtOpen = ps2_stubs::mpegPicturesServed();
         (void)ps2_stubs::mpegServeStats(true);
         g_movieT0 = std::chrono::steady_clock::now();
+        g_movieTraceLeft = 400;
+        g_movieTraceLast[0] = g_movieTraceLast[1] = g_movieTraceLast[2] = ~0u;
         g_movieNextLog = g_movieT0 + std::chrono::seconds(1);
         RUNTIME_LOG("[tekken4] movie open: file 0x" << std::hex << args[2] << " sector " << std::dec << args[0]
                                                    << " size " << args[1] << " mode " << args[3]
@@ -1582,12 +1698,27 @@ namespace tekken4
         if (const char *hz = std::getenv("TEKKEN4_MOVIE_AUDIO_HZ"); hz && std::atof(hz) >= 8000.0)
             g_movieSourceHz = std::atof(hz);
         g_movieSyncLog = std::getenv("TEKKEN4_MOVIE_SYNC") != nullptr;
+        if (const char *sync = std::getenv("TEKKEN4_MOVIE_SYNC"); sync && (std::strcmp(sync, "2") == 0 || std::strcmp(sync, "3") == 0))
+        {
+            g_movieTraceDump = sync[0] == '3';
+            g_movieTraceRdram = runtime.memory().getRDRAM();
+            g_movieTraceRuntime = &runtime;
+        }
         if (const char *delay = std::getenv("TEKKEN4_MOVIE_AUDIO_DELAY_MS"))
         {
             char *end = nullptr;
             const double ms = std::strtod(delay, &end);
             if (end != delay && *end == '\0' && std::isfinite(ms) && ms >= 0.0 && ms <= 5000.0)
                 g_movieAudioDelayMs = ms;
+        }
+        if (const char *early = std::getenv("TEKKEN4_INTRO_EARLY"); early && *early)
+        {
+            const long n = std::strtol(early, nullptr, 10);
+            g_introDrop = n == 1 ? kIntroLeadDropPictures : (n >= 2 && n <= 90 ? static_cast<uint32_t>(n) : 0u);
+            g_movieRdram = runtime.memory().getRDRAM();
+            if (g_introDrop != 0u)
+                RUNTIME_LOG("[tekken4] TEKKEN4_INTRO_EARLY: the intro drops up to " << g_introDrop << " of its black lead "
+                            "pictures and starts its sound on the first picture the game shows" << "\n");
         }
         if (const char *movieLog = std::getenv("TEKKEN4_MOVIE_LOG"))
         {

@@ -293,3 +293,57 @@ for the rest of the movie, and the movie's close cuts that much more of the musi
 unchanged. Not checked: what a console does at this spot, and the sound at the device (no output device here).
 The movie player is host output only; a rollback pair (RTT 60, 5,000 frames) on this build: 168 state hashes
 compared, 0 different, match hash as on the integration build.
+
+## Intro: does the delay reach the game, and an early start (2026-11-12, release-t4-016-dev)
+
+Report: the intro's music starts well before the picture with every delay tried (0, 1770, 4000, 4300, 5000 ms).
+
+**Through OpenRecomp-FGC 0.1.8 the setting does reach the game.** Scratch install of the published zips (launcher
+v0.1.8, T4 0.1.5-beta built with the launcher's Bauen), started with the launcher's own Play code; the game's
+environment was captured at process start.
+
+| config.json `t4_intro_audio_delay_ms` | game env | `movie start` line |
+|---|---|---|
+| 0 | not set | first picture 133 ms after the open, sound at the same instant |
+| 1770 (a JSON number) | `TEKKEN4_MOVIE_AUDIO_DELAY_MS=1770` | sound 1801 ms after the first picture, 2842 ms of sound held |
+| 1770 in a file with a UTF-8 BOM | not set | OpenRecomp's `load_config` returns `{}` for such a file: every setting is lost |
+| "1770" (a string) | not set | the adapter takes only an int |
+
+New in patch 99n: with `TEKKEN4_MOVIE_SYNC` set, `[audio-device] movie sound reached the device callback at .. s`
+(same host clock). It came 0.2-3 ms after `sound started` in every run (test clock, `TEKKEN4_AUDIO_TEST_CLOCK=1`), with
+and without the delay: the delay moves the sound in the callback, not only in the queue.
+
+So the owner's runs cannot have used a 0.1.5-beta program with the setting in force. On this PC the 0.1.7 dev
+launcher's T4 folder (or017-dev\T4) was replaced by a v0.1.4 install at 22:39 on 2026-11-11 and built at 22:41; its
+ps2EntryRunner.exe has no `TEKKEN4_MOVIE_AUDIO_DELAY_MS` at all (0.1.4 predates the switch), and its last run log
+(22:48) has no `movie start` line. The dev home's config.json at 22:59 starts with a UTF-8 BOM (the backups made at
+22:47/22:48 do not), which 0.1.8 also ignores as a whole. Either one keeps every delay at "too early".
+
+**What the player sees in the first seconds** (`TEKKEN4_MOVIE_SYNC=2`: one line per game frame with pictures handed
+out, the movie player's frame/shown words and the brightness of the presented picture; `=3` adds the player's block
+0x1ccab00..0x1ccac80): the player takes every picture from the first one on, but shows nothing until its display
+counter 0x1ccac20 leaves -1, at its 42nd picture (~1.4 s). The intro's own black lead is 53 pictures, so by default
+the screen stays black for ~1.4 s of hidden start-up plus 11 shown black pictures, and the first scene (start of the
+fade-in, picture 53) is on screen ~1.9 s after the open, 1.77 s after the music started.
+
+**Prototype `TEKKEN4_INTRO_EARLY=1`** (off by default; runtime hook in patch 99n, policy in tekken4_overrides.cpp):
+the MPEG stub drops 11 leading black pictures of the intro before they are handed out, so picture 53 lands on the
+player's first shown slot; the sound is held until the player shows its first picture and then starts at that
+picture's place (dropped + hidden pictures, 1768 ms of the track). Dropping all 53 black pictures was tried first: the
+hidden start-up then swallowed pictures 53..95 (the fade-in), and numbering the guest's frame count with the stream's
+own numbers made the game close the intro after one picture.
+
+| Run (same build, launcher Play, test clock) | first scene on screen (brightness 7.8, movie picture 56) | sound at the device callback | music before the first scene |
+|---|---|---|---|
+| default | 2013 ms after the open | 133 ms after the open (movie picture 0) | ~1.78 s |
+| `TEKKEN4_INTRO_EARLY=1` | 1645 ms | 1536 ms (movie picture 53, shown slot 42) | ~0 (the first shown picture is 53) |
+
+The first scene comes 0.37 s sooner and the music starts with it; the remaining ~1.4 s of black after the Namco logo
+is the game's own player start-up (it takes pictures but shows none), which this prototype does not change. Needs
+the owner's ears: whether the start sounds right on a real device. Default unchanged.
+
+Checks of the prototype: the device-callback capture (`TEKKEN4_AUDIO_DEVICE_WAV`) of the early run is the default
+run's track from 84,252 frames on (expected 84,800 = 1768 ms; the difference is the onset detector's 11 ms),
+correlation 1.0000 over 2 s, so nothing else in the sound changes. A whole intro with `TEKKEN4_INTRO_EARLY=1`: 3,642
+pictures in 121.36 s (30.0 fps, max interval 34 ms), 0 ms sound gaps, 1,536 units, then the title screen and the
+attract demo as usual. Runs: D:\t4-night\w018\t4next-runs\runs (p5_*, p6_early_full, intro_rel_*).
