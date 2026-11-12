@@ -591,3 +591,87 @@ id, so not tonight.
 Logs and scripts (local): `D:\t4-night\w018\t4perf-runs` (`trun.py` with `--hook`, `cover.py`, `tweak.py`,
 `threadcpu.py`, `fstat.py`, `early.py`, `q1-q8.sh`), build tree `D:\t4-night\w018\t4perf-bt` (ps2recomp commit
 4f5a3ed = 01..99i + 99k), exes `rt_fix2` (final) / `rt_fix`.
+
+## 2026-11-11 (t4-sched-020): thread placement on 2-core PCs (patch 99m)
+
+Branch `t4-sched-020` = `release-t4-015-final` (2bf211d, the 0.1.5-beta candidate: 01..99i + 99k) + patch **99m**
+(runtime only). 99j is the POPCNT patch of `sse2-probe-019`, 99l the OpenGL 3.3 path of `t4-gl33-020`; 99m applies after
+99j and 99l (checked with `git apply` on ps2recomp 4f5a3ed + 99j + t4-gl33-020's 99l: applies cleanly; not built).
+The t4-perf-019 measurement above (variant C: GameThread and VU1Worker at the highest priority, ideal processors on two
+different cores, set from outside) is now done by the runtime itself, and only where it is safe.
+
+**What 99m does** (`runtime/ps2_thread_placement.h`, a pure plan; `src/lib/ps2_thread_placement.cpp` reads the
+process's logical processors with GetLogicalProcessorInformationEx, filtered by the process affinity mask; each hot
+thread applies its part right after it names itself):
+
+| PC (cores / logical processors) | what happens |
+|---|---|
+| 1 core, 3 or more cores, hybrid P/E cores, several processor groups | nothing: left to Windows |
+| exactly 2 cores of one kind | ideal processors (hints, not pins): GameThread and VU1Worker each on its own physical core, never the hyper-thread sibling of the other; the core of logical processor 0 (interrupts) second |
+| ... with 4 logical processors (2C/4T) | also GameThread and VU1Worker at THREAD_PRIORITY_HIGHEST (GSThread keeps above normal, GSFrontWorker normal). A 2-core PC without hyper-threading gets the ideal processors only: no two processors left for GSThread, the presenter and audio, and not measured |
+
+The first version (commit 50de072) also acted on 3-5 cores (all four hot threads on their own cores, two raised). The
+4-core runs below showed no gain over Windows' own placement, so 3+ cores are now left alone (`kMaxCoresPlaced` 2);
+`TEKKEN4_THREAD_PLACE=force` still plans them (measuring only).
+
+Examples (tests): i3-3240 2C/4T: GameThread LP 2, VU1Worker LP 0, both highest, GS threads to Windows. i5-2500 4C/4T:
+nothing (forced: GameThread 1, VU1Worker 2, GSThread 3, GSFrontWorker 0). Raising without placement is never done (variant B of
+t4-perf-019 had a 225 ms frame). Log: `[thread-place] <plan>` once, `[thread-place] GameThread: ideal 0:16 ok,
+priority 2 set` per thread. Switches: `TEKKEN4_THREAD_PLACE=0` off, `=force` plans with 3+ / hybrid cores too
+(measuring only), `PS2X_THREAD_PRIORITY=0` keeps all priorities (placement only). Host scheduling only.
+
+Tests: `tools/test_thread_placement.py` builds `tools/thread_placement_test.cpp` against the header from the patch:
+named layouts (i3-3240, Core 2 Duo, Phenom II X3, i5-2500, i7-2600, 6C/12T, 7950X and both stand-ins, i5-1215U,
+a 1P+4E Pentium, a 1P+1E chip, two processor groups, switches) and 4,000 random layouts against the rules (placed
+threads on distinct cores, priority only for GameThread/VU1Worker with 4+ logical processors, LP 0's core last,
+nothing for 3+/hybrid/groups unless forced): 47,217 checks, 0 failed. Python suite 200 OK (3 skipped).
+
+**Timing** (exes built the same way in the same tree: old = `rt_fix2` = 0.1.5-beta runtime, new = + 99m; same game DLL),
+`trun.py single`, slow_core 48 % on the game's processors, 121 s of fight from frame 3000, order old / new / new / old.
+2-core stand-in = 2 cores / 4 logical processors (mask 0x000F0000), 4-core stand-in = 4 cores / 4 logical processors
+(0x00550000, one thread of each core, like an i5-2500):
+
+| stand-in, stage | exe | game frames/s | frame ms p50 / p90 / p99 / max | frames > 34 ms | presents > 34 ms gap | EE p99 | VU1 p99 |
+|---|---|---|---|---|---|---|---|
+| 2-core, Laboratory | old | 59.99, 60.01 | 16.0 / 24.0 / 32.2 / 52.1, 16.0 / 23.9 / 31.8 / 106.8 | 38, 45 | 21, 27 | 28.4, 27.8 | 22.3, 22.4 |
+| | new | 60.00, 60.00 | 16.0 / 23.4 / 28.5 / 87.9, 16.0 / 23.8 / 29.1 / 49.8 | 3, 6 | 3, 6 | 24.8, 25.9 | 20.6, 20.9 |
+| 2-core, Mall | old | 44.75, 45.43 | 22.1 / 27.1 / 31.4 / 59.1, 21.6 / 26.8 / 30.4 / 54.0 | 14, 5 | 21, 4 | 27.4, 26.6 | 20.4, 19.9 |
+| | new | 45.51, 45.76 | 21.4 / 27.4 / 30.6 / 56.4, 21.5 / 26.9 / 29.9 / 36.3 | 7, 1 | 8, 2 | 26.8, 26.3 | 18.1, 18.1 |
+| 4-core, Laboratory | old | 62.38\*, 59.52 | 16.0 / 21.2 / 33.1 / 715.2, 16.0 / 24.0 / 44.0 / 636.6 | 61, 139 | 89, 169 | 30.6, 40.5 | 14.2, 14.6 |
+| | new (first version: 4 threads placed) | 60.09, 60.00 | 16.0 / 21.6 / 33.9 / 166.1, 16.0 / 22.9 / 35.1 / 72.2 | 70, 100 | 89, 109 | 30.9, 31.7 | 14.0, 14.3 |
+| 4-core, Mall | old | 59.79 | 16.0 / 21.9 / 30.7 / 119.9 | 31 | 45 | 27.4 | 13.7 |
+| | new (first version) | 59.88 | 15.9 / 21.9 / 31.9 / 168.6 | 33 | 41 | 28.2 | 14.1 |
+
+\* catching up after a 715 ms stall. The 4-core runs (23:27-00:40) had 3.4-9.7 other processors busy on the PC (another
+agent's release gate, games), against ~4.7 for the 2-core runs; the old Laboratory runs' 600-700 ms stalls are most
+likely that load (not checked). Mall 4-core is one old and one new run only: the queue was stopped for the release agent's slot (m4_new2,
+m4_old2 and a second Laboratory round not run). Read: on 4 cores / 4 threads 99m's first version is not better --
+p99 within the noise (33.9 / 35.1 vs 33.1 / 44.0; Mall 31.9 vs 30.7), frames over 34 ms 70 / 100 vs 61 / 139 and 33
+vs 31. The 4-core stand-in leaves each core's second hyper-thread to other programs, so it is noisier than a real
+i5-2500.
+
+Starvation check: no long frame at the same place in both new runs (variant B's signature); on 4 cores the frames
+over 70 ms of the new runs (3323, 5919, 7106, 4174; Mall 6176) are not at one place either, and the 3306 / 4991 Mall
+frames are long in old and new alike. The longest new frames:
+Laboratory 87.9 / 62.3 ms at frames 3630 / 3677 of one run (the fight's first second; old runs have 72-97 ms frames
+there and later too: 3635, 6035, 7661), 49.8 ms at 7895 of the other; Mall 56.4 / 36.3 ms. Old runs' maxima 52-107 ms.
+
+**Game unchanged.** Full state hash of every frame, each run vs the first old run of its set: Laboratory 2-core
+10,224 frames x 3 runs, Mall 2-core 8,420 x 3, Laboratory 4-core 10,137 x 3, Mall
+4-core 10,118: 0 differ. Rollback pairs (2-core stand-in each side, no slow_core): old host / new joiner, Laboratory, RTT 60 (jitter 2, loss 1 %): 1,011 / 893 rollbacks, 209 hashes per
+side, 0 mismatches; new host / old joiner, Mall, RTT 150 (jitter 5, loss 3 %): 805 / 808 rollbacks, 209 hashes, 0
+mismatches. Like every patch, 99m changes the netplay build id (patches are hashed), not the game DLL.
+`TEKKEN4_THREAD_PLACE=0` in the game: not run (queue stopped for the release agent); the plan side is covered by
+the unit tests. The narrowed version (2 cores only) was not rebuilt or run: on 2 cores it takes the same code path as
+the measured exe `rt_sched`, on 3+ cores it does nothing (the old exe's behaviour).
+
+**Verdict.** Keep 99m for the next T4 version in its narrowed form (2 cores only). On 2-core / 4-thread PCs (the
+i3-3240 class) it is what the measurements support: the tail gain of t4-perf-019's variant C from the runtime itself,
+no starvation frame, game and rollback unchanged. On 4 cores the first version gained nothing, so 3+ cores keep
+Windows' placement. Still open before shipping: one run of the narrowed exe on the 2-core stand-in (log line and
+timing), the `TEKKEN4_THREAD_PLACE=0` run, and the 2-core-without-hyper-threading case (ideal processors only, not
+measured); no real old PC tried.
+
+Logs and scripts (local): `D:\t4-night\w018\t4sched-runs` (`q.sh`, `summ.py`, `trun.py`, `tweak.py`, `lock.py`),
+build tree `D:\t4-night\w018\t4sched-bt` (ps2recomp 4f5a3ed + 9758c07 = 99m narrowed); the measured exe `rt_sched`
+is the first version (71c0ba0).

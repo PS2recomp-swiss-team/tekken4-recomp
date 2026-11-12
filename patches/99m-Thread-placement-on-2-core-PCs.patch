@@ -1,0 +1,514 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: t5dr <t5dr@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 19:32:20 +0100
+Subject: [PATCH] Thread placement on 2-core PCs: GameThread and VU1Worker on
+ their own physical cores
+
+Tekken 4 port (t4-sched-020). On a 2-core / 4-thread stand-in the busy host threads of a fight are GameThread ~0.53 of
+a processor, GSThread (GL) ~0.43, VU1Worker ~0.38, GSFrontWorker ~0.18. At normal priority Windows sometimes ran
+GameThread and VU1Worker on the two hyper-threads of one core, or let other work run in front of them: p99 frame time
+31.5-32 ms and 23-39 frames over 34 ms in two minutes. Raised to the highest priority and given ideal processors on two
+different physical cores (set from outside): p99 28.2-28.6 ms, 1-3 frames over 34 ms. Raised without the placement:
+one 225 ms frame. So both or neither.
+
+New: runtime/ps2_thread_placement.h, a pure plan from the process's logical processors (core, efficiency class,
+group; GetLogicalProcessorInformationEx filtered by the process affinity mask, src/lib/ps2_thread_placement.cpp):
+  - acts only with exactly 2 physical cores of one efficiency class in one processor group (the i3-3240 class).
+    On a 4-core / 4-thread stand-in (all four hot threads placed, two raised) nothing was measured better than
+    Windows' own placement, so 3 or more cores and hybrid P/E chips are left alone;
+  - ideal processors (hints, not pins), GameThread and VU1Worker each on its own physical core, never the
+    hyper-thread sibling of the other; the core of logical processor 0 comes second;
+  - both at THREAD_PRIORITY_HIGHEST only with 4 logical processors (two stay for GSThread, the presenter and
+    audio); a 2-core PC without hyper-threading gets the ideal processors only. GSThread keeps above normal.
+Each thread applies its part right after it names itself. One log line [thread-place] with the plan, one per placed
+thread. TEKKEN4_THREAD_PLACE=0 turns it off, =force plans with 3+ or hybrid cores too (measuring;
+GSThread and GSFrontWorker then take a third and fourth core);
+PS2X_THREAD_PRIORITY=0 keeps every priority.
+
+Host scheduling only: no guest state is read or written.
+---
+ ps2xRuntime/CMakeLists.txt                    |   1 +
+ .../include/runtime/ps2_thread_placement.h    | 238 ++++++++++++++++++
+ .../runtime/ps2_thread_placement_api.h        |  12 +
+ .../src/lib/gs/gs_threaded_backend.cpp        |   2 +
+ ps2xRuntime/src/lib/ps2_runtime.cpp           |   2 +
+ ps2xRuntime/src/lib/ps2_thread_placement.cpp  | 122 +++++++++
+ ps2xRuntime/src/lib/ps2_vu1_async.cpp         |   3 +
+ 7 files changed, 380 insertions(+)
+ create mode 100644 ps2xRuntime/include/runtime/ps2_thread_placement.h
+ create mode 100644 ps2xRuntime/include/runtime/ps2_thread_placement_api.h
+ create mode 100644 ps2xRuntime/src/lib/ps2_thread_placement.cpp
+
+diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
+index ae782c9..c0b2f55 100644
+--- a/ps2xRuntime/CMakeLists.txt
++++ b/ps2xRuntime/CMakeLists.txt
+@@ -403,6 +403,7 @@ add_library(ps2_runtime STATIC
+     src/lib/gs/gs_cpu_backend.cpp
+     src/lib/ps2_input_latency.cpp
+     src/lib/ps2_host_pad.cpp
++    src/lib/ps2_thread_placement.cpp
+     src/lib/ps2_runahead.cpp
+     src/lib/ps2_switches.cpp
+     src/lib/ps2_iop_host.cpp
+diff --git a/ps2xRuntime/include/runtime/ps2_thread_placement.h b/ps2xRuntime/include/runtime/ps2_thread_placement.h
+new file mode 100644
+index 0000000..f236d38
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/ps2_thread_placement.h
+@@ -0,0 +1,238 @@
++// Tekken 4 port: where the runtime's hot threads run on a PC with few cores (pure plan, no OS calls; the Windows part
++// is src/lib/ps2_thread_placement.cpp, tests are tools/thread_placement_test.cpp).
++//
++// The four busy host threads of a fight (2-core stand-in, Laboratory): GameThread ~0.53 of a processor, GSThread (GL)
++// ~0.43, VU1Worker ~0.38, GSFrontWorker ~0.18. At normal priority with no placement, Windows sometimes ran GameThread
++// and VU1Worker on the two hyper-threads of one core, or let other work run in front of them: p99 frame time 31.5-32 ms
++// and 23-39 frames over 34 ms in two minutes. GameThread and VU1Worker raised to the highest thread priority AND given
++// ideal processors on two different physical cores: p99 28.2-28.6 ms, 1-3 frames over 34 ms. Raised without the
++// placement: one 225 ms frame (something they wait for was starved). So the plan always does both or neither.
++//
++// When the plan acts (everything else is left to Windows):
++//   - exactly 2 physical cores in the process's affinity (the i3-3240 class), of one efficiency class, in one
++//     processor group. On a 4-core / 4-thread stand-in (all four threads placed, two raised) nothing was measured
++//     better than Windows' own placement, so 3 or more cores are left alone, like hybrid P/E chips;
++//   - each placed thread gets an ideal processor (a hint, not a pin) on its own physical core, never the hyper-thread
++//     sibling of another placed thread: GameThread on the first core, VU1Worker on the second (GSThread and
++//     GSFrontWorker on a third and fourth core only when forced). The core of logical processor 0 (interrupts and
++//     DPCs land there) comes last;
++//   - GameThread and VU1Worker go to the highest thread priority only when the process has at least 4 logical
++//     processors, so two are left for GSThread (above normal already), the presenter and audio (a 2-core PC without
++//     hyper-threading gets the ideal processors only);
++//   - TEKKEN4_THREAD_PLACE=force plans with 3+ or hybrid cores too (measuring only), TEKKEN4_THREAD_PLACE=0 turns
++//     all of it off, PS2X_THREAD_PRIORITY=0 keeps every priority as it is.
++// Host scheduling only: no guest state is read or written.
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++#include <cstdio>
++#include <string>
++#include <vector>
++
++namespace ps2_thread_placement
++{
++    enum class Role : int
++    {
++        Game = 0,    // GameThread: the EE (game code)
++        Vu1 = 1,     // VU1Worker
++        GsRender = 2, // GSThread: GL renderer
++        GsFront = 3, // GSFrontWorker
++        Count = 4
++    };
++
++    inline const char *roleName(Role r)
++    {
++        switch (r)
++        {
++        case Role::Game: return "GameThread";
++        case Role::Vu1: return "VU1Worker";
++        case Role::GsRender: return "GSThread";
++        case Role::GsFront: return "GSFrontWorker";
++        default: return "?";
++        }
++    }
++
++    // One logical processor the process may run on.
++    struct Lp
++    {
++        uint16_t group = 0;
++        uint8_t number = 0;       // within its group
++        uint32_t core = 0;        // physical core id (equal for hyper-thread siblings), unique across groups
++        uint8_t efficiency = 0;   // EfficiencyClass (higher = faster on hybrid chips; 0 everywhere else)
++    };
++
++    enum class Mode
++    {
++        Off,   // TEKKEN4_THREAD_PLACE=0
++        Auto,  // default
++        Force  // plan even with 6+ cores or hybrid cores (measuring only)
++    };
++
++    struct Options
++    {
++        Mode mode = Mode::Auto;
++        bool priorities = true; // PS2X_THREAD_PRIORITY != 0
++    };
++
++    struct Choice
++    {
++        bool setIdeal = false;
++        uint16_t group = 0;
++        uint8_t number = 0;
++        bool setPriority = false;
++        int priority = 0; // THREAD_PRIORITY_* value (2 = highest)
++    };
++
++    struct Plan
++    {
++        bool active = false;
++        std::string reason;
++        int cores = 0;
++        int lps = 0;
++        bool smt = false;
++        bool hybrid = false;
++        Choice role[static_cast<int>(Role::Count)];
++    };
++
++    constexpr int kMaxCoresPlaced = 2;  // 3 or more: leave it to Windows (4-core stand-in: no gain)
++    constexpr int kMinLpsForPriority = 4;
++    constexpr int kHighest = 2;         // THREAD_PRIORITY_HIGHEST
++
++    inline Mode parseMode(const char *v)
++    {
++        if (!v || !*v)
++            return Mode::Auto;
++        if (v[0] == '0' && v[1] == 0)
++            return Mode::Off;
++        if (std::string(v) == "force")
++            return Mode::Force;
++        return Mode::Auto;
++    }
++
++    inline Plan makePlan(const std::vector<Lp> &lps, const Options &opt)
++    {
++        Plan p;
++        p.lps = static_cast<int>(lps.size());
++        struct Core
++        {
++            uint32_t id;
++            uint8_t efficiency;
++            std::vector<Lp> lps;
++        };
++        std::vector<Core> cores;
++        bool groups = false;
++        for (const Lp &lp : lps)
++        {
++            if (lp.group != lps.front().group)
++                groups = true;
++            auto it = std::find_if(cores.begin(), cores.end(), [&](const Core &c) { return c.id == lp.core; });
++            if (it == cores.end())
++            {
++                cores.push_back(Core{lp.core, lp.efficiency, {}});
++                it = cores.end() - 1;
++            }
++            it->efficiency = std::max(it->efficiency, lp.efficiency);
++            it->lps.push_back(lp);
++        }
++        p.cores = static_cast<int>(cores.size());
++        for (const Core &c : cores)
++        {
++            if (c.lps.size() > 1)
++                p.smt = true;
++            if (c.efficiency != cores.front().efficiency)
++                p.hybrid = true;
++        }
++        if (opt.mode == Mode::Off)
++        {
++            p.reason = "off (TEKKEN4_THREAD_PLACE=0)";
++            return p;
++        }
++        if (lps.empty())
++        {
++            p.reason = "processor layout unknown";
++            return p;
++        }
++        if (p.cores < 2)
++        {
++            p.reason = "one core: nothing to place";
++            return p;
++        }
++        if (groups)
++        {
++            p.reason = "more than one processor group: left to Windows";
++            return p;
++        }
++        if (opt.mode != Mode::Force)
++        {
++            if (p.cores > kMaxCoresPlaced)
++            {
++                p.reason = "3 or more cores: left to Windows";
++                return p;
++            }
++            if (p.hybrid)
++            {
++                p.reason = "performance and efficiency cores: left to Windows";
++                return p;
++            }
++        }
++        // Fastest class first (Force on hybrid), then by core id; the core of logical processor 0 of group 0 last.
++        auto hasLp0 = [](const Core &c)
++        {
++            for (const Lp &lp : c.lps)
++                if (lp.group == 0 && lp.number == 0)
++                    return true;
++            return false;
++        };
++        std::stable_sort(cores.begin(), cores.end(), [&](const Core &a, const Core &b)
++                         {
++                             if (a.efficiency != b.efficiency)
++                                 return a.efficiency > b.efficiency;
++                             if (hasLp0(a) != hasLp0(b))
++                                 return !hasLp0(a);
++                             return a.id < b.id; });
++        for (Core &c : cores)
++            std::sort(c.lps.begin(), c.lps.end(), [](const Lp &a, const Lp &b)
++                      { return a.group != b.group ? a.group < b.group : a.number < b.number; });
++        const bool raise = opt.priorities && p.lps >= kMinLpsForPriority;
++        const int n = std::min(static_cast<int>(Role::Count), p.cores);
++        for (int i = 0; i < n; ++i)
++        {
++            Choice &c = p.role[i];
++            c.setIdeal = true;
++            c.group = cores[i].lps.front().group;
++            c.number = cores[i].lps.front().number;
++            if (raise && (i == static_cast<int>(Role::Game) || i == static_cast<int>(Role::Vu1)))
++            {
++                c.setPriority = true;
++                c.priority = kHighest;
++            }
++        }
++        p.active = true;
++        p.reason = raise ? "placed, GameThread and VU1Worker at highest priority"
++                         : (opt.priorities ? "placed, priorities kept (fewer than 4 logical processors)"
++                                           : "placed, priorities kept (PS2X_THREAD_PRIORITY=0)");
++        return p;
++    }
++
++    inline std::string describe(const Plan &p)
++    {
++        char buf[160];
++        std::snprintf(buf, sizeof buf, "%d cores / %d logical processors%s%s: %s", p.cores, p.lps, p.smt ? ", hyper-threading" : "",
++                      p.hybrid ? ", hybrid" : "", p.reason.c_str());
++        std::string out = buf;
++        if (!p.active)
++            return out;
++        for (int i = 0; i < static_cast<int>(Role::Count); ++i)
++        {
++            const Choice &c = p.role[i];
++            if (!c.setIdeal)
++                std::snprintf(buf, sizeof buf, " | %s -", roleName(static_cast<Role>(i)));
++            else
++                std::snprintf(buf, sizeof buf, " | %s %u:%u%s", roleName(static_cast<Role>(i)), c.group, c.number,
++                              c.setPriority ? " highest" : "");
++            out += buf;
++        }
++        return out;
++    }
++}
+diff --git a/ps2xRuntime/include/runtime/ps2_thread_placement_api.h b/ps2xRuntime/include/runtime/ps2_thread_placement_api.h
+new file mode 100644
+index 0000000..54eccc6
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/ps2_thread_placement_api.h
+@@ -0,0 +1,12 @@
++// Tekken 4 port: the call each hot runtime thread makes once at its start (plan: runtime/ps2_thread_placement.h).
++// Safe to include next to raylib (no windows.h).
++#pragma once
++
++namespace ps2_thread_placement
++{
++    // Role numbers of ps2_thread_placement::Role.
++    constexpr int kGameThread = 0, kVu1Worker = 1, kGsThread = 2, kGsFrontWorker = 3;
++
++    // Gives the calling thread its ideal processor and priority from the plan (nothing when the plan does not act).
++    void applyToCurrentThread(int role);
++}
+diff --git a/ps2xRuntime/src/lib/gs/gs_threaded_backend.cpp b/ps2xRuntime/src/lib/gs/gs_threaded_backend.cpp
+index 0d0c929..362b756 100644
+--- a/ps2xRuntime/src/lib/gs/gs_threaded_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_threaded_backend.cpp
+@@ -6,6 +6,7 @@
+ #include "gs_inventory.h"
+ #include "ThreadPriority.h"
+ #include "ThreadNaming.h"
++#include "runtime/ps2_thread_placement_api.h"
+ #include "runtime/ps2_perf_stats.h"
+ 
+ #include <atomic>
+@@ -207,6 +208,7 @@ void GSThreadedBackend::WorkerLoop()
+ {
+     ThreadNaming::SetCurrentThreadName("GSThread");
+     ThreadPriority::RaiseCurrentThread(ThreadPriority::Level::AboveNormal);
++    ps2_thread_placement::applyToCurrentThread(ps2_thread_placement::kGsThread);
+     GSPrimitiveBatch draw;
+     for (;;)
+     {
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 7f946ec..5563190 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -9,6 +9,7 @@
+ #include "runtime/gs/gs_frontend.h"
+ #include "runtime/ee_scheduler.h"
+ #include "ThreadNaming.h"
++#include "runtime/ps2_thread_placement_api.h"
+ #include "Kernel/Stubs/Audio.h"
+ #include "Kernel/Stubs/GS.h"
+ #include "Kernel/Stubs/MPEG.h"
+@@ -2721,6 +2722,7 @@ void PS2Runtime::run()
+     std::thread gameThread([&]()
+                            {
+         ThreadNaming::SetCurrentThreadName("GameThread");
++        ps2_thread_placement::applyToCurrentThread(ps2_thread_placement::kGameThread);
+         try
+         {
+             m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
+diff --git a/ps2xRuntime/src/lib/ps2_thread_placement.cpp b/ps2xRuntime/src/lib/ps2_thread_placement.cpp
+new file mode 100644
+index 0000000..3bedc4a
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_thread_placement.cpp
+@@ -0,0 +1,122 @@
++// Tekken 4 port: applies runtime/ps2_thread_placement.h's plan to the calling thread. No raylib here (windows.h and
++// raylib.h clash). Host scheduling only: no guest state is read or written.
++#include "runtime/ps2_thread_placement.h"
++#include "runtime/ps2_thread_placement_api.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
++
++#if defined(_WIN32)
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#endif
++
++namespace ps2_thread_placement
++{
++    namespace
++    {
++#if defined(_WIN32)
++        // The logical processors this process may use, with their physical core and efficiency class.
++        std::vector<Lp> processLps()
++        {
++            std::vector<Lp> out;
++            DWORD bytes = 0;
++            GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &bytes);
++            if (bytes == 0)
++                return out;
++            std::vector<unsigned char> buf(bytes);
++            auto *info = reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>(buf.data());
++            if (!GetLogicalProcessorInformationEx(RelationProcessorCore, info, &bytes))
++                return out;
++            const bool oneGroup = GetActiveProcessorGroupCount() <= 1;
++            DWORD_PTR processMask = 0, systemMask = 0;
++            if (!GetProcessAffinityMask(GetCurrentProcess(), &processMask, &systemMask) || processMask == 0)
++                processMask = ~static_cast<DWORD_PTR>(0);
++            uint32_t coreId = 0;
++            for (DWORD off = 0; off < bytes;)
++            {
++                auto *e = reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>(buf.data() + off);
++                if (e->Size == 0)
++                    break;
++                if (e->Relationship == RelationProcessorCore)
++                {
++                    for (WORD g = 0; g < e->Processor.GroupCount; ++g)
++                    {
++                        const GROUP_AFFINITY &ga = e->Processor.GroupMask[g];
++                        KAFFINITY m = ga.Mask;
++                        if (oneGroup)
++                            m &= processMask;
++                        for (int bit = 0; bit < static_cast<int>(sizeof(KAFFINITY) * 8); ++bit)
++                            if (m >> bit & 1)
++                            {
++                                Lp lp;
++                                lp.group = ga.Group;
++                                lp.number = static_cast<uint8_t>(bit);
++                                lp.core = coreId;
++                                lp.efficiency = e->Processor.EfficiencyClass;
++                                out.push_back(lp);
++                            }
++                    }
++                    ++coreId;
++                }
++                off += e->Size;
++            }
++            return out;
++        }
++#endif
++
++        const Plan &thePlan()
++        {
++            static const Plan plan = []
++            {
++                Options opt;
++                opt.mode = parseMode(std::getenv("TEKKEN4_THREAD_PLACE"));
++                const char *pri = std::getenv("PS2X_THREAD_PRIORITY");
++                opt.priorities = !(pri && pri[0] == '0' && pri[1] == 0);
++#if defined(_WIN32)
++                Plan p = makePlan(processLps(), opt);
++#else
++                Plan p = makePlan({}, opt);
++#endif
++                std::fprintf(stderr, "[thread-place] %s (TEKKEN4_THREAD_PLACE=0 turns it off)\n", describe(p).c_str());
++                std::fflush(stderr);
++                return p;
++            }();
++            return plan;
++        }
++    }
++
++    void applyToCurrentThread(int role)
++    {
++        if (role < 0 || role >= static_cast<int>(Role::Count))
++            return;
++        const Plan &p = thePlan();
++        if (!p.active)
++            return;
++        const Choice &c = p.role[role];
++        if (!c.setIdeal && !c.setPriority)
++            return;
++#if defined(_WIN32)
++        int idealOk = -1, priOk = -1;
++        if (c.setIdeal)
++        {
++            PROCESSOR_NUMBER pn{};
++            pn.Group = c.group;
++            pn.Number = c.number;
++            idealOk = SetThreadIdealProcessorEx(GetCurrentThread(), &pn, nullptr) ? 1 : 0;
++        }
++        if (c.setPriority)
++            priOk = SetThreadPriority(GetCurrentThread(), c.priority) ? 1 : 0;
++        std::fprintf(stderr, "[thread-place] %s: ideal %u:%u %s, priority %d %s\n", roleName(static_cast<Role>(role)), c.group,
++                     c.number, idealOk == 1 ? "ok" : idealOk == 0 ? "failed" : "-", GetThreadPriority(GetCurrentThread()),
++                     priOk == 1 ? "set" : priOk == 0 ? "failed" : "kept");
++        std::fflush(stderr);
++#endif
++    }
++}
+diff --git a/ps2xRuntime/src/lib/ps2_vu1_async.cpp b/ps2xRuntime/src/lib/ps2_vu1_async.cpp
+index b1733a2..2818532 100644
+--- a/ps2xRuntime/src/lib/ps2_vu1_async.cpp
++++ b/ps2xRuntime/src/lib/ps2_vu1_async.cpp
+@@ -10,6 +10,7 @@
+ #include "runtime/ps2_rollback_cuts.h"
+ #include "runtime/ps2_perf_stats.h"
+ #include "ThreadNaming.h"
++#include "runtime/ps2_thread_placement_api.h"
+ 
+ #include <atomic>
+ #include <cstdio>
+@@ -258,6 +259,7 @@ namespace ps2_vu1_async
+         {
+             t_vu1Worker = true;
+             ThreadNaming::SetCurrentThreadName("VU1Worker");
++            ps2_thread_placement::applyToCurrentThread(ps2_thread_placement::kVu1Worker);
+             uint32_t mxcsr = _mm_getcsr();
+             State &s = *g_s;
+             s.vu1.consume([&](const Header &h, const uint8_t *payload)
+@@ -321,6 +323,7 @@ namespace ps2_vu1_async
+         {
+             t_gsWorker = true;
+             ThreadNaming::SetCurrentThreadName("GSFrontWorker");
++            ps2_thread_placement::applyToCurrentThread(ps2_thread_placement::kGsFrontWorker);
+             uint32_t mxcsr = _mm_getcsr();
+             State &s = *g_s;
+             s.gs.consume([&](const Header &h, const uint8_t *payload)
+-- 
+2.55.0.windows.3
+
