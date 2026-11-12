@@ -8,6 +8,7 @@
 #include "runtime/ps2_audio.h"
 #include "runtime/ps2_perf_stats.h"
 #include "runtime/ps2_memory.h"
+#include "runtime/ps2_switches.h"
 #include "ps2x/iop/iop_host.h"
 #include "runtime/gs/gs_frontend.h"
 #include "Stubs/CD.h"
@@ -1316,6 +1317,44 @@ namespace tekken4
         setReturnS32(ctx, static_cast<int32_t>(next & 0x7FFFFFFFu));
     }
 
+    // Widescreen, offline only: stage objects culled against the 16:9 view (TEKKEN4_WS_CULL, default on).
+    // FUN_00181108 draws one stage object; it first tests the object's bounding sphere (view space) against the screen
+    // frustum planes at 0x2c67f0 (x, plane 0) and 0x2c6820 (y, plane 3), built each frame by FUN_00200ed8 ->
+    // FUN_00200d58(640, 448, focal 0x2c6870): plane 0 = (1, 0, k, 0) / sqrt(1 + k^2) with k = 320 / focal. 0 = outside
+    // (not drawn), 1 = inside, 2 = partly (then the guard-band planes at 0x2c6830 decide about clipping). With the 3D
+    // squeezed to 3/4 on the host (docs/WIDESCREEN.md) the picture shows 4/3 of the 4:3 view's width, so objects at the
+    // 16:9 sides were never submitted and popped in and out there. During this function only, plane 0 gets k * 4/3; the
+    // y plane, the guard band and every other user of the planes (FUN_001b9e50 tests the fighters with them) see the
+    // game's values. This changes what the game draws and so guest RAM (the object's visibility byte, the VU1 packets)
+    // and EE time: never online (TEKKEN4_NET set), where both PCs must simulate the same game whatever their aspect.
+    constexpr uint32_t kStageObjectDraw = 0x00181108u;
+    constexpr uint32_t kScreenPlaneX = 0x002c67f0u;
+    bool g_wsCullOffline = false;
+    std::atomic<uint64_t> g_wsCullCalls{0};
+    void stageObjectDraw(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (!g_wsCullOffline || !PS2_SWITCH("widescreen"))
+        {
+            FUN_00181108_0x181108(rdram, ctx, runtime);
+            return;
+        }
+        float plane[4];
+        std::memcpy(plane, rdram + kScreenPlaneX, sizeof plane);
+        if (!(plane[0] > 0.0f) || !(plane[2] > 0.0f) || plane[1] != 0.0f)
+        {
+            FUN_00181108_0x181108(rdram, ctx, runtime);
+            return;
+        }
+        const float k = plane[2] / plane[0] * (4.0f / 3.0f);
+        const float n = 1.0f / std::sqrt(1.0f + k * k);
+        const float wide[4] = {n, 0.0f, k * n, plane[3]};
+        std::memcpy(rdram + kScreenPlaneX, wide, sizeof wide);
+        if (g_wsCullCalls.fetch_add(1, std::memory_order_relaxed) == 0u)
+            RUNTIME_LOG("[tekken4] widescreen stage culling active (screen plane x k " << plane[2] / plane[0] << " -> " << k << ")\n");
+        FUN_00181108_0x181108(rdram, ctx, runtime);
+        std::memcpy(rdram + kScreenPlaneX, plane, sizeof plane);
+    }
+
     // Debug: the same close, logged from frame 4 on (TEKKEN4_IRQ_LOG).
     std::atomic<int> g_closeLogLeft{60};
     void closeTagLogged(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -1651,6 +1690,15 @@ namespace tekken4
         runtime.registerFunction(kSceMpegGetPicture, mpegGetPicture);
         runtime.registerFunction(kIpuImagesDecode, ipuImagesDecode);
         runtime.registerFunction(kRand, guestRand);
+        {
+            const char *net = std::getenv("TEKKEN4_NET");
+            const char *wsCull = std::getenv("TEKKEN4_WS_CULL");
+            g_wsCullOffline = !(net && *net) && !(wsCull && std::strcmp(wsCull, "0") == 0);
+            if (g_wsCullOffline)
+                runtime.registerFunction(kStageObjectDraw, stageObjectDraw);
+            RUNTIME_LOG("[tekken4] widescreen stage culling: "
+                        << (g_wsCullOffline ? "16:9 view while widescreen is on (offline)" : "4:3 view (online or TEKKEN4_WS_CULL=0)") << "\n");
+        }
         if (const char *presentLog = std::getenv("TEKKEN4_PRESENT_LOG"))
         {
             // Debug aid for a shaking picture: for <seconds>, samples the presented frame every 5 ms and logs each

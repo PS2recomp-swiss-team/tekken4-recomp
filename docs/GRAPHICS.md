@@ -16,7 +16,7 @@ resolutions, anti-aliased, settings like T5DR Online. All switches are environme
 | 2D / HUD | `TEKKEN4_HUD` | **soft**, sharp | sharp = "sharp bilinear" for magnified 2D sprites of game textures (HUD, menus, fonts, portraits): each texel keeps its colour with a one-pixel smooth edge instead of the GS's bilinear blur stretched over several pixels. Only above native. |
 | Fullscreen | `TEKKEN4_FULLSCREEN` | **0**, 1/borderless, exclusive | 1 = borderless fullscreen on the window's monitor; exclusive requests exclusive fullscreen at the monitor's resolution. **F11 or Alt+Enter** toggles while playing (patch 83); Enter alone is the pad's Start. No latency saving is established for a player's setup. |
 | Window scaling | `TEKKEN4_WINDOW_FILTER` | **area**, sharp, bilinear, nearest | how the picture is scaled to the window: area = averages all picture pixels under a window pixel when the picture is larger (a 4K picture in a 1080p window = supersampling), bilinear when it is smaller; sharp = sharp bilinear when enlarging (native in a big window). |
-| Widescreen | `TEKKEN4_WIDESCREEN` | **0**, 1 (on/16:9) | 1 = fights and every other 3D scene at 16:9 with a wider view; the HUD keeps its 4:3 shape in the middle; menus, movies and loading screens stay 4:3 (pillarboxed). Host-side only (the GS draws the game's 4:3 3D 3/4 as wide and fills the sides with what the game draws beyond the 4:3 edges), so the simulation is the same: a 16:9 and a 4:3 player play online together. **F9** toggles it in the game. docs/WIDESCREEN.md. |
+| Widescreen | `TEKKEN4_WIDESCREEN` | **0**, 1 (on/16:9) | 1 = fights and every other 3D scene at 16:9 with a wider view; the HUD keeps its 4:3 shape in the middle; menus, movies and loading screens stay 4:3 (pillarboxed). Host-side (the GS draws the game's 4:3 3D 3/4 as wide and fills the sides with what the game draws beyond the 4:3 edges); offline the game's stage culling also uses the 16:9 view (`TEKKEN4_WS_CULL`, default on, never online), so railings, glass and shop fronts at the sides no longer pop in. Online the simulation is the same: a 16:9 and a 4:3 player play together. **F9** toggles it in the game. docs/WIDESCREEN.md. |
 
 Developer switches: `PS2X_GL_SPRITE_SNAP=0` (old sprite edges), `PS2X_GL_REGION_LINEAR=0` (CLAMP region modes point
 sampled as before), `PS2X_GS_NATIVE_LINES` (picture height the steps are computed from, 448).
@@ -104,6 +104,64 @@ LP 16-31, below normal, muted; runner and scripts in `logs\gfx015`):
 - Rollback self-test (`TEKKEN4_RB_MODE=test`): not usable on this setup -- the old exe too ends at the test's first
   snapshot (`logs\gfx015\runs\rbtest_base`); the measure-mode state hash above stands in for it.
 - Not proven: a real AMD card (none usable here), Intel GPUs, the player's exact frames.
+
+## 2026-11-12 (t4-gfx-016): glass and reflections, 0.1.5-beta report
+
+Player report (0.1.5-beta): the flicker is much better but still shows a little; glass and reflective parts still
+disappear or bug out sometimes (Building B glass, Shinjuku A/B/C glass and metal, Garage glass/metal, Mall B/C railings
+and glass); owner: also at the widescreen edges outside the 4:3 area.
+
+**Widescreen edges: found and fixed (offline).** The railings, glass panes and shop fronts there were never drawn: the
+game culls stage objects against its 4:3 view (FUN_00181108). Offline the culling now uses the 16:9 view; online it
+stays 4:3 on both PCs. docs/WIDESCREEN.md "Objects at the sides" and "Measured" (4:3 state hash and pictures identical
+to the base exe; at 16:9 the 4:3 centre identical in every compared picture, the sides filled; rollback pair 16:9 vs
+4:3 with 0 mismatches).
+
+**Glass and reflections at 4:3: not reproduced on this PC (RTX 3090).** How the stages draw glass (draw dumps,
+Building B): a mask pass (`Cs*As + Cd`, ATST NEVER + AFAIL FB_ONLY: colour and alpha, no Z) writes the reflection
+strength into destination alpha, then the reflection pass (`Cs*Ad + Cd`, a T8 environment texture) reads it; both test
+Z GEQUAL against the pane drawn before. 10-20 such shader-blend draws a picture in fights (`PS2X_GL_FBREAD_STATS`).
+Checked, scripted VS fights (Kazuya vs Paul, both pads fuzzed from frame 2700), a picture every 10 frames from 3000 to
+6000 (301 per run), runner `D:\t4-night\w018\t4gfx-run` (local):
+
+- Against the runtime's CPU GS renderer (`PS2X_GS_BACKEND=cpu`: integer Z, the GS blend in integers; it has its own
+  dots on the fighters and sometimes returns a half-drawn picture, those frames skipped) at native: no frame where glass,
+  a reflection or a railing is missing or different. Pixels off by more than 48 levels after a 5x5 median, mean per
+  picture: Building B 318, Shinjuku A 2,486, B 639, C 676, Parking (Garage) 174, Mall B 289 (Mall C not run against the CPU renderer); what differs is
+  effect glow (the EWGF arc is brighter in GL), frame edges and the CPU renderer's own dots.
+- 1080p (scaled down to native for the comparison): Building B mean 443, the same picture.
+- Consecutive pictures (Building B, frames 3880-4000, every frame): the panes show the same reflection from frame to
+  frame; the only one-frame outliers are fast fighter limbs.
+- Texture barrier vs forced copies (PS2X_GL_TEXTURE_BARRIER=0 on the OpenGL 3.3 path of patch 99l, built on this base
+  for the test only): Building B 301 of 301 pictures byte-identical to the 4.6 path, Shinjuku B 287 of 301 (the other 14
+  differ by 1-3 pixels). The feedback handling does not change the picture on NVIDIA.
+- Vertex Z beyond the Z16 range (the renderer wraps it to the low 16 bits, the GS clamps): in fights only the shadow
+  map (Z test ALWAYS) and HUD draws at 0x0FFFFFF0 (GEQUAL, wins either way). Not the cause.
+- Pass/fail order of alpha-tested draws: the stages draw nearly everything with ATST EQUAL 0x80 + AFAIL FB_ONLY, and the
+  renderer draws all passing fragments of a batch before the failing ones, where the GS goes triangle by triangle.
+  About a third of those batches have overlapping triangles (Shinjuku A: 24,428 of 75,900 per 300 pictures). The
+  difference only ever adds a translucent (failing) layer in front of an opaque one of the same batch that the GS would
+  have painted over; it never removes glass, and the CPU comparison shows no visible case. Left as it is.
+
+So on this GPU the glass is drawn like the reference in every compared picture. What remains for the report is a GPU
+difference (the player's card is not known here; 99d's report came from AMD) or a moment the scripted fights do not
+reach.
+
+Which layers still depend on the GPU's depth rounding (the "tiny bit" of flicker left after 99d): the same runs with
+`PS2X_GL_ZBIAS_TEST=0.05` (every draw's depth moved by +-0.05 Z step, a stand-in for another GPU's interpolation) change
+up to 805 pixels a picture on Building B and up to 5,531 on Shinjuku B (> 24 levels; 0 of 301 pictures identical). What
+changes are thin diagonal stripes of the floors' shine layer and dots of the fighters' highlight pass: layers drawn over
+a surface with ZTST GEQUAL but with other vertices (a sloped plane interpolated from other corners), so a tie is decided
+by the last bits of the interpolation on any GPU. The glass panes and shop windows did not change
+(`D:\t4-night\w018\t4gfx-run\pics\zb05_shinb_f3780.png`, `..._f5260.png`). Not changed: a depth tolerance for such
+layers (+x step on Z-masked GEQUAL draws) would fix the stripes but also lets a layer through that the GS hides by one
+Z step (HUD parts are stacked that way), and a half step rounds differently per GPU; it needs a check on an AMD card
+first.
+
+Next test for the glass report: the player's GPU, a screenshot or short video of the moment, and the same moment with
+`PS2X_GL_FBREAD_SPLIT=0` and with `PS2X_GL_ZFORMAT=float` (99d's switches: if the picture then changes, the report is
+the overlapping-triangle or the depth path). Once the OpenGL 3.3 path (99l, branch t4-gl33-020) is in a build,
+`PS2X_GL_TEXTURE_BARRIER=0` (copies instead of the texture barrier) tells whether the driver's barrier is the cause.
 
 ## What was wrong and what changed
 

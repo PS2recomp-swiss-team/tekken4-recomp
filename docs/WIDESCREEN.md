@@ -10,7 +10,7 @@ loading screens stay 4:3 with black bars at the sides. The window opens 16:9.
 Online: each player picks their own. A 16:9 player and a 4:3 player play together; nothing of the setting reaches
 the game's simulation (below), so there is no desync and no build difference.
 
-## How it works: host side only
+## How it works: host side only (offline also the stage culling, below)
 
 The game runs its own 4:3 code; no guest instruction, guest memory word, IOP state or EE cycle changes. All of it is
 in the GS frontend (`GS::widescreenAdjust`, `gs_frontend.cpp`) and the window (`ps2_runtime.cpp`):
@@ -50,14 +50,32 @@ Cause: FUN_00182A80 projects each fighter with the camera matrix and stores the 
 (0x216500) reads them. A wider projection changes gameplay, and the extra visible geometry costs the EE ~5 ms per
 fight frame. So the words would make a 16:9 and a 4:3 player desync. They are not used.
 
-## Known limit: objects at the sides pop in
+## Objects at the sides: the game's culling (offline: 16:9 culling; online: as before)
 
-The game culls stage objects against its own 4:3 view. At the 16:9 sides an object (a floor piece, a wall, a phone
-booth) is drawn only while some of it is inside the 4:3 frustum, so it appears and disappears there as the camera moves
-(most likely what the player video shows on the Mall stage: a black wedge at the right edge where no floor is drawn;
-not traced to the culling code). A host-only change cannot add what the game never submits; widening the culling is a
-guest change with the problems described above. The flicker of walls, door frames and booths on AMD in BOTH aspect
-ratios was a renderer bug: docs/GRAPHICS.md "flicker on AMD" (patch 99d).
+The game culls stage objects against its own 4:3 view, so at the 16:9 sides an object (railings, glass panes, shop
+fronts, palm trees, booths, floor pieces) was drawn only while some of it was inside the 4:3 frustum: it appeared and
+disappeared there as the camera moved (player report 0.1.5-beta: "glass and railings at the edges outside the 4:3 area";
+Mall B/C railings, Shinjuku shop fronts).
+
+Where it happens (t4-gfx-016, headless Ghidra): FUN_00181108 draws one stage object. It transforms the object's
+bounding sphere into view space and tests it against the screen frustum planes at 0x2c67f0 (x, plane 0) and 0x2c6820
+(y, plane 3): outside -> not drawn (the object's visibility byte is 0), inside -> 1, partly -> 2 (then the guard-band
+planes at 0x2c6830 decide about clipping). The planes are rebuilt every frame by FUN_00200ed8 -> FUN_00200d58(640, 448,
+focal length 0x2c6870): plane 0 = (1, 0, k, 0) / sqrt(1 + k^2) with k = 320 / focal. The same planes are also read by
+FUN_00200f40 / FUN_00201130, which FUN_001b9e50 uses for the fighters; that is why the planes themselves are not changed.
+
+`runtime/tekken4_overrides.cpp` (`stageObjectDraw`, `TEKKEN4_WS_CULL`, default on): offline, while widescreen is on, plane
+0 holds k * 4/3 (the 16:9 view) only for the duration of FUN_00181108 and is put back right after it; the y plane, the
+guard band and every other reader see the game's values. Log: `[tekken4] widescreen stage culling: ...`.
+
+This is a guest change: the object's visibility byte, the VU1 packets and the EE time differ from a 4:3 game, so it is
+**never active online** (`TEKKEN4_NET` set: the override is not even registered; both PCs simulate the game's own 4:3
+culling whatever their aspect, as before). A 16:9 player and a 4:3 player still play together. Offline the fight itself
+does not change (same KO frames and health, the 4:3 centre of every compared picture identical, see Measured), only what
+is drawn at the sides. `TEKKEN4_WS_CULL=0` = the old 4:3 culling at 16:9.
+
+The flicker of walls, door frames and booths on AMD in BOTH aspect ratios was a renderer bug: docs/GRAPHICS.md
+"flicker on AMD" (patch 99d).
 
 ## Evidence
 
@@ -67,3 +85,25 @@ Offline (measure mode, same script, NETHASH every 30 frames, RDRAM dumps): wides
 ## Measured
 
 (filled in by the runs below)
+
+### 16:9 stage culling (t4-gfx-016, 2026-11-12)
+
+Build: release-t4-016-dev ed81c81 runtime (PS2Recomp series up to 99n) + this override, the 0.1.5 game DLL; scripted VS
+Kazuya vs Paul, both pads fuzzed from frame 2700, measure mode with the full state hash per frame, a picture every 10
+or 30 frames from 3000 to 6000, RTX 3090, BelowNormal, LPs 16-23; runner and pictures in `D:\t4-night\w018\t4gfx-run`
+(local, not in git).
+
+| run | compared | result |
+|---|---|---|
+| 4:3, this build vs the base exe, Building B | 8,958 frames state hash, 301 pictures | 0 different, 301 byte-identical |
+| 4:3, this build vs the base exe, Mall C | 9,000 frames, 301 pictures | 0 different, 301 byte-identical |
+| 16:9, culling on vs `TEKKEN4_WS_CULL=0`, Building B | 301 pictures | 4:3 centre identical in 301 of 301; 261,080 pixels changed at the sides (statue base, wall, light beam appear) |
+| same, Parking (Garage) | 301 pictures | centre identical 301/301; 628,474 side pixels (glass doors and lift at the left edge, was black) |
+| same, Mall C (diag build, same override) | 101 pictures | centre identical 101/101; 89,893 side pixels (palm tree, railing posts) |
+| same, Shinjuku B (diag build) | 101 pictures | centre identical 101/101; 95,177 side pixels (shop fronts left, booth right) |
+| 16:9 culling on vs off, the fight itself | KO frames, winner, health | identical in all four stages (e.g. Building B KO at 4440 and 6139, Paul 41 / 135) |
+| rollback pair, host 16:9 / joiner 4:3, RTT 60, jitter 5, 3 % loss, Mall, 6,000 frames | 199 hashes per side | 0 mismatches; both sides log "4:3 view (online ...)"; 782 rollbacks on the joiner, depth up to 9 |
+
+The 16:9 game's state hash differs from the 4:3 game's (the visibility bytes and VU1 packets): that is why the
+override is offline only. Pictures (old | new | changed pixels magenta): `D:\t4-night\w018\t4gfx-run\pics\fin_ws_*.png`,
+`wsmall_*.png`, `wsshinb_*.png`.

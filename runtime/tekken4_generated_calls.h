@@ -11,6 +11,7 @@
     {                                                                              \
         ps2GameDllOriginal(address)(rdram, ctx, runtime);                          \
     }
+T4_GENERATED_FUNCTION(FUN_00181108_0x181108, 0x00181108u)
 T4_GENERATED_FUNCTION(FUN_0018e1e0_0x18e1e0, 0x0018e1e0u)
 T4_GENERATED_FUNCTION(FUN_00193800_0x193800, 0x00193800u)
 T4_GENERATED_FUNCTION(FUN_00227bd8_0x227bd8, 0x00227bd8u)
