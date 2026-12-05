@@ -1,24 +1,38 @@
-TEKKEN 4 (USA) fuer den PC - Tekken 4 0.1.5-beta
+TEKKEN 4 (USA) fuer den PC - Tekken 4 0.1.6-beta
 ================================================
 
 Keine Spieldaten enthalten. Du brauchst dein eigenes Tekken-4-Abbild: USA, SLUS-20328, als .iso.
 
-So spielst du:
-  1. Diesen Ordner nicht selbst starten: den Launcher OpenRecomp-FGC benutzen
-     (im Zip: "Start OpenRecomp-FGC.cmd" ganz oben, oder OpenRecomp-FGC-Setup installieren).
-  2. Im Launcher: Tekken 4 > Bauen, deine .iso waehlen, Bauen. Beim ersten Mal etwa 2 Minuten.
-     Nichts wird heruntergeladen, nichts muss installiert werden (kein Visual Studio, kein Git, kein Internet).
-  3. Spielen oder Online.
+Zwei Wege zu starten:
+  A. Mit OpenRecomp-FGC (der Haupt-Launcher, mit Lobby; im Zip: "Start OpenRecomp-FGC.cmd" ganz oben,
+     oder OpenRecomp-FGC-Setup installieren): Tekken 4 > Bauen, deine .iso waehlen, Bauen. Dann Spielen oder Online.
+  B. Mit dem kleinen Launcher in diesem Ordner: Tekken4.cmd doppelklicken.
+     Reiter: Offline spielen, Spiel bauen, Einstellungen, Steuerung, Online (direkt: einer hostet,
+     der andere tippt die Adresse ein; kein Server noetig).
+  Beim ersten Mal dauert das Bauen etwa 2 Minuten. Nichts wird heruntergeladen, nichts muss installiert werden.
+  Nach jedem Update einmal neu bauen. Immer nur ein Spiel gleichzeitig.
+
+Online direkt: beide Spieler brauchen dieselbe Version (0.1.6-beta) und dasselbe Haekchen
+"Start at VS character select". Nur der Host gibt UDP-Port 7400 im Router an seinen PC frei (mit einem
+gemeinsamen VPN wie Tailscale, ZeroTier oder Radmin VPN nicht noetig). Die Windows-Firewall fragt zweimal
+(Python, dann das Spiel): beide erlauben. Neu: mit zwei Spielen auf einem PC getestet, zwischen zwei PCs
+noch nicht: sag uns, wie es laeuft. Schritt fuer Schritt (Englisch): README.md.
 
 Was in diesem Ordner liegt:
   bin\        das fertige Spielprogramm (ohne Spieldaten) und der Recompiler
   toolchain\  der mitgelieferte Compiler (clang-cl, lld-link), der den Spielcode aus deiner ISO uebersetzt
-  python\     das mitgelieferte Python fuer die Build-Schritte
+  python\     das mitgelieferte Python fuer die Build-Schritte und den kleinen Launcher
+  launcher\   der kleine Launcher (Tekken4.cmd startet ihn)
   source\     der Quellcode von PS2Recomp, tools\ runtime\ patches\ config\ unser Quellcode (GPL-3)
   game\, generated\, deps\, build\, logs\  entstehen beim Bauen auf deinem PC (nie im Zip)
 
-Hilfe: docs\ im Ordner, oder im Launcher Tekken 4 > Logs sammeln und uns das Zip schicken.
+Hilfe: README.md und docs\ in diesem Ordner, oder im Launcher Tekken 4 > Logs sammeln und uns das Zip schicken.
 Nicht mit Bandai Namco verbunden.
 
-English: this folder is Tekken 4 for the OpenRecomp-FGC launcher. Start the launcher, Tekken 4 > Build,
-choose your own USA .iso (SLUS-20328), Build (about 2 minutes, nothing is downloaded), then Play or Online.
+English: Tekken 4 0.1.6-beta. Two ways to start: OpenRecomp-FGC (Tekken 4 > Build, choose your own USA .iso,
+SLUS-20328, then Play or Online), or Tekken4.cmd in this folder: the small launcher with offline play, build and
+direct online Host / Join (no server needed). The first build takes about 2 minutes and downloads nothing.
+Direct online: same version and the same "Start at VS character select" box on both PCs; only the host forwards
+UDP port 7400 (not needed with a shared VPN); allow Python and the game in Windows Firewall. New: tested with two
+games on one PC. Between two PCs it is not proven yet: tell us how it goes. Step by step: README.md.
+Not affiliated with Bandai Namco.

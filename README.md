@@ -11,10 +11,10 @@ Target: **NTSC-U (USA), v1.00, SLUS-20328** on branch `us-slus20328` (PAL SCES-5
 
 ## Status
 
-**Current test version: 0.1.5-beta** (the calm version is 0.1.4). Release notes:
-[docs/RELEASE_NOTES_0.1.5-beta.md](docs/RELEASE_NOTES_0.1.5-beta.md). It needs the launcher
-OpenRecomp-FGC 0.1.3 or newer. Both players need the same Tekken 4 version online (0.1.4 and 0.1.5-beta cannot play
-each other), and everybody builds once more after updating.
+**Current test version: 0.1.6-beta** (the calm version is 0.1.4). Release notes:
+[docs/RELEASE_NOTES_0.1.6-beta.md](docs/RELEASE_NOTES_0.1.6-beta.md). It needs the launcher
+OpenRecomp-FGC 0.1.3 or newer. Both players need the same Tekken 4 version online (0.1.5-beta and 0.1.6-beta cannot
+play each other), and everybody builds once more after updating.
 
 Scope: offline play and rollback online play by direct IP or VPN, built on each player's PC from their own USA ISO.
 This release has no lobby, matchmaking or ranked play of its own (the launcher's Online page can use a T4 lobby

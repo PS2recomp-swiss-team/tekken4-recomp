@@ -1,0 +1,112 @@
+# Tekken 4 for the PC (0.1.6-beta)
+
+Tekken 4 (PlayStation 2, USA) as a native Windows program, made with PS2Recomp. The game's code is translated
+to C++ and built on your PC from your own disc image. This folder holds **no game data**: no disc files, no game
+code, no BIOS.
+
+This is a beta: for players who want the new things early and tell us what breaks.
+
+## What you need
+
+- Your own Tekken 4 disc image: **USA, SLUS-20328**, as an `.iso` file. Other versions (Europe, Japan) and other
+  games are refused. No BIOS is needed.
+- Windows 10 or 11, 64-bit, 4 GB of memory. The first build needs about 3.5 GB of free space on the drive of this
+  folder.
+- A graphics card with OpenGL 3.3 or newer.
+- For a steady 60 fps in fights: a 4-core processor from about 2012 or newer. 2 cores run the game but can drop
+  below 60.
+
+Everything else is in this folder: Python, the compiler, CMake and Ninja. You install nothing, and the build
+downloads nothing.
+
+## Two ways to start
+
+1. **OpenRecomp-FGC** (the main launcher, with the lobby): open it, then Tekken 4 > Build, Play or Online.
+2. **The small launcher in this folder**: double-click `Tekken4.cmd`. It has the tabs Play offline, Build game,
+   Settings, Controls and Online (direct Host / Join, no server needed).
+
+Both use the same built game. Run one game at a time.
+
+## Build the game (once, and again after every update)
+
+1. Small launcher: tab **Build game**. Choose your `.iso` with Browse. The launcher reads the disc and takes only
+   Tekken 4 (USA), SLUS-20328; for any other image it says what it found.
+2. Press **BUILD GAME**. The first build takes about 2 minutes.
+3. Then press **PLAY** in the tab **Play offline**.
+
+## Online by direct IP (small launcher, tab Online)
+
+New: tested with two games on one PC. Between two PCs it is not proven yet: tell us how it goes.
+
+One player hosts, the other joins. No lobby, no ranked play.
+
+1. **Same version on both PCs.** Both players need this Tekken 4 version (0.1.6-beta), built from their own USA
+   disc image. 0.1.6-beta cannot play 0.1.5-beta or older. The Online tab shows the version and build id: compare
+   them with your opponent.
+2. **The host makes the port reachable.** The game uses **UDP port 7400** (you can change it; it must be the same
+   on both PCs).
+   - Over the internet: only the host forwards UDP 7400 in the router to this PC. The joiner forwards nothing.
+   - With a shared VPN (Tailscale, ZeroTier, Radmin VPN): no forwarding at all. Use the VPN address.
+   - If your internet line has no public IPv4 address of its own (DS-Lite, CGNAT; often cable and mobile
+     internet), forwarding cannot work: use a VPN.
+3. **The host tells the joiner the address.** The Online tab shows this PC's address on your network or VPN.
+   Over the internet the joiner needs the host's public IPv4 address instead: your router's status page shows it.
+   Share it only with your opponent: a direct host has no password, and the first game of the same version that
+   reaches the port during the wait plays with you.
+4. **Same box on both PCs:** "Start at VS character select" must be ticked on both, or off on both.
+5. **Both press START ONLINE at about the same time.** Host: choose Host. Joiner: choose Join and type the host's
+   address: four numbers with dots, as the host told you; add `:7400` (a colon and the port) if you like. Each PC
+   first checks its game files (this can take a few minutes); then each waits up to 300 seconds for the other.
+6. **Windows Firewall asks twice:** first for Python (the connection check), then for the game
+   (`ps2EntryRunner.exe`). Allow both.
+7. With the box ticked, both games go to VS character select by themselves (about 20 seconds); then each player
+   picks a fighter.
+   Sound is always on online.
+8. To leave, close the game window: the other game notices at once. **Stop session** ends the game at once; the
+   other game then notices after about 20 seconds. Each new match or opponent is a new start on both PCs.
+
+The Online tab shows what happens. If the two games are not the same version, or the box differs, it says so.
+If the other game did not answer, check the address, the port, the router forwarding and the firewall, then start
+again on both PCs. If the two games went out of sync: close both and send us the logs of both PCs.
+
+Both players should use the small launcher for direct play. A mix with OpenRecomp-FGC's Direct IP page has not been
+tested.
+
+## Settings and switches
+
+In the small launcher, tab **Settings**: internal resolution (Low or Lowest on old PCs), widescreen 16:9 (F9 in the
+game), anti-aliasing, fullscreen (F11 or Alt+Enter in the game), sound.
+
+Switches for special cases: set them in a command window before you start the launcher, for example
+`set TEKKEN4_WS_CULL=0` and then `Tekken4.cmd`.
+
+| Switch | What it does |
+|---|---|
+| `TEKKEN4_WS_CULL=0` | Widescreen offline: the old 4:3 culling, objects at the sides pop in again (default: on) |
+| `TEKKEN4_THREAD_PLACE=0` | 2-core PCs: Windows places the game's threads as before 0.1.6-beta (default: on) |
+| `TEKKEN4_MOVIE_AUDIO_DELAY_MS=1770` | Holds the intro's sound until its first scene |
+
+**Old graphics chips:** if the PC has no OpenGL 4.3, the game now starts on OpenGL 3.3 by itself (for example Intel
+HD 2500 / 4000). New, not yet run on a real old graphics chip: please report. Use Native, Low or Lowest there. Below
+OpenGL 3.3 (Intel HD 2000 / 3000) the game says it cannot draw on this PC and ends.
+
+## Logs
+
+- `logs\launcher\last_run.log`: the last game or online session started from the small launcher (the Open last log
+  and Open session log buttons).
+- `logs\net\play_host_...` and `logs\net\play_join_...`: one folder per online game (`net.log`, `rb_frames.log`).
+- `logs\build_game.log`: the last build.
+- `powershell -File tools\collect_test_logs.ps1` (after closing the game) collects the online logs as plain text into
+  `test-results\`. In OpenRecomp-FGC: Tekken 4 > Collect logs.
+
+Send them with a line on what you were doing. Never send your disc image, the `game` folder or save files.
+
+More: `docs\RELEASE_NOTES_0.1.6-beta.md`, `docs\KNOWN_ISSUES.md`, `docs\LINUX_STEAM_DECK.md`,
+`docs\THIRD_PARTY.md`.
+
+## Licence
+
+GPL-3.0, like PS2Recomp (see `LICENSE`). The network code is MIT. The programs and libraries in this folder keep
+their own licences: `LICENSES\` and `docs\THIRD_PARTY.md`.
+
+Tekken is a trademark of Bandai Namco Entertainment. This project is not affiliated with or endorsed by Bandai Namco.

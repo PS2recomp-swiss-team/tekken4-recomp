@@ -1,79 +1,64 @@
-# T4 beta: known issues and limits
+# Tekken 4 0.1.6-beta: known issues and limits
 
-2026-10-31. Intended scope: offline play and rollback online by direct IP or
-VPN in the new launcher, using each player's own USA v1.00 ISO (SLUS-20328).
-There is no lobby, matchmaking or ranked mode in this beta scope.
-The owner's two-PC test is still pending in the evidence available here.
+Scope: offline play, and rollback online by direct IP or VPN, built on each player's PC from their own USA v1.00
+disc image (SLUS-20328). This version has no lobby, matchmaking or ranked play of its own (OpenRecomp-FGC's Online
+page can use a Tekken 4 lobby server where one is set up).
 
-## Reported issues
+## Direct online
 
-* **The intro opens with about 2 seconds of black while its music already
-  plays.** The music is heard about 2 seconds before the first scene. The movie on the disc opens with
-  1.77 s of black pictures and a fade-in while its sound track is at full
-  level from the start; the game starts sound and picture together
-  (docs/MOVIE_AUDIO.md, "Intro: the music is heard before the picture").
-  `TEKKEN4_MOVIE_AUDIO_DELAY_MS=1770` holds the sound until the first scene.
-  Sound and background music were reported working in the developer build.
-  Lower volume is not a fix; sound-on testing of the release build, with a
-  check of the intro's sync, is still required.
-* **One side can stall.** The supplied simulated-network pairs ran two games
-  on one PC and GPU. Some runs had deep prediction and seconds of waiting on
-  one side; other runs of the same build were balanced. Coalescing reduced
-  traffic, but a stall cure has not been proved. Two physical PCs remove that
-  shared contention, not every possible cause. See
-  [ROLLBACK_ASYMMETRY.md](ROLLBACK_ASYMMETRY.md).
-* **Online still pays the boot cost.** Plan for a cold boot per online match
-  or new opponent; the owner reports about 20 seconds per opponent. Persistent
-  opponent sessions and direct entry into a fight are not implemented features.
-  An in-game rematch is a separate path and must pass the two-PC test before
-  being advertised. See [DIRECTFIGHT_T4.md](DIRECTFIGHT_T4.md).
-  2026-11-10: the rematch question in the game is in this version but off by
-  default (it needs `TEKKEN4_INGAME_REMATCH=1` and a peer that offers it too): a
-  rematch plays on in the running game, no boot. Measured with two games on one
-  PC only; the two-PC test and a run through a real lobby are still open. A new
-  opponent is still a new game.
-* **Startup and loading can pause.** Short pauses at startup and after character
-  selection were reported. A game that remains stuck needs investigation;
-  indefinite loading is not accepted as normal.
-* **Beach-stage rendering can show bright dots** in the sand at high resolution.
-* **Widescreen online: objects at the sides pop in.** At 16:9 the game shows more
-  at the left and right than it was made for. Offline the game now culls the stage
-  for the 16:9 view (railings, glass, shop fronts stay); online it keeps its 4:3
-  culling on both PCs, so objects can still appear late at the sides there
-  ([WIDESCREEN.md](WIDESCREEN.md)).
-* **No minimum PC for 60 fps online yet.** Which processor holds 60 fps online
-  has not been measured. A stand-in for a 2-core PC from 2012 ran fights at
-  about 50-55 fps ([TOASTER.md](TOASTER.md)).
+* **New: tested with two games on one PC. Between two PCs it is not proven yet: tell us how it goes.**
+* **No password.** A direct host plays with the first game of the same version that reaches its UDP port while it
+  waits. Share your address only with your opponent.
+* **Both players need a reachable UDP path.** The game does not set up your router or firewall. Over the internet
+  the host forwards the UDP port (default 7400) to its PC; with a shared VPN nobody forwards anything; behind
+  DS-Lite / CGNAT only a VPN works. Windows Firewall asks twice (Python for the check, then the game): allow both.
+  A failed connection that leaves an offline game running is not an online session: close it and start again on
+  both PCs.
+* **Same version and same box on both PCs.** 0.1.5-beta and 0.1.6-beta cannot play each other. The box "Start at
+  VS character select" must be the same on both PCs; the launcher says so when it differs.
+* **Both players should use the same launcher.** The small launcher's direct play together with OpenRecomp-FGC's
+  Direct IP page has not been tested.
+* **A stopped game is noticed late.** When a game window is closed normally, the other game notices at once; when a
+  game is ended with Stop session, killed or crashes, after about 20 seconds.
+* **Online still pays the boot cost.** Every online match or new opponent starts both games again (about 20
+  seconds). The rematch question in the game is off by default and not tested between two PCs.
+* Online games use an empty memory card in their own log folder, not your offline save. Sound is always on online.
 
-## Limits that still need release proof
+## Game
 
-* Local-instance netplay reports include zero mismatches, but they do not prove
-  two-PC pacing, every frame, audible output, rematches or internet compatibility.
-  Test the exact candidate with sound on and no network simulator. State which
-  direct-IP or VPN route passed; a VPN relay can add delay.
-* Both players need a reachable UDP path and matching game/build identities.
-  The beta does not configure a router or firewall. A failed connection that
-  leaves an offline game running is not a successful online session.
-* Online games boot straight to VS character select (`TEKKEN4_NET_AUTO_VS`,
-  default on since 2026-11-04; docs/DIRECTFIGHT_T4.md "Online boot"). The
-  presses follow the game's own scene/menu state; an unknown screen makes the
-  automation wait, and after `TEKKEN4_NET_AUTO_VS_END` (3000 frames) the
-  players take over with their pads. Online games use an empty memory card in
-  their run folder (`TEKKEN4_NET_CARD`), not the offline save.
-* The portable path B scripts exist, but this source copy proves no complete
-  player zip, clean-PC build or integration with the new launcher. The standalone
-  `Tekken4.cmd` starter does not establish that integration (the player zip no
-  longer carries it). Since 0.1.4 the build fetches nothing: no Microsoft
-  libraries are downloaded and there is no licence screen; the game program
-  comes prebuilt in the release. See [RELEASE_PATH_B.md](RELEASE_PATH_B.md).
-* Trusted online winner/score reporting and persistent sessions remain future
-  work. An incomplete session report is not proof of a win. Do not advertise
-  automatic updates or recovery without testing the actual launcher path.
+* **The intro opens with about 2 seconds of black while its music already plays.** The movie on the disc opens
+  with 1.77 s of black pictures while its sound track plays at full level from the start; the game starts sound
+  and picture together. `TEKKEN4_MOVIE_AUDIO_DELAY_MS=1770` holds the sound until the first scene. A test switch,
+  `TEKKEN4_INTRO_EARLY=1` (offline only, ignored online), shows the first scene about 0.4 s sooner and starts the
+  music with it; not yet checked by ear.
+* **One side can stall online.** Some pairs of two games on one PC had seconds of waiting on one side while other
+  runs of the same build were balanced. Whether it happens between two real PCs is what this beta should show.
+* **Startup and loading can pause.** Short pauses at startup and after character select. A game that stays stuck
+  is a bug: please report it.
+* **Bright dots on the beach stage** in the sand at high resolution.
+* **Widescreen online: objects at the sides pop in.** At 16:9 the game shows more at the left and right than it was
+  made for. Offline the game now culls the stage for the 16:9 view (railings, glass, shop fronts stay;
+  `TEKKEN4_WS_CULL=0` switches that off). Online both PCs keep the game's 4:3 culling, so a 16:9 and a 4:3 player
+  can play together, and objects at the sides can still appear late.
+* **Glass and reflections flickering** was reported; we could not reproduce it yet.
+* **No minimum PC for 60 fps online yet.** Which processor holds 60 fps online has not been measured. A stand-in
+  for a 2-core PC from 2012 ran fights at about 50-55 fps.
+* **2-core processors:** the game now places its two busiest threads on their own cores
+  (`TEKKEN4_THREAD_PLACE=0` switches it off). Smoother on a 2-core test setup; not yet tried on a real old PC.
+* **OpenGL 3.3 on old graphics chips:** new, not yet run on a real old graphics chip: please report. Its speed there
+  is unknown; keep the internal resolution at Native, Low or Lowest. Intel HD 2000 / 3000 (OpenGL 3.1) still
+  cannot draw the game.
+* DualShock 4 / DualSense pads read directly and the flicker fix for some graphics cards (0.1.5-beta) are still not
+  tried on real hardware.
 
-Stop on a desync, different scenes/results, persistent stalls, peer loss or a
-failed release gate. Keep both sides' logs and the scene/time of the problem
-for the maintainer; do not include ISO files, game data, saves or memory dumps.
+## Launchers
 
-Release claims and the final decision belong in
-[BETA_RELEASE_NOTES.md](BETA_RELEASE_NOTES.md) and
-[BETA_GO_NO_GO.md](BETA_GO_NO_GO.md). No build or game run was performed here.
+* Settings made in the small launcher (`launcher\settings.json`) are lost when OpenRecomp-FGC updates the Tekken 4
+  folder.
+* Run one game at a time: the small launcher and OpenRecomp-FGC use the same built game.
+
+## Reporting a problem
+
+Stop on a desync, different results on the two PCs, a lasting stall or a lost connection. Keep both players' logs
+(`logs\net\...` and `logs\launcher\last_run.log`, or Tekken 4 > Collect logs in OpenRecomp-FGC) and say what you
+were doing. Never send your disc image, game files, saves or memory dumps.
