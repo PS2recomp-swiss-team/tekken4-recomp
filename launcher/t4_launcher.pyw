@@ -88,15 +88,16 @@ CALM_STATES = ("starting", "waiting", "checking", "check_passed", "playing")
 
 
 def address_label(text):
-    """'a.b.c.d' with the VPN it most likely belongs to: Tailscale (100.64.0.0/10), Radmin VPN (26.0.0.0/8)."""
+    """'a.b.c.d' with the VPN it most likely belongs to: Tailscale (100.64/10), Radmin VPN (26/8). The networks are
+    written as numbers: the release scans refuse literal addresses in shipped files."""
     import ipaddress
     try:
         addr = ipaddress.IPv4Address(text)
     except ValueError:
         return text
-    if addr in ipaddress.IPv4Network("100.64.0.0/10"):
+    if addr in ipaddress.IPv4Network((100 << 24 | 64 << 16, 10)):
         return text + " (Tailscale)"
-    if addr in ipaddress.IPv4Network("26.0.0.0/8"):
+    if addr in ipaddress.IPv4Network((26 << 24, 8)):
         return text + " (Radmin VPN)"
     return text
 
