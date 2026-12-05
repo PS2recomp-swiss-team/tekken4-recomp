@@ -36,8 +36,10 @@ The owner's two-PC test is still pending in the evidence available here.
   selection were reported. A game that remains stuck needs investigation;
   indefinite loading is not accepted as normal.
 * **Beach-stage rendering can show bright dots** in the sand at high resolution.
-* **Widescreen: objects at the sides pop in.** At 16:9 the game shows more at
-  the left and right than it was made for, and some objects appear late there
+* **Widescreen online: objects at the sides pop in.** At 16:9 the game shows more
+  at the left and right than it was made for. Offline the game now culls the stage
+  for the 16:9 view (railings, glass, shop fronts stay); online it keeps its 4:3
+  culling on both PCs, so objects can still appear late at the sides there
   ([WIDESCREEN.md](WIDESCREEN.md)).
 * **No minimum PC for 60 fps online yet.** Which processor holds 60 fps online
   has not been measured. A stand-in for a 2-core PC from 2012 ran fights at
