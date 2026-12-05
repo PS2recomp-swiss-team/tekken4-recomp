@@ -67,8 +67,9 @@ def player_environment(a, inherited):
 # buffered and complete only after the game exits. A daemon thread follows net.log while the game runs and prints one
 # line per kind, once each: net_connected:, net_no_session:, net_peer_lost:, net_desync:. The launcher reads them.
 NO_SESSION_TEXTS = {
-    "no_peer": "The other game did not answer in {seconds} seconds. Check the address, the port, and that "
-               "'Start at VS character select' is the same on both PCs.",
+    "no_peer": "The other game did not answer in {seconds} seconds. Check the address, the port, that "
+               "'Start at VS character select' is the same on both PCs, and that Windows Firewall allows the game "
+               "(ps2EntryRunner.exe) on the host: its question can be hidden behind the game window.",
     "build_mismatch": "The other game is a different build. Both players need the same Tekken 4 version: "
                       "update both, then build the game again.",
     "auto_vs_mismatch": "The two games are set up differently. The box 'Start at VS character select' must be the "

@@ -184,7 +184,8 @@ class FollowerTests(unittest.TestCase):
                     self.assertTrue(out[2].startswith("net_peer_lost: peer_quit: The other player closed the game."))
 
     def test_no_session_reasons_have_plain_texts(self):
-        cases = {"no_peer": ("did not answer in 120 seconds", "'Start at VS character select'"),
+        cases = {"no_peer": ("did not answer in 120 seconds", "'Start at VS character select'",
+                             "Windows Firewall allows the game (ps2EntryRunner.exe) on the host"),
                  "build_mismatch": ("same Tekken 4 version",),
                  "auto_vs_mismatch": ("'Start at VS character select' must be the same on both PCs",),
                  "something_new": ("could not connect",)}

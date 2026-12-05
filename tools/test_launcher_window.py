@@ -167,6 +167,39 @@ def fake_app(**extra):
     return app
 
 
+class AddressLabelTests(unittest.TestCase):
+    def test_vpn_addresses_are_named(self):
+        self.assertEqual("100.101.102.103 (Tailscale)", win.address_label("100.101.102.103"))
+        self.assertEqual("26.1.2.3 (Radmin VPN)", win.address_label("26.1.2.3"))
+        self.assertEqual("192.0.2.10", win.address_label("192.0.2.10"))
+        self.assertEqual("100.128.0.1", win.address_label("100.128.0.1"))      # outside 100.64.0.0/10
+        self.assertIn("VPN address", win.ADDRESS_NOTE)
+
+
+class CloseTests(unittest.TestCase):
+    def test_closing_during_an_online_game_asks_first(self):
+        online = core.OnlineRun.__new__(core.OnlineRun)
+        online.stop = MagicMock()
+        app = fake_app(game=online, destroy=MagicMock())
+        with patch.object(win, "messagebox") as box, patch.object(core, "release_run_lock"):
+            box.askyesno.return_value = False
+            win.App.on_close(app)
+            online.stop.assert_not_called()
+            app.destroy.assert_not_called()
+            box.askyesno.return_value = True
+            win.App.on_close(app)
+            online.stop.assert_called_once()
+            app.destroy.assert_called_once()
+
+    def test_an_offline_game_closes_without_a_question(self):
+        game = MagicMock()
+        app = fake_app(game=game, destroy=MagicMock())
+        with patch.object(win, "messagebox") as box, patch.object(core, "release_run_lock"):
+            win.App.on_close(app)
+        box.askyesno.assert_not_called()
+        game.stop.assert_called_once()
+
+
 class StaleIsoTests(unittest.TestCase):
     def test_a_saved_path_whose_file_is_gone_is_replaced_by_a_found_tekken4_image(self):
         gone = r"C:\moved\Tekken 4 (USA).iso"

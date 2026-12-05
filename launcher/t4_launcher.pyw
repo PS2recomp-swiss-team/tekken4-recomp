@@ -39,9 +39,10 @@ BANNER_PAIR_PASSED = ("New: tested with two games on one PC. Between two PCs it 
                       "goes.")
 BANNER_NOT_PROVEN = "Direct play is not proven yet: tell us how it goes."
 BANNER_NO_LOBBY = "No lobby, no ranked."
-ADDRESS_NOTE = ("This is this PC's address in your home network (LAN) or in your VPN: a player in the same network or "
-                "the same VPN uses it as it is. Over the internet the other player needs your public IPv4 address "
-                "instead: your router's status page shows it.")
+ADDRESS_NOTE = ("This is this PC's address in your home network (LAN): a player in the same network uses it as it "
+                "is. With a shared VPN give your VPN address instead (Tailscale 100.x, Radmin VPN 26.x; ZeroTier shows "
+                "it in its app). Over the internet the other player needs your public IPv4 address: your router's "
+                "status page shows it.")
 JOIN_HELP = ("Join only: the address the host gave you, for example 203.0.113.5 or 203.0.113.5:7400 (a port after the "
              "colon is used instead of the port field).")
 PORT_HELP = ("UDP port, 7400 unless you both choose another one; it must be the same on both PCs. Only the host "
@@ -84,6 +85,20 @@ ONLINE_TEXT = {
     "peer": ("The host's address is not valid. Enter the host's IPv4 address, for example 203.0.113.5.", "bad"),
 }
 CALM_STATES = ("starting", "waiting", "checking", "check_passed", "playing")
+
+
+def address_label(text):
+    """'a.b.c.d' with the VPN it most likely belongs to: Tailscale (100.64.0.0/10), Radmin VPN (26.0.0.0/8)."""
+    import ipaddress
+    try:
+        addr = ipaddress.IPv4Address(text)
+    except ValueError:
+        return text
+    if addr in ipaddress.IPv4Network("100.64.0.0/10"):
+        return text + " (Tailscale)"
+    if addr in ipaddress.IPv4Network("26.0.0.0/8"):
+        return text + " (Radmin VPN)"
+    return text
 
 
 def online_banner():
@@ -1002,7 +1017,7 @@ class App(tk.Tk):
         else:
             text, note = addrs[0], ADDRESS_NOTE
             if len(addrs) > 1:
-                note += " Other addresses of this PC: " + ", ".join(addrs[1:]) + "."
+                note += " Other addresses of this PC: " + ", ".join(address_label(a) for a in addrs[1:]) + "."
         if self.var_online_role.get() == "join":
             note = "Join: you do not need your own address. Enter the host's address below."
         self.var_online_addr.set(text)
@@ -1077,6 +1092,9 @@ class App(tk.Tk):
             self._cancelled = True
             core.kill_tree(self.build_proc)
         if self.game:
+            if isinstance(self.game, core.OnlineRun) and not messagebox.askyesno(
+                    TITLE, "Closing the launcher ends your online game now. Close it?"):
+                return
             self.game.stop()
             core.release_run_lock()
         self.destroy()

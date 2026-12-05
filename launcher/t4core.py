@@ -342,11 +342,26 @@ def is_tekken4_image(path):
     return iso_disc_id(path) == TEKKEN4_DISC_ID
 
 
+CLOUD_ONLY_ATTRIBUTES = 0x1000 | 0x40000 | 0x400000   # OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
+
+
+def cloud_only(path):
+    """True for a file whose data is not on this PC (a OneDrive 'online only' placeholder): reading it would download
+    it. Browse / Check ISO still read a file the player chose."""
+    try:
+        return bool(getattr(os.stat(path), "st_file_attributes", 0) & CLOUD_ONLY_ATTRIBUTES)
+    except OSError:
+        return False
+
+
 def scan_isos():
     """(tekken4_images, other_images) of find_isos(): only an image proven to boot SLUS_203.28 counts as Tekken 4.
-    Unreadable images and other discs are in the second list. For the Build tab's auto-fill (fail closed)."""
+    Unreadable images and other discs are in the second list. For the Build tab's auto-fill (fail closed). A cloud-only
+    file is not opened and not listed (Browse still takes it)."""
     tekken4, others = [], []
     for path in find_isos():
+        if cloud_only(path):
+            continue
         (tekken4 if is_tekken4_image(path) else others).append(path)
     return tekken4, others
 

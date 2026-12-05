@@ -210,12 +210,12 @@ class RefusalTests(unittest.TestCase):
         self.assertTrue(dpc.inside(r"d:\NIGHT-1205\t4", dpc.T4_ROOTS))
         self.assertFalse(dpc.inside(r"D:\night-1205\t4x", dpc.T4_ROOTS))
         self.assertFalse(dpc.inside(r"D:\night-1205\t4\..\or\repo", dpc.T4_ROOTS))
-        self.assertFalse(dpc.inside(r"C:\Users\tommy\Desktop\T4", dpc.T4_ROOTS))
+        self.assertFalse(dpc.inside(r"C:\Users\someone\Desktop\T4", dpc.T4_ROOTS))
         self.assertTrue(dpc.inside(r"C:\T5DROnline\build\coordination\night-1205\t4\gates\G4\x", dpc.OUT_ROOTS))
 
     def test_refusals(self):
         self.assertTrue(any("outside" in p for p in dpc.problems(self.args(t4=r"D:\t4-night\w018\gate019\t4e2e\T4built"))))
-        self.assertTrue(any("outside" in p for p in dpc.problems(self.args(out=r"C:\Users\tommy\Desktop\out"))))
+        self.assertTrue(any("outside" in p for p in dpc.problems(self.args(out=r"C:\Users\someone\Desktop\out"))))
         self.assertTrue(any("exists" in p for p in dpc.problems(self.args(out=r"D:\night-1205\t4"))))
         for port in (7400, 7460, 47731, 80):
             self.assertTrue(any("port" in p for p in dpc.problems(self.args(port=port))), port)

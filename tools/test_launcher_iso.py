@@ -133,6 +133,25 @@ class DiscIdTests(IsoCase):
         self.assertEqual([], tekken4)
         self.assertEqual(2, len(others))
 
+    def test_a_cloud_only_image_is_never_opened_by_the_scan(self):
+        cloud = make_iso(self.home / "Documents" / "t4 cloud.iso")
+        local = make_iso(self.home / "Downloads" / "t4 local.iso")
+        real_stat = os.stat
+
+        def stat(path, *a, **k):
+            st = real_stat(path, *a, **k)
+            if os.path.normcase(str(path)) == os.path.normcase(str(cloud)):
+                return type("S", (), {name: getattr(st, name) for name in ("st_size", "st_mtime_ns", "st_mode")}
+                            | {"st_file_attributes": 0x400000})()
+            return st
+        with patch.object(core.os, "stat", side_effect=stat), \
+                patch.object(core, "_disc_probe", wraps=core._disc_probe) as probe:
+            tekken4, others = core.scan_isos()
+        self.assertEqual([str(local)], tekken4)
+        self.assertEqual([], others)
+        self.assertNotIn(str(cloud), [c.args[0] for c in probe.call_args_list])
+        self.assertTrue(core.cloud_only.__doc__)
+
     def test_pal_tekken4_is_named(self):
         pal = make_iso(self.home / "Desktop" / "Tekken 4 (Europe).iso", boot="SCES_508.78")
         ok, message = core.accept_iso(str(pal))
