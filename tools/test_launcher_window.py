@@ -1,0 +1,329 @@
+"""The launcher window's own logic, without a Tk window: Online tab texts and banner, the Build tab's image fill-in,
+the end of an online run (no crash dialog), and a --selftest that fails on a wrong check and writes nothing.
+
+python -B -m unittest discover -s tools -p test_launcher_window.py -v
+"""
+import importlib.machinery
+import importlib.util
+import io
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import types
+import unittest
+from contextlib import redirect_stdout
+from unittest.mock import MagicMock, patch
+
+
+ROOT = Path(__file__).resolve().parent.parent
+PYW = ROOT / "launcher" / "t4_launcher.pyw"
+
+
+def load_window():
+    loader = importlib.machinery.SourceFileLoader("t4_launcher_window_tests", str(PYW))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+win = load_window()
+core = win.core
+SOURCE = PYW.read_text(encoding="utf-8")
+
+
+class TextTests(unittest.TestCase):
+    def test_old_texts_are_gone(self):
+        for gone in ("Beta candidate", "owner's two-PC", "TEST_ONLINE_DE", "Sound stays on for this test",
+                     "Hashing your ISO", "checking the ISO can take", "The host name did not resolve"):
+            self.assertNotIn(gone, SOURCE, gone)
+        cmd = (ROOT / "Tekken4.cmd").read_text(encoding="utf-8")
+        self.assertNotIn("TEST_ONLINE_DE", cmd)
+
+    def test_no_bytecode_is_written_into_the_game_folder(self):
+        self.assertLess(SOURCE.index("sys.dont_write_bytecode = True"), SOURCE.index("import t4core"))
+
+    def test_banner_follows_the_pair_check_constant(self):
+        self.assertEqual("New: tested with two games on one PC. Between two PCs it is not proven yet: tell us how it "
+                         "goes.", win.BANNER_PAIR_PASSED)
+        with patch.object(win, "PAIR_CHECK_PASSED", True):
+            self.assertEqual(win.BANNER_PAIR_PASSED, win.online_banner())
+        with patch.object(win, "PAIR_CHECK_PASSED", False):
+            self.assertEqual("Direct play is not proven yet: tell us how it goes.", win.online_banner())
+            self.assertNotIn("tested", win.online_banner())
+        self.assertEqual("No lobby, no ranked.", win.BANNER_NO_LOBBY)
+        for text in (win.BANNER_PAIR_PASSED, win.BANNER_NOT_PROVEN):
+            self.assertNotIn("two PCs were tested", text)
+
+    def test_every_state_has_one_plain_text(self):
+        for state in core.ONLINE_STATES + ("idle", "not_ready", "stopped", "closed_early", "stopped_early"):
+            with self.subTest(state=state):
+                text, colour = win.online_text(state, "47741")
+                self.assertIn(colour, win.COL)
+                self.assertNotIn("{", text)
+                self.assertTrue(text.endswith("."), text)
+        self.assertEqual("Not connected: the game runs offline. Close it and start again on both PCs.",
+                         win.online_text("offline")[0])
+        self.assertEqual("The two games went out of sync. Close both and send us the logs.", win.online_text("desync")[0])
+        self.assertEqual("The box 'Start at VS character select' must be the same on both PCs.",
+                         win.online_text("settings")[0])
+        self.assertEqual("Both players need the same Tekken 4 version and the same USA disc image. Update both, build "
+                         "again.", win.online_text("mismatch")[0])
+        timeout = win.online_text("timeout", "47741")[0]
+        self.assertIn("%d seconds" % core.PREFLIGHT_TIMEOUT_S, timeout)
+        self.assertIn("UDP port 47741", timeout)
+        self.assertEqual("bad", win.online_text("peer_lost")[1])
+        self.assertEqual("ok", win.online_text("playing")[1])
+        self.assertEqual("ok", win.online_text("check_passed")[1])
+
+    def test_port_help_and_notes_are_plain(self):
+        port = win.PORT_HELP.format(port=47741)
+        for part in ("UDP", "7400", "Only the host forwards it", "UDP 47741", "Tailscale", "ZeroTier", "Radmin VPN",
+                     "DS-Lite", "CGNAT", "Windows Firewall asks twice", "allow both"):
+            self.assertIn(part, port)
+        self.assertIn("public IPv4", win.ADDRESS_NOTE)
+        self.assertIn("LAN", win.ADDRESS_NOTE)
+        self.assertIn("203.0.113.5:7400", win.JOIN_HELP)
+        self.assertIn("Sound is always on online.", win.LEAVE_NOTE)
+        self.assertIn("about 20 seconds", win.LEAVE_NOTE)
+
+    def test_version_line_and_title(self):
+        info = {"version": "0.1.6-beta", "build_id": "769d3510450ea3f1"}
+        self.assertEqual("Both players need: Tekken 4 0.1.6-beta, build id 769d3510450ea3f1.", win.version_line(info))
+        self.assertEqual("TEKKEN 4 (US) - Easy Launcher 0.1.6-beta", win.window_title(info))
+        self.assertIn("(build the game first)", win.version_line({"version": "0.1.6-beta", "build_id": ""}))
+        self.assertEqual("TEKKEN 4 (US) - Easy Launcher (source checkout)",
+                         win.window_title({"version": "source checkout", "build_id": ""}))
+
+
+class FinalStateTests(unittest.TestCase):
+    def test_a_severe_state_stays_and_a_calm_one_is_never_shown_as_still_running(self):
+        for state in ("desync", "peer_lost", "offline", "mismatch", "settings", "timeout", "port_busy", "identity",
+                      "config", "peer"):
+            self.assertEqual(state, win.final_online_kind(state))
+            self.assertEqual(state, win.final_online_kind(state, stopped=True))
+        self.assertEqual("ended", win.final_online_kind("ended"))
+        self.assertEqual("ended", win.final_online_kind("playing"))
+        self.assertEqual("closed_early", win.final_online_kind("check_passed"))
+        for state in ("starting", "waiting", "checking", None):
+            self.assertEqual("stopped_early", win.final_online_kind(state))
+        for state in ("playing", "waiting", "check_passed", "ended"):
+            self.assertEqual("stopped", win.final_online_kind(state, stopped=True))
+
+
+class AutoIsoTests(unittest.TestCase):
+    def test_only_a_tekken4_image_is_filled_in(self):
+        path, msg, colour = win.auto_iso_choice([r"C:\x\my backup.iso"], [r"C:\x\Tekken Tag Tournament 2 (USA).iso"])
+        self.assertEqual(r"C:\x\my backup.iso", path)
+        self.assertEqual("ok", colour)
+        path, msg, colour = win.auto_iso_choice([], [r"C:\x\Tekken Tag Tournament 2 (USA).iso", r"C:\x\b.iso"])
+        self.assertEqual("", path)
+        self.assertEqual("Found 2 disc image(s), none is Tekken 4 (USA, SLUS-20328). Choose yours with Browse.", msg)
+        self.assertEqual("", win.auto_iso_choice([], [])[0])
+
+    def test_the_tag2_image_from_downloads_is_not_filled_in(self):
+        """The reported bug, end to end through core.scan_isos with a real (tiny) ISO9660 image in a temp home."""
+        import test_launcher_iso as iso_tests
+        home = tempfile.mkdtemp(prefix="t4win_")
+        self.addCleanup(shutil.rmtree, home, True)
+        os.makedirs(os.path.join(home, "Downloads"))
+        iso_tests.make_iso(os.path.join(home, "Downloads", "Tekken Tag Tournament 2 (USA).iso"), boot="SLUS_212.34")
+        iso_tests.make_iso(os.path.join(home, "Downloads", "Tekken 4 (USA).iso"), boot="SLUS_212.34")
+        with patch.dict(os.environ, {"USERPROFILE": home, "HOME": home}), \
+                patch.object(core, "ROOT", str(ROOT)), \
+                patch.object(core, "find_isos", side_effect=lambda: sorted(
+                    os.path.join(home, "Downloads", n) for n in os.listdir(os.path.join(home, "Downloads")))):
+            tekken4, others = core.scan_isos()
+            path, msg, _ = win.auto_iso_choice(tekken4, others)
+            self.assertEqual("", path)
+            self.assertIn("Found 2 disc image(s), none is Tekken 4", msg)
+            good = iso_tests.make_iso(os.path.join(home, "Downloads", "z backup.iso"))
+            tekken4, others = core.scan_isos()
+            self.assertEqual(good, win.auto_iso_choice(tekken4, others)[0])
+
+
+def fake_app(**extra):
+    app = types.SimpleNamespace(settings={}, game=None, build_busy=False, _online_stopped=False,
+                                var_online_port=MagicMock(get=MagicMock(return_value="7400")),
+                                lbl_online_state=MagicMock(), lbl_online_status=MagicMock(), lbl_iso=MagicMock(),
+                                nb=MagicMock(), tab_online=object(), tab_play=object())
+    for name in ("save", "refresh_play", "show_crash"):
+        setattr(app, name, MagicMock())
+    app._set_online_state = lambda kind, text=None: win.App._set_online_state(app, kind, text)
+    app._show_online_lines = MagicMock()
+    app.__dict__.update(extra)
+    return app
+
+
+class WindowFlowTests(unittest.TestCase):
+    def test_a_failed_online_run_stays_on_the_online_tab_without_a_crash_dialog(self):
+        app = fake_app()
+        rec = {"ok": False, "exit": 1, "online_state": "timeout", "crash": False, "note": "online", "seconds": 300,
+               "log": "x"}
+        with patch.object(core, "release_run_lock"), patch.object(win, "messagebox") as box:
+            win.App.ev_game_done(app, rec)
+        app.show_crash.assert_not_called()
+        box.showerror.assert_not_called()
+        text = app.lbl_online_state.config.call_args.kwargs["text"]
+        self.assertIn("did not answer within %d seconds" % core.PREFLIGHT_TIMEOUT_S, text)
+
+    def test_an_offline_crash_still_shows_the_crash_view(self):
+        app = fake_app()
+        with patch.object(core, "release_run_lock"):
+            win.App.ev_game_done(app, {"ok": False, "exit": 5, "note": "x", "seconds": 1, "log": "x"})
+        app.show_crash.assert_called_once()
+
+    def test_a_refused_start_is_plain_text_on_the_tab(self):
+        app = fake_app(var_online_role=MagicMock(get=MagicMock(return_value="join")),
+                       var_online_peer=MagicMock(get=MagicMock(return_value="example.com")))
+        with patch.object(core, "run_lock_holder", return_value=None), \
+                patch.object(core, "OnlineRun", side_effect=ValueError("Enter the host's IPv4 address.")), \
+                patch.object(win, "messagebox") as box:
+            win.App.on_online(app)
+        box.showerror.assert_not_called()
+        box.showwarning.assert_not_called()
+        self.assertEqual("Not started: Enter the host's IPv4 address.",
+                         app.lbl_online_state.config.call_args.kwargs["text"])
+
+    def test_build_refuses_another_disc_and_saves_nothing(self):
+        app = fake_app(var_iso=MagicMock(get=MagicMock(return_value=r"C:\x\Tag2.iso")))
+        with patch.object(win.os.path, "isfile", return_value=True), \
+                patch.object(core, "accept_iso", return_value=(False, "This image is another disc (SLUS-21234).")), \
+                patch.object(win, "messagebox"):
+            win.App.on_build(app, False)
+        app.save.assert_not_called()
+        self.assertNotIn("iso", app.settings)
+        self.assertFalse(app.build_busy)
+
+    def test_copy_copies_the_address_alone(self):
+        app = fake_app(_online_addrs=["192.0.2.10", "198.51.100.7"], lbl_online_addr=MagicMock(),
+                       clipboard_clear=MagicMock(), clipboard_append=MagicMock())
+        win.App.on_copy_online_addr(app)
+        app.clipboard_append.assert_called_once_with("192.0.2.10")
+        app = fake_app(_online_addrs=[], clipboard_append=MagicMock(), clipboard_clear=MagicMock())
+        win.App.on_copy_online_addr(app)
+        app.clipboard_append.assert_not_called()
+
+    def test_the_host_field_is_greyed_out_for_the_host(self):
+        for role, want in (("host", ["disabled"]), ("join", ["!disabled"])):
+            app = fake_app(var_online_role=MagicMock(get=MagicMock(return_value=role)), ent_online_peer=MagicMock(),
+                           _refresh_online_address=MagicMock())
+            win.App._refresh_online_role(app)
+            app.ent_online_peer.state.assert_called_once_with(want)
+
+    def test_a_join_starts_with_the_typed_address_and_a_host_with_none(self):
+        for role, typed, want in (("join", "203.0.113.5:47741", "203.0.113.5:47741"), ("host", "junk", "")):
+            app = fake_app(var_online_role=MagicMock(get=MagicMock(return_value=role)),
+                           var_online_peer=MagicMock(get=MagicMock(return_value=typed)),
+                           _refresh_online_log=MagicMock())
+            run = MagicMock()
+            with patch.object(core, "run_lock_holder", return_value=None),                     patch.object(core, "OnlineRun", return_value=run) as cls,                     patch.object(core, "take_run_lock"), patch.object(win.threading, "Thread"):
+                win.App.on_online(app)
+            self.assertEqual((app.settings, role, want, "7400"), cls.call_args.args)
+            run.start.assert_called_once()
+
+    def test_why_start_online_is_greyed_out(self):
+        app = fake_app(btn_online=MagicMock(), btn_play=MagicMock(), btn_stop=MagicMock(), lbl_ready=MagicMock(),
+                       lbl_summary=MagicMock(), lbl_last=MagicMock(), txt_crash=MagicMock(), btn_set=None,
+                       _refresh_version=MagicMock(), _online_kind="idle", settings=dict(core.DEFAULTS))
+        app.refresh_play = lambda: win.App.refresh_play(app)
+        with patch.object(core, "play_problems", return_value=["The game is not built yet. Build it."]),                 patch.object(core, "find_runtime", return_value=(None, "not built")),                 patch.object(core, "graphics_support", return_value={"fullscreen": False}):
+            app.refresh_play()
+            self.assertEqual("Not ready: The game is not built yet. Build it.",
+                             app.lbl_online_state.config.call_args.kwargs["text"])
+            app._online_kind = "timeout"            # a finished run's text stays
+            app.lbl_online_state.config.reset_mock()
+            app.refresh_play()
+            app.lbl_online_state.config.assert_not_called()
+
+    def test_auto_fill_never_overwrites_what_the_player_chose(self):
+        app = fake_app(var_iso=MagicMock(get=MagicMock(return_value=r"C:\mine.iso")))
+        win.App.ev_iso_scan(app, [r"C:\other.iso"], [])
+        app.var_iso.set.assert_not_called()
+        app = fake_app(var_iso=MagicMock(get=MagicMock(return_value="")))
+        win.App.ev_iso_scan(app, [], [r"C:\Tag2.iso"])
+        app.var_iso.set.assert_not_called()
+        self.assertIn("none is Tekken 4", app.lbl_iso.config.call_args.kwargs["text"])
+
+
+class SelftestTests(unittest.TestCase):
+    def quiet(self, fn, *a):
+        with redirect_stdout(io.StringIO()) as out:
+            code = fn(*a)
+        return code, out.getvalue()
+
+    def stub(self, stack_patches):
+        """The real core with the slow or machine-dependent parts stubbed (no prerequisite probes, no built game)."""
+        return [patch.object(core, "check_prereqs", return_value=[]),
+                patch.object(core, "find_runtime", return_value=(None, "not built")),
+                patch.object(core, "graphics_support", return_value={"aa": False, "progressive": False,
+                                                                       "fullscreen": False, "widescreen": False}),
+                patch.object(core, "SETTINGS_PATH", os.path.join(self.tmp, "settings.json")),
+                patch.dict(os.environ, {"USERPROFILE": self.tmp, "HOME": self.tmp})] + stack_patches
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="t4self_")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def run_selftest(self, extra=()):
+        patches = self.stub(list(extra))
+        for p in patches:
+            p.start()
+        try:
+            return self.quiet(win.selftest)
+        finally:
+            for p in reversed(patches):
+                p.stop()
+
+    def test_passes_with_the_real_logic(self):
+        code, out = self.run_selftest()
+        self.assertEqual(0, code, out)
+        self.assertIn("selftest: all checks ok", out)
+        self.assertIn("skipped: no built game here", out)
+
+    def test_fails_when_a_state_mapping_is_wrong(self):
+        code, out = self.run_selftest([patch.object(core, "online_state", return_value="playing")])
+        self.assertEqual(1, code)
+        self.assertIn("WRONG online state desync", out)
+
+    def test_fails_when_an_address_is_wrongly_accepted_or_a_check_raises(self):
+        code, out = self.run_selftest([patch.object(core, "parse_peer", return_value=("203.0.113.9", 7400))])
+        self.assertEqual(1, code)
+        self.assertIn("WRONG address 'example.com' refused", out)
+        code, out = self.run_selftest([patch.object(core, "version_info", side_effect=RuntimeError("boom"))])
+        self.assertEqual(1, code)
+        self.assertIn("WRONG version info - RuntimeError: boom", out)
+
+    def test_fails_when_a_state_has_no_text(self):
+        code, out = self.run_selftest([patch.object(core, "ONLINE_STATES", core.ONLINE_STATES + ("new_state",))])
+        self.assertEqual(1, code)
+        self.assertIn("new_state", out)
+
+    def test_checks_the_command_builder_when_a_built_game_exists(self):
+        runtime = os.path.join(self.tmp, "src", "out", "runtime", "ps2xRuntime", "ps2EntryRunner.exe")
+        os.makedirs(os.path.dirname(runtime))
+        for name in (runtime, os.path.join(os.path.dirname(runtime), "t4net_build.json")):
+            open(name, "w").close()
+        checks = None
+        with patch.object(core, "find_runtime", return_value=(runtime, "settings")), \
+                patch.object(core, "play_problems", return_value=[]), \
+                patch.object(core, "effective_iso", return_value="game.iso"), \
+                patch.object(core, "powershell_problem", return_value=""),                 patch.dict(os.environ, {"USERPROFILE": self.tmp, "HOME": self.tmp}):
+            checks = {name: (ok, detail) for name, ok, detail in win.selftest_checks(core)}
+        self.assertEqual((True, "host and join commands ok"), checks["online commands"])
+
+    def test_writes_nothing_even_with_a_damaged_settings_file(self):
+        bad = os.path.join(self.tmp, "settings.json")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("{ not json")
+        before = sorted(os.listdir(self.tmp))
+        code, out = self.run_selftest()
+        self.assertEqual(0, code, out)
+        self.assertEqual(before, sorted(os.listdir(self.tmp)))      # load_settings would have renamed it to .bad
+        with open(bad, encoding="utf-8") as f:
+            self.assertEqual("{ not json", f.read())
+
+
+if __name__ == "__main__":
+    unittest.main()

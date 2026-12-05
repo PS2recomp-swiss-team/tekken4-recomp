@@ -8,8 +8,8 @@ if exist "python\pythonw.exe" (
 rem A player release (toolchain\toolchain.json) or a Git checkout needs its private Python.
 if exist "toolchain\toolchain.json" goto :missing
 if exist ".git" goto :missing
-rem Source test zip (tools\test_zip.py): the installed Python 3 with Tk, the tools TEST_ONLINE_DE.txt lists, and
-rem the PS2Recomp tree inside this folder (deps\ps2recomp, cloned by the first BUILD GAME).
+rem Source folder without a private Python (tools\test_zip.py): the installed Python 3 with Tk and the PS2Recomp
+rem tree inside this folder (deps\ps2recomp, cloned by the first BUILD GAME).
 if not defined TEKKEN4_SRC set "TEKKEN4_SRC=%~dp0deps\ps2recomp"
 if not defined TEKKEN4_BUILD_DIR set "TEKKEN4_BUILD_DIR=runtime"
 set "T4_PYW="

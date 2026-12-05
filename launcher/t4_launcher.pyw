@@ -2,7 +2,8 @@
 
     pythonw launcher\\t4_launcher.pyw
     python  launcher\\t4_launcher.pyw --screenshot PNG [--tab N]    (save a picture of the window, then exit)
-    python  launcher\\t4_launcher.pyw --selftest                    (no window: settings, paths, env switches)
+    python  launcher\\t4_launcher.pyw --selftest                    (no window, read-only: settings, paths, env
+                                                                     switches and checks; exit 1 when one is wrong)
 
 Tabs: Play offline, Build game (from your own ISO, no BIOS), Settings, Controls, Online (direct IP).
 Python 3 standard library only (tkinter). Logic is in t4core.py.
@@ -19,6 +20,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
+sys.dont_write_bytecode = True      # never write __pycache__ into the game folder (--selftest stays read-only)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ["PYTHONUTF8"] = "1"
 import t4core as core  # noqa: E402
@@ -28,6 +30,102 @@ COL = {"ok": "#1a7f37", "warn": "#9a6700", "bad": "#cf222e", "muted": "#57606a",
        "accent_hover": "#8f1d17", "log_bg": "#0d1117", "log_fg": "#c9d1d9"}
 GLYPH = {"pending": "○", "running": "◔", "done": "✔", "skip": "✔", "failed": "✖",
          "plan": "▷"}
+
+# ------------------------------------------------------------------ Online tab texts
+# True only while the release's direct pair check passed: two games on one PC, Host and Join through this launcher's
+# own commands, in sync. If that check fails, set False: the banner then claims nothing about a test.
+PAIR_CHECK_PASSED = True
+BANNER_PAIR_PASSED = ("New: tested with two games on one PC. Between two PCs it is not proven yet: tell us how it "
+                      "goes.")
+BANNER_NOT_PROVEN = "Direct play is not proven yet: tell us how it goes."
+BANNER_NO_LOBBY = "No lobby, no ranked."
+ADDRESS_NOTE = ("This is this PC's address in your home network (LAN) or in your VPN: a player in the same network or "
+                "the same VPN uses it as it is. Over the internet the other player needs your public IPv4 address "
+                "instead: your router's status page shows it.")
+JOIN_HELP = ("Join only: the address the host gave you, for example 203.0.113.5 or 203.0.113.5:7400 (a port after the "
+             "colon is used instead of the port field).")
+PORT_HELP = ("UDP port, 7400 unless you both choose another one; it must be the same on both PCs. Only the host "
+             "forwards it: in the router, forward UDP {port} to this PC. With a shared VPN (Tailscale, ZeroTier, "
+             "Radmin VPN) nothing needs forwarding. If your internet line has no public IPv4 address of its own "
+             "(DS-Lite or CGNAT), forwarding cannot work: use a VPN. Windows Firewall asks twice (first for Python, "
+             "which runs the check, then for the game): allow both.")
+LEAVE_NOTE = ("Sound is always on online. To leave, close the game window: the other game notices at once. 'Stop "
+              "session' ends the game at once; the other game then notices after about 20 seconds.")
+# Status line of the Online tab: one plain text per state of core.online_state() (and the window's own states).
+# {port} and {secs} are filled in; colour names are keys of COL.
+ONLINE_TEXT = {
+    "idle": ("Not started yet.", "muted"),
+    "not_ready": ("Not ready: build the game first ('Build game' tab).", "warn"),
+    "starting": ("Starting. Each PC first checks its own game files; this can take a few minutes.", "muted"),
+    "checking": ("Checking the game files and comparing them with the other PC. This can take a few minutes.", "warn"),
+    "waiting": ("Waiting for the other player (up to {secs} seconds). They must press START ONLINE too.", "warn"),
+    "check_passed": ("Check passed: both PCs answered and have the same game. The game starts now.", "ok"),
+    "playing": ("Connected: you are playing online.", "ok"),
+    "ended": ("The online game has ended.", "muted"),
+    "stopped": ("Session stopped.", "muted"),
+    "closed_early": ("The game was closed before the two games connected. Start again on both PCs.", "warn"),
+    "stopped_early": ("The online check stopped before the game started. Read the lines below.", "bad"),
+    "offline": ("Not connected: the game runs offline. Close it and start again on both PCs.", "bad"),
+    "peer_lost": ("The other player left or the connection was lost. Close the game and start again on both PCs.",
+                  "bad"),
+    "desync": ("The two games went out of sync. Close both and send us the logs.", "bad"),
+    "settings": ("The box 'Start at VS character select' must be the same on both PCs.", "bad"),
+    "timeout": ("The other PC did not answer within {secs} seconds. Check that the other player pressed START ONLINE "
+                "too, that the address and UDP port {port} are right, that the host forwards UDP {port} in the router "
+                "(or that you both use the same VPN), and that Windows Firewall allows Python and the game.", "bad"),
+    "mismatch": ("Both players need the same Tekken 4 version and the same USA disc image. Update both, build again.",
+                 "bad"),
+    "port_busy": ("UDP port {port} is already in use on this PC. Close the other game or launcher, or choose another "
+                  "port on both PCs.", "bad"),
+    "identity": ("The build check failed. Build the game again in the 'Build game' tab.", "bad"),
+    "config": ("An online setting is not valid. Read the lines below.", "bad"),
+    "peer": ("The host's address is not valid. Enter the host's IPv4 address, for example 203.0.113.5.", "bad"),
+}
+CALM_STATES = ("starting", "waiting", "checking", "check_passed", "playing")
+
+
+def online_banner():
+    """The Online tab's first line: the pair-check sentence only while PAIR_CHECK_PASSED is True."""
+    return BANNER_PAIR_PASSED if PAIR_CHECK_PASSED else BANNER_NOT_PROVEN
+
+
+def online_text(kind, port="", secs=None):
+    """(text, colour name) of an Online tab state."""
+    text, colour = ONLINE_TEXT.get(kind, ONLINE_TEXT["starting"])
+    return text.format(port=port or core.DEFAULT_ONLINE_PORT, secs=secs or core.PREFLIGHT_TIMEOUT_S), colour
+
+
+def final_online_kind(state, stopped=False):
+    """What the status line says after an online run ended. A severe state stays; a calm one is never shown as if the
+    run were still going on."""
+    if state in CALM_STATES or state in (None, "", "ended"):
+        if stopped:
+            return "stopped"
+        return {"playing": "ended", "ended": "ended", "check_passed": "closed_early"}.get(state, "stopped_early")
+    return state
+
+
+def version_line(info):
+    """'Both players need: Tekken 4 <version>, build id <id>.' from core.version_info()."""
+    build = info.get("build_id") or "(build the game first)"
+    return "Both players need: Tekken 4 %s, build id %s." % (info.get("version") or "source checkout", build)
+
+
+def window_title(info):
+    version = info.get("version") or "source checkout"
+    return "%s %s" % (TITLE, version) if version != "source checkout" else "%s (source checkout)" % TITLE
+
+
+def auto_iso_choice(tekken4, others):
+    """(path to fill in or '', message, colour name) for the Build tab's own image search: only a proven Tekken 4
+    image is ever filled in."""
+    if tekken4:
+        return (tekken4[0], "Found your Tekken 4 (USA) image: %s. Press BUILD GAME, or 'Check ISO' to check it fully."
+                % tekken4[0], "ok")
+    if others:
+        return ("", "Found %d disc image(s), none is Tekken 4 (USA, SLUS-20328). Choose yours with Browse."
+                % len(others), "warn")
+    return "", "Choose your Tekken 4 (USA) disc image (.iso) with Browse.", "muted"
 
 # Keyboard / gamepad table: from dist\T4-Offline-Test-*\LIESMICH.txt and patch 29 (ps2xRuntime-keyboard-layout) and
 # the gamepad code in ps2xRuntime/src/lib/ps2_pad.cpp (raylib's standard layout: an Xbox pad is the reference).
@@ -64,6 +162,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(TITLE)
+        self._online_stopped = False
         self.geometry("940x780")
         self.minsize(820, 620)
         self.settings = core.load_settings()
@@ -193,6 +292,7 @@ class App(tk.Tk):
         extra = []
         if sup["fullscreen"] and s["fullscreen"]:
             extra.append("fullscreen")
+        self._refresh_version()
         self.lbl_summary.config(text="Resolution: %s   |   Sound: %s   |   Debug panel: %s%s"
                                 % (core.RES_LABEL[s["resolution"]], "on" if s["sound"] else "off",
                                    "on" if s["debug_panel"] else "off", ("   |   " + ", ".join(extra)) if extra else ""))
@@ -207,6 +307,23 @@ class App(tk.Tk):
         if not (lr and not lr.get("ok")):
             self.txt_crash.pack_forget()
         self.btn_online.config(state="normal" if ok else "disabled")
+        if not running and getattr(self, "_online_kind", "idle") in ("idle", "not_ready"):
+            # Say why START ONLINE is greyed out; a finished run's state text stays until the next start.
+            if problems:
+                self._set_online_state("not_ready", "Not ready: " + problems[0])
+            elif self.build_busy:
+                self._set_online_state("not_ready", "Not ready: a build is running (Build game tab).")
+            else:
+                self._set_online_state("idle")
+
+    def _refresh_version(self):
+        """Window title and the Online tab's 'Both players need' line (the build id changes after a build)."""
+        try:
+            info = core.version_info(self.settings)
+        except Exception:
+            info = {"version": "source checkout", "build_id": ""}
+        self.title(window_title(info))
+        self.lbl_online_version.config(text=version_line(info))
 
     @staticmethod
     def fmt_secs(x):
@@ -248,14 +365,23 @@ class App(tk.Tk):
 
     def on_stop(self):
         if self.game:
+            if isinstance(self.game, core.OnlineRun):
+                self._online_stopped = True
             self.game.stop()
 
     def ev_game_done(self, rec):
+        online = "online_state" in rec          # core.OnlineRun.wait(): a connection result, never a crash
         core.release_run_lock()
         self.game = None
         self.settings["last_run"] = rec
         self.save()
         self.refresh_play()
+        if online:
+            # A failed online run stays on the Online tab with its plain state text; no crash dialog.
+            self._set_online_state(final_online_kind(rec.get("online_state"), self._online_stopped))
+            self._online_stopped = False
+            self._show_online_lines()
+            return
         if not rec["ok"]:
             self.show_crash(rec)
 
@@ -331,27 +457,34 @@ class App(tk.Tk):
         self.log.tag_config("ok", foreground="#7ee787")
 
     def _auto_iso(self):
-        if self.settings.get("iso") and os.path.isfile(self.settings["iso"]):
-            self.post("iso_found", self.settings["iso"], False)
+        """Background thread. A saved image is kept (a proven other disc gets a hint); otherwise only a proven
+        Tekken 4 (USA) image of Downloads / Desktop / Documents / this folder is filled in (core.scan_isos)."""
+        saved = self.settings.get("iso")
+        if saved and os.path.isfile(saved):
+            ok, msg = core.accept_iso(saved)
+            self.post("iso_saved", saved, ok, msg)
             return
-        found = core.find_isos()
-        if found:
-            self.post("iso_found", found[0], True)
+        tekken4, others = core.scan_isos()
+        self.post("iso_scan", tekken4, others)
 
-    def ev_iso_found(self, path, fresh):
-        if fresh:
+    def ev_iso_saved(self, path, ok, msg):
+        if not ok and self.var_iso.get().strip().strip('"') == path and not self.lbl_iso.cget("text"):
+            self.lbl_iso.config(text="Your saved image: " + msg, foreground=COL["bad"])
+
+    def ev_iso_scan(self, tekken4, others):
+        if self.var_iso.get().strip():          # the player chose or typed one meanwhile: never overwrite it
+            return
+        path, msg, colour = auto_iso_choice(tekken4, others)
+        if path:
             self.var_iso.set(path)
-            self.lbl_iso.config(text="Found an ISO here: %s - press 'Check ISO' to make sure it is the right one."
-                                % path, foreground=COL["muted"])
-        elif not self.lbl_iso.cget("text"):
-            self.lbl_iso.config(text="", foreground=COL["muted"])
+        self.lbl_iso.config(text=msg, foreground=COL[colour])
 
     def on_browse(self):
         p = filedialog.askopenfilename(title="Choose your Tekken 4 (USA) ISO",
                                        filetypes=[("Disc image", "*.iso"), ("All files", "*.*")])
         if p:
             self.var_iso.set(os.path.normpath(p))
-            self.on_verify()
+            self.on_verify()            # saves the path only when it is Tekken 4 (USA)
 
     def on_verify(self):
         path = self.var_iso.get().strip().strip('"')
@@ -362,7 +495,9 @@ class App(tk.Tk):
         self.btn_verify.config(state="disabled")
 
         def work():
-            ok, msg = core.verify_iso(path)
+            ok, msg = core.accept_iso(path)     # quick disc id first: names another disc plainly
+            if ok:
+                ok, msg = core.verify_iso(path)
             self.post("verified", path, ok, msg)
         threading.Thread(target=work, daemon=True).start()
 
@@ -463,6 +598,11 @@ class App(tk.Tk):
         if not iso or not os.path.isfile(iso):
             self.lbl_iso.config(text="Choose your Tekken 4 (USA) ISO first.", foreground=COL["bad"])
             messagebox.showinfo(TITLE, "Please choose your Tekken 4 (USA) ISO first (Browse...).")
+            return
+        ok, msg = core.accept_iso(iso)      # saved only when the disc id is Tekken 4 (USA)
+        if not ok:
+            self.lbl_iso.config(text=msg, foreground=COL["bad"])
+            messagebox.showinfo(TITLE, msg)
             return
         self.settings["iso"] = iso
         self.save()
@@ -716,42 +856,123 @@ class App(tk.Tk):
     # ============================================================ Online tab
     def _build_online(self):
         f = self.tab_online
+        wrap = 860
         ttk.Label(f, text="Online by direct IP or VPN", font=("Segoe UI", 14, "bold")).pack(anchor="w")
-        ttk.Label(f, text="Beta candidate: the owner's two-PC check is still required. No lobby or ranked play.",
-                  foreground=COL["warn"], wraplength=800).pack(anchor="w", pady=(8, 14))
-        ttk.Label(f, text="Both players need the same build and their own supported ISO. The host needs reachable UDP "
-                  "(router forwarding or a shared VPN). Allow the UDP check and game through your firewall. "
-                  "Both press START ONLINE around the same time; checking the ISO can take a few minutes.",
-                  wraplength=800, justify="left").pack(anchor="w")
+        ttk.Label(f, text=online_banner() + " " + BANNER_NO_LOBBY, foreground=COL["warn"], wraplength=wrap,
+                  justify="left").pack(anchor="w", pady=(4, 6))
+        ttk.Label(f, text="One player hosts, the other joins with the host's address. Both press START ONLINE at "
+                  "about the same time; each PC first checks its own game files (this can take a few minutes).",
+                  wraplength=wrap, justify="left").pack(anchor="w")
+        self.lbl_online_version = ttk.Label(f, text="", wraplength=wrap, justify="left")
+        self.lbl_online_version.pack(anchor="w", pady=(2, 0))
+        self._online_addrs = None           # this PC's IPv4 addresses once looked up; [] = none found
         self.var_online_role = tk.StringVar(value="host")
+        self.var_online_role.trace_add("write", lambda *a: self._refresh_online_role())
         row = ttk.Frame(f)
-        row.pack(anchor="w", pady=12)
+        row.pack(anchor="w", pady=(8, 4))
         ttk.Radiobutton(row, text="Host (player 1)", variable=self.var_online_role, value="host").pack(side="left")
         ttk.Radiobutton(row, text="Join (player 2)", variable=self.var_online_role, value="join").pack(side="left", padx=20)
         self.var_online_peer = tk.StringVar()
-        self.var_online_port = tk.StringVar(value="7400")
-        for text, var in (("Host IPv4 (Join only)", self.var_online_peer), ("UDP port (same on both PCs)", self.var_online_port)):
-            row = ttk.Frame(f)
-            row.pack(anchor="w", pady=5)
-            ttk.Label(row, text=text, width=31).pack(side="left")
-            ttk.Entry(row, textvariable=var, width=30).pack(side="left")
+        self.var_online_port = tk.StringVar(value=str(core.DEFAULT_ONLINE_PORT))
+        self.var_online_port.trace_add("write", lambda *a: self._refresh_online_port())
+        self.var_online_addr = tk.StringVar(value="looking up...")
+        row = ttk.Frame(f)
+        row.pack(anchor="w", pady=2)
+        ttk.Label(row, text="Your address for the other player", width=31).pack(side="left")
+        ttk.Entry(row, textvariable=self.var_online_addr, width=30, state="readonly").pack(side="left")
+        self.btn_online_copy = ttk.Button(row, text="Copy", command=self.on_copy_online_addr, state="disabled")
+        self.btn_online_copy.pack(side="left", padx=8)
+        self.lbl_online_addr = ttk.Label(f, text="", style="Muted.TLabel", wraplength=wrap, justify="left")
+        self.lbl_online_addr.pack(anchor="w")
+        row = ttk.Frame(f)
+        row.pack(anchor="w", pady=(6, 0))
+        ttk.Label(row, text="Host address (Join only)", width=31).pack(side="left")
+        self.ent_online_peer = ttk.Entry(row, textvariable=self.var_online_peer, width=30)
+        self.ent_online_peer.pack(side="left")
+        ttk.Label(f, text=JOIN_HELP, style="Muted.TLabel", wraplength=wrap, justify="left").pack(anchor="w")
+        row = ttk.Frame(f)
+        row.pack(anchor="w", pady=(6, 0))
+        ttk.Label(row, text="UDP port (same on both PCs)", width=31).pack(side="left")
+        ttk.Entry(row, textvariable=self.var_online_port, width=10).pack(side="left")
+        self.lbl_online_port = ttk.Label(f, text="", style="Muted.TLabel", wraplength=wrap, justify="left")
+        self.lbl_online_port.pack(anchor="w")
         self.var_auto_vs = tk.BooleanVar(value=self.settings.get("auto_vs", True))
         ttk.Checkbutton(f, text="Start at VS character select (the game walks the menus itself; both players "
                         "must use the same setting)", variable=self.var_auto_vs,
-                        command=self.on_auto_vs).pack(anchor="w", pady=(8, 0))
+                        command=self.on_auto_vs).pack(anchor="w", pady=(6, 0))
         row = ttk.Frame(f)
-        row.pack(anchor="w", pady=12)
+        row.pack(anchor="w", pady=8)
         self.btn_online = ttk.Button(row, text="START ONLINE", command=self.on_online)
         self.btn_online.pack(side="left")
         ttk.Button(row, text="Stop session", command=self.on_stop).pack(side="left", padx=8)
         ttk.Button(row, text="Open session log", command=lambda: self.open_path(core.LAST_RUN_LOG)).pack(side="left")
-        ttk.Label(f, text="Sound stays on for this test. Both games go to VS character select by themselves "
-                  "(about 20 seconds); then each player picks a fighter. Each new opponent needs a fresh start. "
-                  "Close both games before reconnecting. "
-                  "Intro music and one-sided stalls remain known issues.", wraplength=800,
-                  style="Muted.TLabel", justify="left").pack(anchor="w", pady=(2, 12))
-        self.lbl_online_status = ttk.Label(f, text="", wraplength=800, justify="left")
+        ttk.Label(f, text=LEAVE_NOTE, wraplength=wrap, style="Muted.TLabel", justify="left").pack(anchor="w")
+        self.lbl_online_state = ttk.Label(f, text="", font=("Segoe UI", 10, "bold"), wraplength=wrap, justify="left")
+        self.lbl_online_state.pack(anchor="w", pady=(8, 2))
+        self.lbl_online_status = ttk.Label(f, text="", wraplength=wrap, justify="left", style="Muted.TLabel")
         self.lbl_online_status.pack(anchor="w")
+        self._set_online_state("idle")
+        self._refresh_online_port()
+        self._refresh_online_role()
+        threading.Thread(target=self._lookup_addresses, daemon=True).start()
+
+    def _lookup_addresses(self):
+        try:
+            found = core.local_ipv4_addresses()
+        except Exception:
+            found = []
+        self.post("addresses", found)
+
+    def ev_addresses(self, found):
+        self._online_addrs = list(found)
+        self._refresh_online_address()
+
+    def _refresh_online_role(self):
+        host = self.var_online_role.get() == "host"
+        self.ent_online_peer.state(["disabled"] if host else ["!disabled"])   # greyed out for the host
+        self._refresh_online_address()
+
+    def _refresh_online_port(self):
+        port = self.var_online_port.get().strip()
+        try:
+            port = str(core.parse_port(port))
+        except ValueError:
+            port = str(core.DEFAULT_ONLINE_PORT) if not port else port
+        self.lbl_online_port.config(text=PORT_HELP.format(port=port))
+
+    def _refresh_online_address(self):
+        addrs = self._online_addrs
+        if addrs is None:
+            text, note = "looking up...", "Looking up this PC's network address."
+        elif not addrs:
+            text, note = "", "No IPv4 address found on this PC. Check the network or VPN connection."
+        else:
+            text, note = addrs[0], ADDRESS_NOTE
+            if len(addrs) > 1:
+                note += " Other addresses of this PC: " + ", ".join(addrs[1:]) + "."
+        if self.var_online_role.get() == "join":
+            note = "Join: you do not need your own address. Enter the host's address below."
+        self.var_online_addr.set(text)
+        self.lbl_online_addr.config(text=note)
+        self.btn_online_copy.state(["!disabled"] if addrs else ["disabled"])
+
+    def on_copy_online_addr(self):
+        """Copies the address alone (no port): the other player types it into 'Host address'."""
+        if not self._online_addrs:
+            return
+        text = self._online_addrs[0]
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.lbl_online_addr.config(text="Copied: " + text)
+
+    def _set_online_state(self, kind, text=None):
+        """The bold state line. `text` overrides the state's own text (a refusal before the start)."""
+        own, colour = online_text(kind, self.var_online_port.get().strip())
+        self._online_kind = kind
+        self.lbl_online_state.config(text=text or own, foreground=COL[colour])
+
+    def _show_online_lines(self):
+        self.lbl_online_status.config(text="\n".join(core.tail_lines(core.LAST_RUN_LOG, 6)))
 
     def on_auto_vs(self):
         self.settings["auto_vs"] = bool(self.var_auto_vs.get())
@@ -760,27 +981,34 @@ class App(tk.Tk):
     def on_online(self):
         if self.game or self.build_busy:
             return
+        self.nb.select(self.tab_online)
         holder = core.run_lock_holder()
         if holder:
-            messagebox.showwarning(TITLE, "Another game holds logs\\run.lock (%s). Close it first." % holder)
+            self._set_online_state("config", "Another game holds logs\\run.lock (%s). Close it first." % holder)
             return
+        role = self.var_online_role.get()
         try:
-            run = core.OnlineRun(self.settings, self.var_online_role.get(), self.var_online_peer.get(),
+            run = core.OnlineRun(self.settings, role, self.var_online_peer.get() if role == "join" else "",
                                  self.var_online_port.get())
             run.start()
         except (OSError, ValueError) as e:
-            messagebox.showerror(TITLE, "Could not start online:\n%s" % e)
+            # A refusal (address, port, no build) stays on this tab as plain text: no dialog.
+            self._set_online_state("config", "Not started: %s" % e)
             return
         core.take_run_lock()
         self.game = run
+        self._online_stopped = False
         self.refresh_play()
+        self._set_online_state("starting")
         self._refresh_online_log()
         threading.Thread(target=lambda: self.post("game_done", run.wait()), daemon=True).start()
 
     def _refresh_online_log(self):
-        self.lbl_online_status.config(text="\n".join(core.tail_lines(core.LAST_RUN_LOG, 8)))
-        if isinstance(self.game, core.OnlineRun):
-            self.after(1000, self._refresh_online_log)
+        if not isinstance(self.game, core.OnlineRun):
+            return                          # ev_game_done shows the final state
+        self._set_online_state(core.online_log_state(core.LAST_RUN_LOG))
+        self._show_online_lines()
+        self.after(1000, self._refresh_online_log)
 
     # ============================================================ closing
     def on_close(self):
@@ -797,22 +1025,143 @@ class App(tk.Tk):
 
 
 # ---------------------------------------------------------------- command line helpers
-def selftest():
-    s = core.load_settings()
-    exe, why = core.find_runtime(s)
-    print("root", core.ROOT, "release" if core.IS_RELEASE else "checkout")
+def read_settings_readonly(c=None):
+    """The saved settings without any write: core.load_settings() renames a damaged settings.json to .bad, so a file
+    that does not parse as a JSON object is left alone here and the defaults are used."""
+    c = c or core
+    import json
+    try:
+        with open(c.SETTINGS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return c.load_settings()            # no file: nothing to rename, no write
+    except (OSError, ValueError):
+        return dict(c.DEFAULTS)
+    return c.load_settings() if isinstance(data, dict) else dict(c.DEFAULTS)
+
+
+# (lines of an online log, the state the window must show): the window's texts depend on these.
+SELFTEST_STATES = (
+    ([], "starting"),
+    (["UDP check: host, port 7400. Waiting up to 300 seconds for the other player; they must start now too."],
+     "waiting"),
+    (["Hashing your game files (SHA-256); this can take a few minutes."], "checking"),
+    (["UDP check: join", "udp_timeout: the other PC did not answer within 300 seconds."], "timeout"),
+    (["MATCH: the same build", "UDP OK: both PCs exchanged and acknowledged packets.", "Starting the game."],
+     "check_passed"),
+    (["Starting the game.", "net_connected: playing", "Game exit code: 0. Logs: x"], "ended"),
+    (["Starting the game.", "net_no_session: no_peer: no answer", "Game exit code: 0. Logs: x"], "offline"),
+    (["net_connected: playing", "net_desync: frame 900", "Game exit code: 0. Logs: x"], "desync"),
+    (["net_connected: playing", "net_peer_lost: peer_quit: the other player closed the game"], "peer_lost"),
+    (["DIFFERENT auto_vs: local=1; peer=0", "build_mismatch: the values above differ."], "settings"),
+    (["DIFFERENT iso_sha256: local=a; peer=b", "build_mismatch: the values above differ."], "mismatch"),
+)
+SELFTEST_PEERS_OK = ((("203.0.113.5", 7400), ("203.0.113.5", 7400)),
+                     (("203.0.113.5:47741", 7400), ("203.0.113.5", 47741)),
+                     ((" 127.0.0.1 ", "7400"), ("127.0.0.1", 7400)))
+SELFTEST_PEERS_REFUSED = ("", "example.com", "::1", "[::1]:7400", "1.2.3", "203.0.113.5:0", "203.0.113.5:port", "0.0.0.0",
+                          "300.1.1.1")
+
+
+def selftest_checks(c=None, s=None):
+    """Read-only checks of what the window relies on: [(name, ok, detail)]. Nothing is written, nothing started."""
+    c = c or core
+    s = dict(c.DEFAULTS) if s is None else s
+    out = []
+
+    def check(name, fn):
+        try:
+            ok, detail = fn()
+        except Exception as e:      # a check that raises is a wrong check, never a crash of the self-test
+            ok, detail = False, "%s: %s" % (type(e).__name__, e)
+        out.append((name, bool(ok), detail))
+
+    for lines, want in SELFTEST_STATES:
+        check("online state %s" % want, lambda lines=lines, want=want: (
+            c.online_state(lines) == want, "got %s" % c.online_state(lines)))
+    check("every online state has a text", lambda: (
+        all(k in ONLINE_TEXT for k in c.ONLINE_STATES),
+        "missing: %s" % [k for k in c.ONLINE_STATES if k not in ONLINE_TEXT]))
+    for (text, port), want in SELFTEST_PEERS_OK:
+        check("address %r" % text, lambda text=text, port=port, want=want: (
+            c.parse_peer(text, port) == want, "got %r" % (c.parse_peer(text, port),)))
+
+    def refused(text):
+        try:
+            got = c.parse_peer(text, 7400)
+        except ValueError as e:
+            return bool(str(e).strip()), "refused: %s" % e
+        return False, "accepted as %r" % (got,)
+    for text in SELFTEST_PEERS_REFUSED:
+        check("address %r refused" % text, lambda text=text: refused(text))
+
+    def graphics():
+        names = c.graphics_env_names()
+        env = c.game_env(dict(c.DEFAULTS), None)
+        problems = []
+        if set(names) != {"aa", "progressive", "fullscreen"} or not all(str(v).startswith("TEKKEN4_")
+                                                                        for v in names.values()):
+            problems.append("switch names %r" % names)
+        if env.get("TEKKEN4_INTERNAL_RES") != c.internal_res(c.DEFAULTS):
+            problems.append("resolution %r" % env.get("TEKKEN4_INTERNAL_RES"))
+        if env.get("TEKKEN4_SOUND") != "1" or env.get("PS2X_DEBUG_PANEL") != "0":
+            problems.append("sound/debug %r/%r" % (env.get("TEKKEN4_SOUND"), env.get("PS2X_DEBUG_PANEL")))
+        if any(k.startswith(("TEKKEN4_NET", "TEKKEN4_RB_")) for k in env):
+            problems.append("a network or rollback switch is left in the offline environment")
+        return not problems, "; ".join(problems) or "defaults ok (%s)" % env.get("TEKKEN4_INTERNAL_RES")
+    check("graphics defaults", graphics)
+
+    def version():
+        info = c.version_info(s)
+        ok = (isinstance(info, dict) and isinstance(info.get("version"), str) and info["version"]
+              and isinstance(info.get("build_id"), str))
+        return ok, version_line(info) if ok else repr(info)
+    check("version info", version)
+
+    exe = c.find_runtime(s)[0]
+    built = bool(exe) and os.path.isfile(os.path.join(os.path.dirname(exe), "t4net_build.json")) \
+        and not c.play_problems(s)
+    if built:
+        def commands():
+            host = c.online_command(s, "host", port=47741)
+            join = c.online_command(s, "join", "127.0.0.1:47742")
+            problems = []
+            if host[-1:] != ["-Host"] or host[host.index("-Port") + 1] != "47741":
+                problems.append("host %r" % host)
+            if join[-2:] != ["-Join", "127.0.0.1"] or join[join.index("-Port") + 1] != "47742":
+                problems.append("join %r" % join)
+            for cmd in (host, join):
+                if cmd[cmd.index("-PreflightTimeoutSeconds") + 1] != str(c.PREFLIGHT_TIMEOUT_S):
+                    problems.append("check timeout %r" % cmd)
+            return not problems, "; ".join(problems) or "host and join commands ok"
+        check("online commands", commands)
+    else:
+        out.append(("online commands", True, "skipped: no built game here"))
+    return out
+
+
+def selftest(c=None):
+    """No window, nothing written: prints what the launcher sees, then the checks. 1 when a check is wrong."""
+    c = c or core
+    s = read_settings_readonly(c)
+    exe, why = c.find_runtime(s)
+    print("root", c.ROOT, "release" if c.IS_RELEASE else "checkout")
     print("settings", {k: v for k, v in s.items() if k != "last_run"})
     print("runtime", exe, "|", why)
-    print("graphics env names", core.graphics_env_names(), "support", core.graphics_support(exe))
-    print("play problems", core.play_problems(s))
-    for res, _, _ in core.RESOLUTIONS:
-        s2 = dict(s, resolution=res)
-        e = core.game_env(s2, exe)
+    print("graphics env names", c.graphics_env_names(), "support", c.graphics_support(exe))
+    print("play problems", c.play_problems(s))
+    for res, _, _ in c.RESOLUTIONS:
+        e = c.game_env(dict(s, resolution=res), exe)
         print(" %-6s res=%s sound=%s debug=%s" % (res, e["TEKKEN4_INTERNAL_RES"], e["TEKKEN4_SOUND"], e["PS2X_DEBUG_PANEL"]))
-    for it in core.check_prereqs():
+    for it in c.check_prereqs():
         print(" prereq", "ok " if it["ok"] else "MISSING", it["name"], "-", it["detail"])
-    print("build command", core.build_command(s.get("iso", ""), True))
-    return 0
+    print("build command", c.build_command(s.get("iso", ""), True))
+    wrong = 0
+    for name, ok, detail in selftest_checks(c, s):
+        print(" check %-5s %s - %s" % ("ok" if ok else "WRONG", name, detail))
+        wrong += not ok
+    print("selftest: %s" % ("all checks ok" if not wrong else "%d check(s) WRONG" % wrong))
+    return 1 if wrong else 0
 
 
 def main():
