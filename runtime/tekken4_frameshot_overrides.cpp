@@ -1,6 +1,6 @@
 // Tekken 4 (SLUS-20328, NTSC-U v1.00): screenshots from the runtime's own presented frame, independent of the window.
 // Window captures (tools\run_capture.ps1, PrintWindow) come back blank while the monitor is off or the game runs from
-// a hidden process (Grok tasks): this writes frame_<NN>s.bmp into the working directory (the run dir) instead.
+// a hidden process (automated test runs): this writes frame_<NN>s.bmp into the working directory (the run dir) instead.
 //
 // TEKKEN4_FRAME_SHOTS=<s>[,<s>...]: seconds after the override is applied (program start) at which to save the latest
 // latched host presentation frame (GS::copyLatchedHostPresentationFrame, RGBA8, top-down) as a 32-bit BMP.

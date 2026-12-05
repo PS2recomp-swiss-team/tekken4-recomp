@@ -116,7 +116,8 @@ class PlanningTests(unittest.TestCase):
             self.assertIn("-DCMAKE_TOOLCHAIN_FILE=" + (root / "tools/t4_toolchain_clangcl.cmake").as_posix(), commands[0])
             self.assertFalse(any("powershell" in str(arg).lower() or str(arg).endswith(".cmd") for command in commands for arg in command))
             if runtime:
-                self.assertIn("-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=/Z7 /O2 /Ob2 /DNDEBUG /utf-8", commands[0])
+                self.assertIn("-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=/Z7 /O2 /Ob2 /DNDEBUG /utf-8"
+                              " /clang:-Wno-deprecated-declarations", commands[0])
                 self.assertIn("-DPS2X_ENABLE_AGRESSIVE_LOGS=OFF", commands[0])
                 self.assertEqual(commands[1][-2:], ["--target", "ps2EntryRunner"])
 

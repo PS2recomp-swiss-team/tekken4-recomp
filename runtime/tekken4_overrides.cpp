@@ -1684,8 +1684,7 @@ namespace tekken4
         }
         runtime.registerFunction(0x00291cc0u, closeDmaTag);
         // The VIF1 packet builder's close (same code, other copy): FUN_00233b60's texture-flush CNT came out qwc 4
-        // instead of 2, VIF1 then read the next REF tags as data and the fight stalled ~4 s in (found by Grok, task
-        // cnt-qwc).
+        // instead of 2, VIF1 then read the next REF tags as data and the fight stalled ~4 s in.
         runtime.registerFunction(0x00291fd8u, closeDmaTag);
         runtime.registerFunction(kSceMpegGetPicture, mpegGetPicture);
         runtime.registerFunction(kIpuImagesDecode, ipuImagesDecode);
@@ -1762,7 +1761,16 @@ namespace tekken4
         if (const char *early = std::getenv("TEKKEN4_INTRO_EARLY"); early && *early)
         {
             const long n = std::strtol(early, nullptr, 10);
-            g_introDrop = n == 1 ? kIntroLeadDropPictures : (n >= 2 && n <= 90 ? static_cast<uint32_t>(n) : 0u);
+            uint32_t drop = n == 1 ? kIntroLeadDropPictures : (n >= 2 && n <= 90 ? static_cast<uint32_t>(n) : 0u);
+            // Online both games must boot the same way: a peer with the switch and one without would not.
+            const char *net = std::getenv("TEKKEN4_NET");
+            if (drop != 0u && net && *net)
+            {
+                RUNTIME_LOG("[tekken4] TEKKEN4_INTRO_EARLY ignored online (TEKKEN4_NET is set): the intro plays as "
+                            "usual\n");
+                drop = 0u;
+            }
+            g_introDrop = drop;
             g_movieRdram = runtime.memory().getRDRAM();
             if (g_introDrop != 0u)
                 RUNTIME_LOG("[tekken4] TEKKEN4_INTRO_EARLY: the intro drops up to " << g_introDrop << " of its black lead "

@@ -1,5 +1,6 @@
 @echo off
-rem Builds PS2Recomp's host tools (ps2_recomp, ps2_analyzer) in Release with MSVC + Ninja.
+rem Builds PS2Recomp's host tool ps2_recomp in Release with MSVC + Ninja. The analyzer is a maintainer tool
+rem (not in the release source) and stays off.
 rem Output: <tree>\out\tools (default tree: the fork clone, TEKKEN4_SRC overrides, see build_runtime.cmd)
 setlocal
 if exist "%~dp0..\toolchain\toolchain.json" (
@@ -13,5 +14,5 @@ set "PATH=%ProgramFiles%\CMake\bin;%LOCALAPPDATA%\Microsoft\WinGet\Links;%PATH%"
 call "%~dp0us_tree.cmd" || exit /b 1
 set "SRC=%TEKKEN4_SRC%"
 cmake -S "%SRC%" -B "%SRC%\out\tools" -G Ninja -DCMAKE_BUILD_TYPE=Release ^
-  -DPS2X_BUILD_RUNTIME=OFF -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF || exit /b 1
+  -DPS2X_BUILD_RUNTIME=OFF -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF -DPS2X_BUILD_ANALYZER=OFF || exit /b 1
 cmake --build "%SRC%\out\tools" || exit /b 1

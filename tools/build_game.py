@@ -223,10 +223,14 @@ def cmake_plan(root, tree, build_dir, runtime, portable, env):
         native = any(micro.glob("*.bin")) and env.get("TEKKEN4_VU1N") != "0"
         micro0 = root / "game/vu0/micro"
         lift = env.get("TEKKEN4_VULIFT") != "0"
+        # The bundled clang-cl warns about every deprecated CRT call the PS2Recomp sources make (strncpy, getenv, ...):
+        # hundreds of log lines, no code change. Only that warning is silenced (missing switch cases stay visible),
+        # and only for clang-cl: Visual Studio's cl.exe does not know /clang: options.
+        quiet = " /clang:-Wno-deprecated-declarations" if portable else ""
         # CMake PCH/unity sources embed absolute UTF-8 paths, including player folder names.
         configure += ["-DCMAKE_BUILD_TYPE=RelWithDebInfo",
-                      "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=/Z7 /O2 /Ob2 /DNDEBUG /utf-8",
-                      "-DCMAKE_C_FLAGS_RELWITHDEBINFO=/Z7 /O2 /Ob2 /DNDEBUG /utf-8",
+                      "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=/Z7 /O2 /Ob2 /DNDEBUG /utf-8" + quiet,
+                      "-DCMAKE_C_FLAGS_RELWITHDEBINFO=/Z7 /O2 /Ob2 /DNDEBUG /utf-8" + quiet,
                       "-DPS2X_BUILD_RECOMP=OFF", "-DPS2X_BUILD_ANALYZER=OFF",
                       "-DPS2X_BUILD_TEST=OFF", "-DPS2X_BUILD_STUDIO=OFF",
                       "-DPS2X_ENABLE_AGRESSIVE_LOGS=OFF", "-DPS2X_ENABLE_RUNTIME_LOGS=ON", "-DPS2X_ENABLE_IOP_RPC_TRACE=ON",
@@ -592,7 +596,7 @@ class Build:
                     else:
                         self.run_command([*base, patch])
         if runtime and not self.paths("game/vu1/micro", "*.bin"):
-            self.say("WARNING: no game\\vu1\\micro bin file - building the VU1 INTERPRETER only: the fight runs about 12 fps instead of 27. Restore the captured micro memory, see docs/status.md Native VU1 port.")
+            self.say("WARNING: no game\\vu1\\micro bin file - building the VU1 INTERPRETER only: the fight runs about 12 fps instead of 27. Restore the captured micro memory files in game\\vu1\\micro.")
         configure, build = cmake_plan(self.root, self.tree, self.build_dir, runtime, self.portable, self.env)
         self.run_command(configure)
         took = self.last_seconds

@@ -1,4 +1,4 @@
-# One game or PCSX2 run at a time: Claude and Grok share the CPU (docs/ai/collaboration.md, RESOURCES).
+# One game or PCSX2 run at a time: parallel test runs and builds share the CPU.
 # Dot-sourced by run_capture.ps1 and pcsx2_capture.ps1: Enter-RunLock before starting, Exit-RunLock at the end.
 # logs\run.lock holds "<pid> <what>"; a lock whose process is gone is stale and taken over.
 function Enter-RunLock([string]$Root, [string]$What)
@@ -20,7 +20,7 @@ function Enter-RunLock([string]$Root, [string]$What)
     "$PID $What" | Set-Content -Encoding ascii $lock
 }
 
-# Waits (without taking it) until no run holds the lock: CPU-heavy side work (Grok builds, big scans) uses this so a
+# Waits (without taking it) until no run holds the lock: CPU-heavy side work (side builds, big scans) uses this so a
 # timed game run is not slowed down.
 function Wait-RunLockFree([string]$Root)
 {
