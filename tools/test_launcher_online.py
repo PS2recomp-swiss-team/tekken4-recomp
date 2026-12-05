@@ -182,6 +182,26 @@ class PreflightAndPeerCommandTests(unittest.TestCase):
         command = core.online_command({}, "host", "", "47742")
         self.assertEqual("47742", command[command.index("-Port") + 1])
 
+    def test_join_port_in_the_address_wins_over_a_bad_or_empty_field(self):
+        self.ready()
+        for field in ("", "abc", 0):
+            with self.subTest(field=field):
+                command = core.online_command({}, "join", "127.0.0.1:47741", field)
+                self.assertEqual("47741", command[command.index("-Port") + 1])
+        with self.assertRaisesRegex(ValueError, "number from 1 to 65535"):
+            core.online_command({}, "join", "127.0.0.1", "abc")     # no port in the address: the field counts
+
+    def test_an_image_proven_to_be_another_disc_never_goes_online(self):
+        self.ready()
+        with patch.object(core, "iso_disc_id", return_value="SLUS_209.67"):
+            for role in ("host", "join"):
+                with self.subTest(role=role), self.assertRaisesRegex(ValueError, "another disc.*Build game"):
+                    core.online_command({}, role, "127.0.0.1")
+        for found in (core.TEKKEN4_DISC_ID, None):      # proven Tekken 4, or unreadable: the build's check decides
+            with patch.object(core, "iso_disc_id", return_value=found):
+                command = core.online_command({}, "host")
+                self.assertEqual("own game.iso", command[command.index("-Iso") + 1])
+
     def test_bad_port_says_what_a_port_is(self):
         for port in ("bad", "", "0", "65536", "-1", "7400.5", True, None):
             with self.subTest(port=port), self.assertRaisesRegex(ValueError, "number from 1 to 65535"):
@@ -246,7 +266,8 @@ class OnlineStateTests(unittest.TestCase):
         self.assertEqual("starting", core.online_state(["some unrelated line"]))
         self.assertEqual("checking", core.online_state(PREAMBLE[:2]))
         self.assertEqual("waiting", core.online_state(["UDP check: join, host port 7400. Start the other PC now"]))
-        self.assertEqual("checking", core.online_state(PREAMBLE + PEER))
+        self.assertEqual("waiting", core.online_state(PREAMBLE))       # the hashing lines come before the wait
+        self.assertEqual("waiting", core.online_state(PREAMBLE + PEER))
         self.assertEqual("check_passed", core.online_state(PREAMBLE + PEER + PASSED))
         self.assertEqual("playing", core.online_state(PREAMBLE + PEER + PASSED + [CONNECTED]))
         self.assertEqual("ended", core.online_state(PREAMBLE + PEER + PASSED + [CONNECTED, "NETSUMMARY final x", EXIT]))
@@ -308,7 +329,7 @@ class OnlineStateTests(unittest.TestCase):
         self.assertLess(rank("offline"), rank("mismatch"))
         self.assertLess(rank("peer"), rank("playing"))
         self.assertLess(rank("playing"), rank("check_passed"))
-        self.assertLess(rank("checking"), rank("waiting"))
+        self.assertLess(rank("waiting"), rank("checking"))   # the wait comes after the hashing lines and must show
 
     def test_helper_texts_the_marks_rely_on_are_still_printed(self):
         helper = (ROOT / "tools" / "net_play.py").read_text(encoding="utf-8")
@@ -366,6 +387,25 @@ class OnlineRecordTests(unittest.TestCase):
         self.assertIs(False, record["crash"])
         self.assertEqual("timeout", record["online_state"])
         self.assertIn("timeout", record["note"])
+
+    def test_a_game_that_died_online_is_a_crash(self):
+        for state in ("playing", "ended", "check_passed"):
+            run, _, _, spawn = self.prepare()
+            spawn.return_value.wait.return_value = 0xC0000005
+            run.start()
+            with self.subTest(state=state), patch.object(core, "online_log_state", return_value=state):
+                record = run.wait()
+                self.assertIs(True, record["crash"])
+                self.assertIn("0xC0000005", record["note"])
+        self.assertFalse(core.online_crashed("ended", 0))
+        self.assertFalse(core.online_crashed("playing", 0xC0000005, stopped=True))
+        for state in ("timeout", "mismatch", "peer_lost", "starting", "checking", "waiting"):
+            self.assertFalse(core.online_crashed(state, 1), state)
+
+    def test_the_run_knows_its_port(self):
+        with patch.object(core, "find_runtime", return_value=("selected runner", "selected")), \
+                patch.object(core, "online_command", return_value=["python", "-Port", "47741", "-Join", "x"]):
+            self.assertEqual(47741, core.OnlineRun({}, "join").port)
 
     def test_clean_run_carries_its_state(self):
         run, _, _, spawn = self.prepare()

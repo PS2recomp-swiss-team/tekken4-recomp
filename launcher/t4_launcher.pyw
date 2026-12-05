@@ -64,6 +64,8 @@ ONLINE_TEXT = {
     "ended": ("The online game has ended.", "muted"),
     "stopped": ("Session stopped.", "muted"),
     "closed_early": ("The game was closed before the two games connected. Start again on both PCs.", "warn"),
+    "crashed": ("The game stopped unexpectedly (error code {code}). Press 'Open session log' and send us that file.",
+                "bad"),
     "stopped_early": ("The online check stopped before the game started. Read the lines below.", "bad"),
     "offline": ("Not connected: the game runs offline. Close it and start again on both PCs.", "bad"),
     "peer_lost": ("The other player left or the connection was lost. Close the game and start again on both PCs.",
@@ -89,20 +91,38 @@ def online_banner():
     return BANNER_PAIR_PASSED if PAIR_CHECK_PASSED else BANNER_NOT_PROVEN
 
 
-def online_text(kind, port="", secs=None):
+def online_text(kind, port="", secs=None, code=0):
     """(text, colour name) of an Online tab state."""
     text, colour = ONLINE_TEXT.get(kind, ONLINE_TEXT["starting"])
-    return text.format(port=port or core.DEFAULT_ONLINE_PORT, secs=secs or core.PREFLIGHT_TIMEOUT_S), colour
+    return text.format(port=port or core.DEFAULT_ONLINE_PORT, secs=secs or core.PREFLIGHT_TIMEOUT_S,
+                       code="0x%08X" % ((code or 0) & 0xFFFFFFFF)), colour
 
 
-def final_online_kind(state, stopped=False):
+def final_online_kind(state, stopped=False, exit_code=0):
     """What the status line says after an online run ended. A severe state stays; a calm one is never shown as if the
-    run were still going on."""
+    run were still going on. A game that died after it started (non-zero exit, core.online_crashed) is 'crashed'."""
     if state in CALM_STATES or state in (None, "", "ended"):
         if stopped:
             return "stopped"
+        if core.online_crashed(state, exit_code):
+            return "crashed"
         return {"playing": "ended", "ended": "ended", "check_passed": "closed_early"}.get(state, "stopped_early")
     return state
+
+
+def iso_scan_fill(current, saved, tekken4, others, isfile=os.path.isfile):
+    """What the Build tab's start-up search does with the image field: None = leave it (the player's own choice), else
+    (path to fill in or '' to leave the field as it is, message, colour name). A saved path whose file is gone counts
+    as empty, and the message says so."""
+    current = (current or "").strip().strip('"')
+    stale = bool(current) and current == (saved or "") and not isfile(current)
+    if current and not stale:
+        return None
+    path, msg, colour = auto_iso_choice(tekken4, others)
+    if stale:
+        msg = "Your saved image is not there any more: %s. %s" % (current, msg)
+        colour = colour if path else "warn"
+    return path, msg, colour
 
 
 def version_line(info):
@@ -163,7 +183,13 @@ class App(tk.Tk):
         super().__init__()
         self.title(TITLE)
         self._online_stopped = False
-        self.geometry("940x780")
+        self._online_port = None         # the port of the last online run (Join: the one typed after the address)
+        self._online_code = 0
+        # The window grows with the display scaling (the fonts do), but never past the screen.
+        scale = max(1.0, float(self.tk.call("tk", "scaling")) * 72.0 / 96.0)
+        width = min(int(940 * scale), max(820, self.winfo_screenwidth() - 40))
+        height = min(int(780 * scale), max(620, self.winfo_screenheight() - 90))
+        self.geometry("%dx%d" % (width, height))
         self.minsize(820, 620)
         self.settings = core.load_settings()
         self.q = queue.Queue()
@@ -378,7 +404,9 @@ class App(tk.Tk):
         self.refresh_play()
         if online:
             # A failed online run stays on the Online tab with its plain state text; no crash dialog.
-            self._set_online_state(final_online_kind(rec.get("online_state"), self._online_stopped))
+            self._online_code = rec.get("exit", 0)
+            self._set_online_state(final_online_kind(rec.get("online_state"), self._online_stopped,
+                                                     rec.get("exit", 0)))
             self._online_stopped = False
             self._show_online_lines()
             return
@@ -472,9 +500,11 @@ class App(tk.Tk):
             self.lbl_iso.config(text="Your saved image: " + msg, foreground=COL["bad"])
 
     def ev_iso_scan(self, tekken4, others):
-        if self.var_iso.get().strip():          # the player chose or typed one meanwhile: never overwrite it
+        # The player chose or typed one meanwhile: never overwrite it. A saved path whose file is gone is not a choice.
+        fill = iso_scan_fill(self.var_iso.get(), self.settings.get("iso"), tekken4, others)
+        if fill is None:
             return
-        path, msg, colour = auto_iso_choice(tekken4, others)
+        path, msg, colour = fill
         if path:
             self.var_iso.set(path)
         self.lbl_iso.config(text=msg, foreground=COL[colour])
@@ -854,9 +884,30 @@ class App(tk.Tk):
                   "Circle = right kick.", style="Muted.TLabel").pack(anchor="w", pady=8)
 
     # ============================================================ Online tab
+    def _scrolled(self, outer):
+        """A frame inside `outer` that scrolls vertically (mouse wheel too), so nothing is cut off at 125-200 %
+        display scaling."""
+        canvas = tk.Canvas(outer, highlightthickness=0, borderwidth=0)
+        bar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas)
+        item = canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(item, width=e.width))
+
+        def wheel(e):
+            if canvas.yview() != (0.0, 1.0):
+                canvas.yview_scroll(int(-e.delta / 120) or (-1 if e.delta > 0 else 1), "units")
+        canvas.bind("<Enter>", lambda e: canvas.bind_all("<MouseWheel>", wheel))
+        canvas.bind("<Leave>", lambda e: canvas.unbind_all("<MouseWheel>"))
+        self.online_canvas = canvas
+        return inner
+
     def _build_online(self):
-        f = self.tab_online
-        wrap = 860
+        f = self._scrolled(self.tab_online)
+        wrap = 840
         ttk.Label(f, text="Online by direct IP or VPN", font=("Segoe UI", 14, "bold")).pack(anchor="w")
         ttk.Label(f, text=online_banner() + " " + BANNER_NO_LOBBY, foreground=COL["warn"], wraplength=wrap,
                   justify="left").pack(anchor="w", pady=(4, 6))
@@ -889,13 +940,10 @@ class App(tk.Tk):
         ttk.Label(row, text="Host address (Join only)", width=31).pack(side="left")
         self.ent_online_peer = ttk.Entry(row, textvariable=self.var_online_peer, width=30)
         self.ent_online_peer.pack(side="left")
-        ttk.Label(f, text=JOIN_HELP, style="Muted.TLabel", wraplength=wrap, justify="left").pack(anchor="w")
         row = ttk.Frame(f)
         row.pack(anchor="w", pady=(6, 0))
         ttk.Label(row, text="UDP port (same on both PCs)", width=31).pack(side="left")
         ttk.Entry(row, textvariable=self.var_online_port, width=10).pack(side="left")
-        self.lbl_online_port = ttk.Label(f, text="", style="Muted.TLabel", wraplength=wrap, justify="left")
-        self.lbl_online_port.pack(anchor="w")
         self.var_auto_vs = tk.BooleanVar(value=self.settings.get("auto_vs", True))
         ttk.Checkbutton(f, text="Start at VS character select (the game walks the menus itself; both players "
                         "must use the same setting)", variable=self.var_auto_vs,
@@ -906,11 +954,16 @@ class App(tk.Tk):
         self.btn_online.pack(side="left")
         ttk.Button(row, text="Stop session", command=self.on_stop).pack(side="left", padx=8)
         ttk.Button(row, text="Open session log", command=lambda: self.open_path(core.LAST_RUN_LOG)).pack(side="left")
-        ttk.Label(f, text=LEAVE_NOTE, wraplength=wrap, style="Muted.TLabel", justify="left").pack(anchor="w")
         self.lbl_online_state = ttk.Label(f, text="", font=("Segoe UI", 10, "bold"), wraplength=wrap, justify="left")
-        self.lbl_online_state.pack(anchor="w", pady=(8, 2))
+        self.lbl_online_state.pack(anchor="w", pady=(0, 2))
         self.lbl_online_status = ttk.Label(f, text="", wraplength=wrap, justify="left", style="Muted.TLabel")
         self.lbl_online_status.pack(anchor="w")
+        ttk.Label(f, text="Help", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(10, 0))
+        ttk.Label(f, text=JOIN_HELP, style="Muted.TLabel", wraplength=wrap, justify="left").pack(anchor="w")
+        self.lbl_online_port = ttk.Label(f, text="", style="Muted.TLabel", wraplength=wrap, justify="left")
+        self.lbl_online_port.pack(anchor="w", pady=(4, 0))
+        ttk.Label(f, text=LEAVE_NOTE, wraplength=wrap, style="Muted.TLabel", justify="left").pack(anchor="w",
+                                                                                                 pady=(4, 0))
         self._set_online_state("idle")
         self._refresh_online_port()
         self._refresh_online_role()
@@ -966,8 +1019,10 @@ class App(tk.Tk):
         self.lbl_online_addr.config(text="Copied: " + text)
 
     def _set_online_state(self, kind, text=None):
-        """The bold state line. `text` overrides the state's own text (a refusal before the start)."""
-        own, colour = online_text(kind, self.var_online_port.get().strip())
+        """The bold state line. `text` overrides the state's own text (a refusal before the start). The port named is
+        the one the run uses (a port typed after the host's address wins over the field)."""
+        own, colour = online_text(kind, getattr(self, "_online_port", None) or self.var_online_port.get().strip(),
+                                  code=getattr(self, "_online_code", 0))
         self._online_kind = kind
         self.lbl_online_state.config(text=text or own, foreground=COL[colour])
 
@@ -987,6 +1042,8 @@ class App(tk.Tk):
             self._set_online_state("config", "Another game holds logs\\run.lock (%s). Close it first." % holder)
             return
         role = self.var_online_role.get()
+        self._online_port = None
+        self._online_code = 0
         try:
             run = core.OnlineRun(self.settings, role, self.var_online_peer.get() if role == "join" else "",
                                  self.var_online_port.get())
@@ -997,6 +1054,7 @@ class App(tk.Tk):
             return
         core.take_run_lock()
         self.game = run
+        self._online_port = run.port
         self._online_stopped = False
         self.refresh_play()
         self._set_online_state("starting")
@@ -1046,6 +1104,9 @@ SELFTEST_STATES = (
     (["UDP check: host, port 7400. Waiting up to 300 seconds for the other player; they must start now too."],
      "waiting"),
     (["Hashing your game files (SHA-256); this can take a few minutes."], "checking"),
+    (["Hashing your game files (SHA-256); this can take a few minutes.", "Build id: 0123456789abcdef",
+      "UDP check: host, port 7400. Waiting up to 300 seconds for the other player; they must start now too."],
+     "waiting"),
     (["UDP check: join", "udp_timeout: the other PC did not answer within 300 seconds."], "timeout"),
     (["MATCH: the same build", "UDP OK: both PCs exchanged and acknowledged packets.", "Starting the game."],
      "check_passed"),

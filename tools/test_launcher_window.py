@@ -111,6 +111,17 @@ class FinalStateTests(unittest.TestCase):
         for state in ("playing", "waiting", "check_passed", "ended"):
             self.assertEqual("stopped", win.final_online_kind(state, stopped=True))
 
+    def test_a_game_that_died_online_is_not_a_normal_end(self):
+        for state in ("playing", "ended", "check_passed"):
+            self.assertEqual("crashed", win.final_online_kind(state, exit_code=0xC0000005))
+            self.assertEqual("stopped", win.final_online_kind(state, stopped=True, exit_code=0xC0000005))
+        self.assertEqual("ended", win.final_online_kind("ended", exit_code=0))
+        self.assertEqual("stopped_early", win.final_online_kind("waiting", exit_code=1))
+        self.assertEqual("timeout", win.final_online_kind("timeout", exit_code=1))
+        text, colour = win.online_text("crashed", code=0xC0000005)
+        self.assertIn("0xC0000005", text)
+        self.assertEqual("bad", colour)
+
 
 class AutoIsoTests(unittest.TestCase):
     def test_only_a_tekken4_image_is_filled_in(self):
@@ -156,7 +167,42 @@ def fake_app(**extra):
     return app
 
 
+class StaleIsoTests(unittest.TestCase):
+    def test_a_saved_path_whose_file_is_gone_is_replaced_by_a_found_tekken4_image(self):
+        gone = r"C:\moved\Tekken 4 (USA).iso"
+        path, msg, colour = win.iso_scan_fill(gone, gone, [r"C:\x\Tekken 4 (USA).iso"], [], isfile=lambda p: False)
+        self.assertEqual(r"C:\x\Tekken 4 (USA).iso", path)
+        self.assertIn("not there any more: " + gone, msg)
+        self.assertEqual("ok", colour)
+        path, msg, colour = win.iso_scan_fill(gone, gone, [], [], isfile=lambda p: False)
+        self.assertEqual("", path)                  # nothing proven found: the field is left, the line says why
+        self.assertIn("not there any more", msg)
+        self.assertEqual("warn", colour)
+
+    def test_a_choice_of_the_player_is_never_overwritten(self):
+        self.assertIsNone(win.iso_scan_fill(r"C:\typed.iso", "", [r"C:\x\t4.iso"], [], isfile=lambda p: False))
+        self.assertIsNone(win.iso_scan_fill(r"C:\saved.iso", r"C:\saved.iso", [r"C:\x\t4.iso"], [],
+                                            isfile=lambda p: True))
+        self.assertEqual(r"C:\x\t4.iso", win.iso_scan_fill("", "", [r"C:\x\t4.iso"], [])[0])
+
+
 class WindowFlowTests(unittest.TestCase):
+    def test_an_online_crash_is_named_on_the_online_tab(self):
+        app = fake_app()
+        rec = {"ok": False, "exit": 0xC0000005, "online_state": "ended", "crash": True, "note": "online",
+               "seconds": 90, "log": "x"}
+        with patch.object(core, "release_run_lock"):
+            win.App.ev_game_done(app, rec)
+        text = app.lbl_online_state.config.call_args.kwargs["text"]
+        self.assertIn("stopped unexpectedly (error code 0xC0000005)", text)
+
+    def test_texts_name_the_port_the_run_used(self):
+        app = fake_app(_online_port=47741)
+        win.App._set_online_state(app, "timeout")
+        text = app.lbl_online_state.config.call_args.kwargs["text"]
+        self.assertIn("UDP port 47741", text)
+        self.assertNotIn("7400", text)
+
     def test_a_failed_online_run_stays_on_the_online_tab_without_a_crash_dialog(self):
         app = fake_app()
         rec = {"ok": False, "exit": 1, "online_state": "timeout", "crash": False, "note": "online", "seconds": 300,

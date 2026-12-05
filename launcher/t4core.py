@@ -351,6 +351,13 @@ def scan_isos():
     return tekken4, others
 
 
+def other_disc_text(found):
+    """The sentence for an image whose BOOT2 is `found`, not Tekken 4 (USA)."""
+    name = OTHER_DISCS.get(found)
+    what = "%s (%s)" % (name, disc_serial(found)) if name else "another disc (%s)" % disc_serial(found)
+    return "This image is %s. Only Tekken 4 (USA), SLUS-20328, is supported." % what
+
+
 def accept_iso(path):
     """(ok, message) for an image the player chose or that would be filled in: ok only for a proven Tekken 4 (USA) id.
     The full check (the game program's SHA-1) is verify_iso / the build's verify step."""
@@ -360,9 +367,7 @@ def accept_iso(path):
     if found == TEKKEN4_DISC_ID:
         return True, "This is Tekken 4 (USA), SLUS-20328."
     if found:
-        name = OTHER_DISCS.get(found)
-        what = "%s (%s)" % (name, disc_serial(found)) if name else "another disc (%s)" % disc_serial(found)
-        return False, "This image is %s. Only Tekken 4 (USA), SLUS-20328, is supported." % what
+        return False, other_disc_text(found)
     return False, "This file is %s. Choose the .iso of your Tekken 4 (USA) disc, SLUS-20328." % reason
 
 
@@ -978,14 +983,21 @@ def online_command(s, role, peer="", port=7400, rounds=None):
     ps = powershell_problem()          # tools\net_play.ps1 (Wine/Proton only; '' on Windows)
     if ps:
         raise ValueError(ps)
-    port = parse_port(port)
+    if role == "join":
+        peer, port = parse_peer(peer, port)     # a port after the colon wins; the field is checked only without one
+    else:
+        port = parse_port(port)
     if rounds is not None and (isinstance(rounds, bool) or not isinstance(rounds, int) or not 1 <= rounds <= 5):
         raise ValueError("Rounds to win must be 1..5.")
-    if role == "join":
-        peer, port = parse_peer(peer, port)
     problems = play_problems(s)
     if problems:
         raise ValueError("\n".join(problems))
+    iso = effective_iso(s)
+    found = iso_disc_id(iso) if iso else None
+    if found is not None and found != TEKKEN4_DISC_ID:
+        # The game reads the disc image itself and the check between the PCs does not cover it: never go online
+        # with an image that is proven to be another disc.
+        raise ValueError(other_disc_text(found) + " Choose your Tekken 4 image in the 'Build game' tab.")
     exe = find_runtime(s)[0]
     exe_dir = os.path.dirname(exe)
     build_dir = os.path.dirname(exe_dir)
@@ -995,7 +1007,7 @@ def online_command(s, role, peer="", port=7400, rounds=None):
     if not os.path.isfile(os.path.join(exe_dir, "t4net_build.json")):
         raise ValueError("The online build identity (t4net_build.json) is missing. Build the game again in the "
                          "'Build game' tab.")
-    cmd = [player_python(), "-I", "-u", os.path.join(ROOT, "tools", "net_play.py"), "-Port", str(port), "-Iso", effective_iso(s),
+    cmd = [player_python(), "-I", "-u", os.path.join(ROOT, "tools", "net_play.py"), "-Port", str(port), "-Iso", iso,
            "-Src", os.path.dirname(out_dir), "-BuildDir", os.path.basename(build_dir), "-Delay", "auto", "-Sound", "1",
            "-PreflightTimeoutSeconds", str(PREFLIGHT_TIMEOUT_S)]
     if not s.get("auto_vs", True):
@@ -1056,7 +1068,7 @@ ONLINE_MARKS = (
 )
 # Most severe first. A run shows the most severe state it reached, never a calmer later line.
 ONLINE_SEVERITY = ("desync", "peer_lost", "offline", "mismatch", "settings", "timeout", "port_busy", "identity",
-                   "config", "peer", "playing", "check_passed", "checking", "waiting", "starting")
+                   "config", "peer", "playing", "check_passed", "waiting", "checking", "starting")
 ONLINE_STATES = ONLINE_SEVERITY + ("ended",)
 
 
@@ -1085,6 +1097,13 @@ def online_state(lines):
     if best == "playing" and last == "exit":
         return "ended"
     return best
+
+
+def online_crashed(state, exit_code, stopped=False):
+    """True when an online run's game died: not stopped from the launcher, a non-zero exit code and a calm state in
+    which the game had started (check passed, playing, ended). The helper returns the game's own exit code; a normal
+    close and a lost peer end with 0, a failed check ends with 1 and a severe state."""
+    return bool(not stopped and (exit_code or 0) & 0xFFFFFFFF and state in ("check_passed", "playing", "ended"))
 
 
 def version_info(s=None):
@@ -1123,6 +1142,8 @@ class OnlineRun(GameRun):
     def __init__(self, s, role, peer="", port=7400, rounds=None):
         super().__init__(s)
         self.command = online_command(s, role, peer, port, rounds)
+        # the port the run uses (Join: a port typed after the address wins over the field)
+        self.port = int(self.command[self.command.index("-Port") + 1]) if "-Port" in self.command else None
 
     def start(self):
         os.makedirs(LAUNCHER_LOG_DIR, exist_ok=True)
@@ -1136,14 +1157,16 @@ class OnlineRun(GameRun):
             raise
 
     def wait(self):
-        """The GameRun record plus 'online_state' (online_state() of the log) and 'crash': False. A failed online run
-        (no answer, different builds, ...) is a connection result, not a game crash."""
+        """The GameRun record plus 'online_state' (online_state() of the log) and 'crash' (online_crashed()). A failed
+        online run (no answer, different builds, ...) is a connection result, not a game crash."""
         record = super().wait()
         state = online_log_state(LAST_RUN_LOG)
         record["online_state"] = state
-        record["crash"] = False
+        record["crash"] = online_crashed(state, record["exit"], self.stopped_by_user)
         if self.stopped_by_user:
             pass
+        elif record["crash"]:
+            record["note"] = "online game stopped unexpectedly (error code 0x%08X, last state: %s)" % (record["exit"], state)
         elif record["ok"]:
             record["note"] = "online helper finished (%s); see the log for connection and game results" % state
         else:
