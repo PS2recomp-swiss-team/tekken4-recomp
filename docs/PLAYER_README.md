@@ -16,8 +16,8 @@ This is a beta: for players who want the new things early and tell us what break
 - For a steady 60 fps in fights: a 4-core processor from about 2012 or newer. 2 cores run the game but can drop
   below 60.
 
-Everything else is in this folder: Python, the compiler, CMake and Ninja. You install nothing, and the build
-downloads nothing.
+Everything else is in this folder: Python and the compiler (clang-cl, lld-link). You install nothing, and the
+build downloads nothing.
 
 ## Two ways to start
 
@@ -29,9 +29,13 @@ Both use the same built game. Run one game at a time.
 
 ## Build the game (once, and again after every update)
 
+Updating by hand: unpack the new zip into a new, empty folder (or let OpenRecomp-FGC update it); never unpack it
+over an older version. Files an older version left behind change the build id, and direct play then refuses the
+other player as a different version.
+
 1. Small launcher: tab **Build game**. Choose your `.iso` with Browse. The launcher reads the disc and takes only
    Tekken 4 (USA), SLUS-20328; for any other image it says what it found.
-2. Press **BUILD GAME**. The first build takes about 2 minutes.
+2. Press **BUILD GAME**. The first build takes a few minutes (about 3 on a fast PC, longer on a 4-core PC).
 3. Then press **PLAY** in the tab **Play offline**.
 
 ## Online by direct IP (small launcher, tab Online)

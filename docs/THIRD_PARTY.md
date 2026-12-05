@@ -43,8 +43,6 @@ recorded for the release inputs (`tools/release_toolchain.json` for LLVM, CMake 
 | Dependency | Source and version | Licence |
 |---|---|---|
 | LLVM (clang-cl, lld-link) | `llvm/llvm-project`, 23.1.3 | Apache-2.0 WITH LLVM-exception |
-| CMake | `Kitware/CMake`, 4.4.4 | BSD-3-Clause |
-| Ninja | `ninja-build/ninja`, 1.13.2 | Apache-2.0 |
 | CPython with Tcl/Tk | python.org Windows x64 distribution | PSF licence, Tcl/Tk licence and the notices of their bundled components |
 | PS2Recomp | `ran-j/PS2Recomp`, `eb8688b2fd191129f103a39543002c005b33409c` plus the patches in `patches/` | GPL-3.0 |
 | raylib | `raysan5/raylib`, 5.5 | zlib |
@@ -58,6 +56,9 @@ recorded for the release inputs (`tools/release_toolchain.json` for LLVM, CMake 
 | Rabbitizer | `Decompollaborate/rabbitizer`, 1.14.3 | MIT |
 | FFmpeg (shared, prebuilt) | `System233/ffmpeg-msvc-prebuilt`, n7.1-241205, LGPL amd64 shared | LGPL; the notices of the libraries inside the bundle are in `LICENSES\` |
 | Microsoft C/C++ runtime | Microsoft Visual Studio 17 build libraries and Windows SDK | Microsoft's terms (both licence texts are in `LICENSES\`). The three programs in `bin\` contain Microsoft's static C/C++ runtime. The player's PC downloads nothing from Microsoft. |
+
+Used to build the programs in `bin\`, not in the zip: CMake (`Kitware/CMake`, 4.4.4, BSD-3-Clause) and Ninja
+(`ninja-build/ninja`, 1.13.2, Apache-2.0).
 
 ## References (no code copied)
 

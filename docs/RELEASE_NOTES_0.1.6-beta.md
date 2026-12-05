@@ -45,7 +45,8 @@ calm version, stay on 0.1.4.
 #### Online
 
 0.1.5-beta and 0.1.6-beta cannot play each other: both players need the same version. Everybody builds once more
-after updating.
+after updating. Updating by hand: unpack the new zip into a new, empty folder (or let OpenRecomp-FGC update it);
+never unpack it over an older version.
 
 You need your own Tekken 4 USA disc image (SLUS-20328), as before. No game data is in the download.
 

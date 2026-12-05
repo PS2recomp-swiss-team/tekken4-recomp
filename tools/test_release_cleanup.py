@@ -399,5 +399,35 @@ class StageSkips(unittest.TestCase):
         self.assertFalse(pr.path_skipped("tcl/tk8.6/demos_not", pr.PYTHON_SKIP))
 
 
+
+class PlayerTextClaims(unittest.TestCase):
+    """What the shipped player texts promise matches what the zip holds (0.1.6 review findings)."""
+
+    def read(self, rel):
+        return (ROOT / rel).read_text(encoding="utf-8")
+
+    def test_cmake_and_ninja_are_not_said_to_be_in_the_folder(self):
+        # package_release stages only LLVM's clang-cl and lld-link into toolchain (cmake/ninja build bin here)
+        self.assertNotIn("CMake", self.read("docs/PLAYER_README.md"))
+        self.assertNotIn("Ninja", self.read("docs/LINUX_STEAM_DECK.md"))
+        third = self.read("docs/THIRD_PARTY.md")
+        section = third.split("## Programs and libraries in the release zip", 1)[1]
+        table = "\n".join(line for line in section.split("\n## ", 1)[0].splitlines() if line.startswith("|"))
+        self.assertIn("| LLVM", table)
+        self.assertNotIn("| CMake", table)
+        self.assertNotIn("| Ninja", table)
+        self.assertIn("not in the zip: CMake", third)
+
+    def test_build_time_is_not_understated_and_updates_go_into_a_new_folder(self):
+        for rel in ("docs/PLAYER_README.md", "START_HIER.txt"):
+            text = self.read(rel)
+            self.assertNotIn("about 2 minutes", text, rel)
+            self.assertNotIn("etwa 2 Minuten", text, rel)
+        self.assertIn("new, empty folder", self.read("docs/PLAYER_README.md"))
+        self.assertIn("new, empty folder", self.read("START_HIER.txt"))
+        notes = sorted((ROOT / "docs").glob("RELEASE_NOTES_*.md"))[-1]
+        self.assertIn("new, empty folder", notes.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

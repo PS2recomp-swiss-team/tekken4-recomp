@@ -9,8 +9,10 @@ Zwei Wege zu starten:
   B. Mit dem kleinen Launcher in diesem Ordner: Tekken4.cmd doppelklicken.
      Reiter: Offline spielen, Spiel bauen, Einstellungen, Steuerung, Online (direkt: einer hostet,
      der andere tippt die Adresse ein; kein Server noetig).
-  Beim ersten Mal dauert das Bauen etwa 2 Minuten. Nichts wird heruntergeladen, nichts muss installiert werden.
-  Nach jedem Update einmal neu bauen. Immer nur ein Spiel gleichzeitig.
+  Beim ersten Mal dauert das Bauen ein paar Minuten (etwa 3 auf einem schnellen PC, auf einem PC mit
+  4 Kernen laenger). Nichts wird heruntergeladen, nichts muss installiert werden.
+  Nach jedem Update einmal neu bauen. Ein Update von Hand: das neue Zip in einen neuen, leeren Ordner
+  entpacken, nie ueber eine alte Version. Immer nur ein Spiel gleichzeitig.
 
 Online direkt: beide Spieler brauchen dieselbe Version (0.1.6-beta) und dasselbe Haekchen
 "Start at VS character select". Nur der Host gibt UDP-Port 7400 im Router an seinen PC frei (mit einem
@@ -31,7 +33,8 @@ Nicht mit Bandai Namco verbunden.
 
 English: Tekken 4 0.1.6-beta. Two ways to start: OpenRecomp-FGC (Tekken 4 > Build, choose your own USA .iso,
 SLUS-20328, then Play or Online), or Tekken4.cmd in this folder: the small launcher with offline play, build and
-direct online Host / Join (no server needed). The first build takes about 2 minutes and downloads nothing.
+direct online Host / Join (no server needed). The first build takes a few minutes (about 3 on a fast PC, longer on a 4-core PC) and
+downloads nothing. Updating by hand: unpack the new zip into a new, empty folder, never over an older version.
 Direct online: same version and the same "Start at VS character select" box on both PCs; only the host forwards
 UDP port 7400 (not needed with a shared VPN); allow Python and the game in Windows Firewall. New: tested with two
 games on one PC. Between two PCs it is not proven yet: tell us how it goes. Step by step: README.md.

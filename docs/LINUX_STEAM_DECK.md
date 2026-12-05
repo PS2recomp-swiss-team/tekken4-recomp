@@ -6,7 +6,7 @@ been tested by us yet; native Linux builds do not exist. Please tell us how it g
 
 ## Building inside a Wine / Proton prefix
 
-Use the Windows Python, compiler, CMake and Ninja of this folder, in the same prefix as the launcher. Start in
+Use the Windows Python and compiler of this folder, in the same prefix as the launcher. Start in
 Desktop mode and build from your own USA disc image (SLUS-20328). Windows paths given to the tools must be visible
 in that prefix. Nothing is downloaded during the build.
 
