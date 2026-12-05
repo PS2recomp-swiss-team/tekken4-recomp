@@ -49,5 +49,27 @@ class NetGoodbyeSource(unittest.TestCase):
         self.assertIn("std::at_quick_exit", tail.group(1))
 
 
+class LeaveTexts(unittest.TestCase):
+    """The player texts promise 'notices at once' for a closed window: true only while the goodbye above is wired.
+    Without patch 99o they must say about 20 seconds instead (the peer's timeout)."""
+    TEXTS = ("launcher/t4_launcher.pyw", "docs/PLAYER_README.md", "docs/KNOWN_ISSUES.md")
+
+    def test_notices_at_once_only_with_the_goodbye_wired(self):
+        wired = any("std::quick_exit(0);" in line for _, added, _ in main_cpp_hunks() for line in added) \
+            and "std::at_quick_exit" in NET
+        for rel in self.TEXTS:
+            text = re.sub(r"\s+", " ", (ROOT / rel).read_text(encoding="utf-8-sig")).replace('" "', "")
+            with self.subTest(rel):
+                self.assertEqual("the other game notices at once" in text, wired, rel)
+                self.assertIn("about 20 seconds", text, rel)        # Stop session / kill / crash: the timeout
+
+    def test_a_dropped_close_click_is_named(self):
+        # direct_pair_check: a WM_CLOSE is sometimes not taken (up to 5 in one run on 0.1.6-beta); players click again
+        for rel in self.TEXTS:
+            text = re.sub(r"\s+", " ", (ROOT / rel).read_text(encoding="utf-8-sig")).replace('" "', "")
+            with self.subTest(rel):
+                self.assertRegex(text, r"click (its|it) (X )?again", rel)
+
+
 if __name__ == "__main__":
     unittest.main()

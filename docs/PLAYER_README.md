@@ -66,8 +66,8 @@ One player hosts, the other joins. No lobby, no ranked play.
 7. With the box ticked, both games go to VS character select by themselves (about 20 seconds); then each player
    picks a fighter.
    Sound is always on online.
-8. To leave, close the game window: the other game notices at once. **Stop session** ends the game at once; the
-   other game then notices after about 20 seconds. Each new match or opponent is a new start on both PCs.
+8. To leave, close the game window (if it stays open, click its X again): the other game notices at once.
+   **Stop session** ends the game at once; the other game then notices after about 20 seconds. Each new match or opponent is a new start on both PCs.
 
 The Online tab shows what happens. If the two games are not the same version, or the box differs, it says so.
 If the other game did not answer, check the address, the port, the router forwarding and the firewall, then start
