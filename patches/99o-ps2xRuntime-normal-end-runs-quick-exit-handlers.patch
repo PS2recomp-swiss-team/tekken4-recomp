@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: t5dr <t5dr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 04:00:00 +0100
+Subject: [PATCH] ps2xRuntime: a normal end runs the std::at_quick_exit
+ handlers (the netplay's goodbye when the window is closed)
+
+Tekken 4 port (0.1.6-beta). main() ends with std::_Exit(0) after runtime.run() returns, which skips every atexit
+handler, so the netplay's goodbye (PKT_BYE, registered with std::atexit in the game's tekken4_net.cpp) was never sent
+when a player closed the game window: the other game waited 20 s for inputs and then reported a timeout. On Windows
+the normal end now calls std::quick_exit(0): it runs the handlers registered with std::at_quick_exit (tekken4_net.cpp
+registers its goodbye there too) and then ends the process exactly like std::_Exit (no static destructors, no atexit
+handlers). Nothing else registers such a handler, so a run without netplay ends as before. The failure path
+(_Exit(1)) and other platforms are unchanged.
+---
+diff --git a/ps2xRuntime/src/main.cpp b/ps2xRuntime/src/main.cpp
+index 699af0e..5b517e2 100644
+--- a/ps2xRuntime/src/main.cpp
++++ b/ps2xRuntime/src/main.cpp
+@@ -238,7 +238,13 @@ int main(int argc, char *argv[])
+ #endif
+         std::cout.flush();
+         std::cerr.flush();
++#if defined(_WIN32)
++        // Tekken 4 port: a normal end runs the handlers registered with std::at_quick_exit (the netplay's goodbye to
++        // the other game), then ends exactly like std::_Exit (no static destructors, no atexit handlers).
++        std::quick_exit(0);
++#else
+         std::_Exit(0);
++#endif
+     }
+     catch (const std::exception &e)
+     {

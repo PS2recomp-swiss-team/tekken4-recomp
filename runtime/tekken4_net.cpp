@@ -1340,6 +1340,8 @@ namespace t4net
             sendHelloLocked();
         }
         std::atexit([] { bye(); });
+        // The runner's normal end (window closed) is std::quick_exit since patch 99o, which skips atexit handlers.
+        std::at_quick_exit([] { bye(); });
         return true;
     }
 
