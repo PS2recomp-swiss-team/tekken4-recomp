@@ -1,9 +1,12 @@
-"""Release clean-up: game pictures, internal logs, console modules and unused DLLs stay out of the player zip."""
+"""Release clean-up: game pictures, internal logs, console modules and unused DLLs stay out of the player zip.
+0.1.6: the stage holds only what build and play need (lists in package_release.py), checked on fake trees."""
 import io
+import re
 import struct
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -157,6 +160,243 @@ class RuntimeDlls(unittest.TestCase):
             pr.prune_dlls(bin_dir)
             pr.prebuilt_check(bin_dir)
             self.assertEqual(len(list((bin_dir / "runtime").glob("*.dll"))), 14)
+
+
+VERSION = "0.1.6-beta"
+TOML = '[general]\ninput = "game/disc/SLUS_203.28"\noutput = "generated/"\nghidra_output = "config/function_map.csv"\n'
+
+
+def write(root, name, data=b"x\n"):
+    path = Path(root, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def fake_repo(root, version=VERSION, leave_out=()):
+    """A repository tree with every listed file and the files that must stay out of the stage."""
+    names = [*pr.TOP_FILES, pr.PLAYER_README, *("docs/" + n for n in pr.DOCS_FILES), f"docs/RELEASE_NOTES_{version}.md",
+             *("launcher/" + n for n in pr.LAUNCHER_FILES), *("tools/" + n for n in pr.TOOLS),
+             "config/function_map.csv",
+             # must stay out
+             "README.md", "docs/status.md", "docs/HANDOFF_WISHIN.md", "docs/RELEASE_NOTES_0.1.5-beta.md",
+             "docs/rollback/net_compare.py", "docs/gfx/x.patch", "config/ghidra_functions.csv",
+             "config/ghidra_functions_only.csv", "config/extra_functions.csv", "config/analyzer_seed.toml",
+             "launcher/COPIED_FROM_T5DR.txt", "patches/debug/vif1-dma-trace.patch", "tools/release_notices/zlib.txt",
+             "tools/vu/test_vu_lift.py", "tools/vu/build_fuzz.cmd", "tools/vu/vulift_fuzz.cpp",
+             "tools/vu/vulift_fuzz_stubs.cpp", "tools/grok_probe.py", "runtime/pal/pal_reference.cpp",
+             # ships from the copied folders
+             "tools/vu/vu_lift.py", "tools/vu/vu_isa.py", "tools/gamedll/ps2_runtime_exports.def",
+             "tools/gamedll/include/t4_game_dll.h", "runtime/tekken4_net.cpp", "runtime/tekken4_net.h"]
+    for name in names:
+        if name not in leave_out:
+            write(root, name, ("file " + name + "\n").encode())
+    if "config/ghidra_export.toml" not in leave_out:
+        write(root, "config/ghidra_export.toml", TOML.encode())
+    write(root, "patches/01-first.patch", b"Subject: one\r\n--- a/x\r\n+++ b/x\r\n")        # CRLF: bytes stay as they are
+    write(root, "patches/99l-gl33.patch", b"diff --git a/y b/y\n")
+    return Path(root)
+
+
+SHIPPED_OWN = sorted([
+    "LICENSE", "START_HIER.txt", "Tekken4.cmd", "README.md",
+    "docs/KNOWN_ISSUES.md", "docs/THIRD_PARTY.md", "docs/LINUX_STEAM_DECK.md", f"docs/RELEASE_NOTES_{VERSION}.md",
+    "config/ghidra_export.toml", "config/function_map.csv", "launcher/t4core.py", "launcher/t4_launcher.pyw",
+    *("tools/" + n for n in pr.TOOLS), "patches/01-first.patch", "patches/99l-gl33.patch",
+    "runtime/tekken4_net.cpp", "runtime/tekken4_net.h", "tools/vu/vu_lift.py", "tools/vu/vu_isa.py",
+    "tools/gamedll/ps2_runtime_exports.def", "tools/gamedll/include/t4_game_dll.h"])
+
+
+class StageLists(unittest.TestCase):
+    """0.1.6 (task T6): what the T4 folder holds of our own tree."""
+
+    def test_the_lists(self):
+        self.assertEqual(pr.TOP_FILES, ("LICENSE", "START_HIER.txt", "Tekken4.cmd"))
+        self.assertEqual(pr.PLAYER_README, "docs/PLAYER_README.md")
+        self.assertEqual(pr.DOCS_FILES, ("KNOWN_ISSUES.md", "THIRD_PARTY.md", "LINUX_STEAM_DECK.md"))
+        self.assertEqual(pr.CONFIG_FILES, ("ghidra_export.toml", "function_map.csv"))
+        self.assertEqual(pr.LAUNCHER_FILES, ("t4core.py", "t4_launcher.pyw"))
+        self.assertEqual(pr.VU_SKIP, ("test_vu_lift.py", "build_fuzz.cmd", "vulift_fuzz*.cpp"))
+        self.assertEqual(pr.PS2RECOMP_SKIP, ("ps2xAnalyzer",))
+        self.assertEqual(pr.PYTHON_SKIP, ("Lib/turtledemo", "Lib/pydoc_data", "Lib/lib2to3", "tcl/tk8.6/demos",
+                                          "DLLs/_test*.pyd", "DLLs/_ctypes_test.pyd"))
+        # unchanged: the player's own names, the tool names (build, play, folder markers, the packaging scripts
+        # OpenRecomp-FGC loads from the stage, the maintainer build scripts)
+        self.assertEqual(pr.PLAYER_NAMES, {"deps", "game", "generated", "out", "logs", "build", "save", "settings.json",
+                                           "openrecomp-release.json"})
+        self.assertEqual(len(pr.TOOLS), 34)
+        for name in ("build_game.ps1", "iso_extract.py", "net_preflight.ps1", "package_release.py", "release_payload.py",
+                     "build_release_runtime.py", "build_game.py", "build_game_dll.py", "t4_buildid.py", "net_play.py",
+                     "build_runtime.cmd", "build_ps2recomp_tools_portable.cmd", "fetch_msvc_sysroot.py"):
+            self.assertIn(name, pr.TOOLS)
+        for top in (*pr.TOP_FILES, "README.md"):
+            self.assertNotIn(top.lower(), pr.PLAYER_NAMES)
+
+    def test_own_files_are_exactly_the_lists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = fake_repo(tmp)
+            ours = pr.own_files(root, VERSION)
+            self.assertEqual(sorted(dst for _, dst in ours), SHIPPED_OWN)
+            sources = {dst: src for src, dst in ours}
+            self.assertEqual(sources["README.md"], root / "docs" / "PLAYER_README.md")      # the player text, not the repo's
+            self.assertIn("Tekken4.cmd", sources)
+            self.assertEqual(sources["patches/01-first.patch"], root / "patches" / "01-first.patch")
+
+    def test_a_copied_stage_passes_the_scanner_and_keeps_the_patch_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = fake_repo(Path(tmp, "repo"))
+            stage = Path(tmp, "T4")
+            for src, dst in pr.own_files(root, VERSION):
+                write(stage, dst, src.read_bytes())
+            pr.scan(stage)
+            self.assertEqual((stage / "patches" / "01-first.patch").read_bytes(), (root / "patches" / "01-first.patch").read_bytes())
+            self.assertFalse((stage / "patches" / "debug").exists())
+            self.assertFalse((stage / "tools" / "release_notices").exists())
+            self.assertFalse((stage / "launcher" / "COPIED_FROM_T5DR.txt").exists())
+            self.assertTrue((stage / "Tekken4.cmd").is_file())
+
+    def test_a_missing_listed_file_stops_packaging(self):
+        for gone in ("Tekken4.cmd", pr.PLAYER_README, "docs/LINUX_STEAM_DECK.md", "docs/KNOWN_ISSUES.md",
+                     "docs/THIRD_PARTY.md", f"docs/RELEASE_NOTES_{VERSION}.md", "config/function_map.csv",
+                     "config/ghidra_export.toml", "launcher/t4core.py", "tools/iso_extract.py"):
+            with self.subTest(gone=gone), tempfile.TemporaryDirectory() as tmp:
+                root = fake_repo(tmp, leave_out=(gone,))
+                with self.assertRaisesRegex(ValueError, "missing release files: .*" + re.escape(gone)):
+                    pr.own_files(root, VERSION)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = fake_repo(tmp)
+            for patch in (root / "patches").glob("*.patch"):
+                patch.unlink()
+            with self.assertRaisesRegex(ValueError, r"patches/\*\.patch"):
+                pr.own_files(root, VERSION)
+
+    def test_the_notes_must_be_those_of_the_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = fake_repo(tmp, version="0.1.5-beta")           # only older notes in the repo
+            with self.assertRaisesRegex(ValueError, r"RELEASE_NOTES_0\.1\.6-beta\.md"):
+                pr.own_files(root, VERSION)
+            for bad in ("", None, "../x", "0.1.6 beta", "a/b"):
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "invalid release version"):
+                    pr.own_files(root, bad)
+
+    def test_a_config_file_the_toml_names_must_be_on_the_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = fake_repo(tmp)
+            write(root, "config/ghidra_export.toml", (TOML + 'seed = "config/analyzer_seed.toml"\n').encode())
+            with self.assertRaisesRegex(ValueError, "analyzer_seed.toml"):
+                pr.own_files(root, VERSION)
+            self.assertEqual(pr.config_names_used(root), ["analyzer_seed.toml", "function_map.csv"])
+
+
+class StageScanner(unittest.TestCase):
+    """scan(path) keeps its one argument (OpenRecomp-FGC calls scanner.scan(root)) and refuses docs/config files off
+    the lists, in a folder and in a zip."""
+
+    GOOD = ("docs/KNOWN_ISSUES.md", "docs/THIRD_PARTY.md", "docs/LINUX_STEAM_DECK.md", f"docs/RELEASE_NOTES_{VERSION}.md",
+            "config/ghidra_export.toml", "config/function_map.csv", "tools/build_game.py", "README.md")
+
+    def folder(self, tmp, extra=(), names=GOOD):
+        root = Path(tmp, "T4")
+        for name in (*names, *extra):
+            write(root, name, b"text\n")
+        return root
+
+    def as_zip(self, folder):
+        archive = folder.with_suffix(".zip")
+        with zipfile.ZipFile(archive, "w") as z:
+            for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+                z.write(path, path.relative_to(folder).as_posix())
+        return archive
+
+    def test_the_signature_stays(self):
+        import inspect
+        self.assertEqual(list(inspect.signature(pr.scan).parameters), ["path"])
+
+    def test_listed_files_pass_in_a_folder_and_in_a_zip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self.folder(tmp)
+            pr.scan(folder)
+            pr.scan(self.as_zip(folder))
+        with tempfile.TemporaryDirectory() as tmp:      # no notes at all: the scanner passes, package() wants them
+            pr.scan(self.folder(tmp, names=[n for n in self.GOOD if "RELEASE_NOTES" not in n]))
+
+    def test_files_off_the_lists_are_refused_in_a_folder_and_in_a_zip(self):
+        cases = {"docs/status.md": "doc not on the release list", "docs/HANDOFF_WISHIN.md": "doc not on the release list",
+                 "docs/rollback/net_compare.py": "doc not on the release list",
+                 "docs/PLAYER_README.md": "doc not on the release list",
+                 "docs/RELEASE_NOTES_0.1.5-beta.md": "more than one release notes file",
+                 "docs/sub/RELEASE_NOTES_0.1.6-beta.md": "doc not on the release list",
+                 "config/ghidra_functions.csv": "config file not on the release list",
+                 "config/analyzer_seed.toml": "config file not on the release list",
+                 "config/old/function_map.csv": "config file not on the release list",
+                 "Docs/PROJECT_MAP.md": "doc not on the release list"}
+        for name, message in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                folder = self.folder(tmp, (name,))
+                with self.assertRaisesRegex(ValueError, message):
+                    pr.scan(folder)
+                with self.assertRaisesRegex(ValueError, message):
+                    pr.scan(self.as_zip(folder))
+
+    def test_the_layout_rule_alone(self):
+        pr.scan_layout(["docs/RELEASE_NOTES_0.1.6-beta.md", "docs/THIRD_PARTY.md", "config/function_map.csv",
+                        "tools/vu/vu_lift.py", "source/ps2recomp/docs/x.md", "source/fetch/fmt/doc/index.md"])
+        with self.assertRaisesRegex(ValueError, "more than one release notes file"):
+            pr.scan_layout(["docs/RELEASE_NOTES_0.1.6-beta.md", "docs/RELEASE_NOTES_0.1.6-beta2.md"])
+        with self.assertRaisesRegex(ValueError, "doc not on the release list"):
+            pr.scan_layout(["docs\\PLAYER_README.md"])
+        for name in ("docs/known_issues.md", "DOCS/status.md", "Config/ghidra_functions.csv", "config/Function_Map.csv"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                pr.scan_layout([name])          # names are exact; the folder in any case
+
+
+class StageSkips(unittest.TestCase):
+    def tree(self, root, names):
+        for name in names:
+            write(root, name)
+        return sorted(name for name in names)
+
+    def listing(self, folder):
+        return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
+
+    def test_private_python_leaves_out_demos_and_test_modules(self):
+        keep = ["python.exe", "pythonw.exe", "python312.dll", "LICENSE.txt", "Lib/tkinter/__init__.py",
+                "Lib/tkinter/ttk.py", "Lib/unittest/__init__.py", "Lib/venv/__init__.py", "Lib/pydoc.py",
+                "Lib/turtle.py", "Lib/json/__init__.py", "DLLs/_tkinter.pyd", "DLLs/_ctypes.pyd", "DLLs/_socket.pyd",
+                "DLLs/tcl86t.dll", "tcl/tcl8.6/init.tcl", "tcl/tk8.6/tk.tcl", "tcl/tk8.6/ttk/ttk.tcl",
+                "tcl/tix8.4.3/Tix.tcl", "tcl/tk8.6/images/logo.gif"]
+        gone = ["Lib/turtledemo/__main__.py", "Lib/turtledemo/clock.py", "Lib/pydoc_data/topics.py",
+                "Lib/lib2to3/main.py", "Lib/lib2to3/fixes/fix_print.py", "tcl/tk8.6/demos/widget",
+                "tcl/tk8.6/demos/images/earth.gif", "DLLs/_testcapi.pyd", "DLLs/_testbuffer.pyd",
+                "DLLs/_testinternalcapi.pyd", "DLLs/_ctypes_test.pyd", "DLLs/_testmultiphase.pyd",
+                "Lib/idlelib/idle.py", "Lib/test/test_os.py", "Lib/site-packages/pip/__init__.py",
+                "Lib/__pycache__/os.cpython-312.pyc"]
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp, "py"), Path(tmp, "out")
+            self.tree(src, keep + gone)
+            pr.private_python(src, dst)
+            self.assertEqual(self.listing(dst), sorted(keep + ["python312._pth"]))
+
+    def test_the_analyzer_leaves_the_ps2recomp_source_and_nothing_else(self):
+        keep = ["CMakeLists.txt", "ps2xRecomp/include/ps2recomp/control_flow_analyzer.h",
+                "ps2xRecomp/src/lib/gif_dma_kick_analyzer.cpp", "ps2xTest/src/elf_analyzer_tests.cpp",
+                "ps2xRuntime/include/ps2_runtime.h", ".t4-vendored.json"]
+        gone = ["ps2xAnalyzer/CMakeLists.txt", "ps2xAnalyzer/include/ps2recomp/sce_symbol_database_data.h",
+                "ps2xAnalyzer/src/elf_analyzer.cpp", "ps2xRuntime/vita/module/libGL.suprx", ".git/HEAD"]
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp, "ps2recomp"), Path(tmp, "out")
+            self.tree(src, keep + gone)
+            pr.copy_tree(src, dst, {".git", "out", "generated", "__pycache__"}, {".suprx", ".skprx"}, pr.PS2RECOMP_SKIP)
+            self.assertEqual(self.listing(dst), sorted(keep))
+
+    def test_path_globs(self):
+        self.assertTrue(pr.path_skipped("vulift_fuzz_stubs.cpp", pr.VU_SKIP))
+        self.assertTrue(pr.path_skipped("VULIFT_FUZZ.CPP", pr.VU_SKIP))
+        self.assertFalse(pr.path_skipped("vu_lift.py", pr.VU_SKIP))
+        self.assertTrue(pr.path_skipped("ps2xAnalyzer/src/a.cpp", pr.PS2RECOMP_SKIP))
+        self.assertFalse(pr.path_skipped("ps2xRecomp/ps2xAnalyzer.txt", pr.PS2RECOMP_SKIP))
+        self.assertTrue(pr.path_skipped("tcl\\tk8.6\\demos\\x", pr.PYTHON_SKIP))
+        self.assertFalse(pr.path_skipped("tcl/tk8.6/demos_not", pr.PYTHON_SKIP))
 
 
 if __name__ == "__main__":

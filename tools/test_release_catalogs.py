@@ -59,6 +59,46 @@ class ReleaseCatalogTests(unittest.TestCase):
                 self.assertTrue((ROOT / name).is_file(), name)
 
 
+class StageListTests(unittest.TestCase):
+    """0.1.6 (task T6): the stage lists against this repository."""
+
+    def test_the_toml_names_only_listed_config_files(self):
+        used = package_release.config_names_used(ROOT)
+        self.assertEqual(used, ["function_map.csv"])
+        for name in used:
+            self.assertIn(name, package_release.CONFIG_FILES)
+        for name in package_release.CONFIG_FILES:
+            with self.subTest(name=name):
+                self.assertTrue((ROOT / "config" / name).is_file(), name)
+        # the recompile step reads exactly this toml (build_game.py runs ps2_recomp.exe on it)
+        self.assertIn("config/ghidra_export.toml", (ROOT / "tools" / "build_game.py").read_text(encoding="utf-8"))
+
+    def test_the_maintainer_tables_are_not_listed(self):
+        for name in ("ghidra_functions.csv", "ghidra_functions_only.csv", "extra_functions.csv", "analyzer_seed.toml"):
+            self.assertNotIn(name, package_release.CONFIG_FILES)
+        for name in ("status.md", "SESSIONS.md", "PROJECT_MAP.md", "HANDOFF_WISHIN.md", "REVIEW_WISHIN.md",
+                     "NETPLAY_CHECK_PABLO_PC.md", "HANDOFF_T4_TO_MAIN.md", "ROLLBACK_PHASE3.md", "GRAPHICS.md"):
+            self.assertNotIn(name, package_release.DOCS_FILES)
+        self.assertNotIn("COPIED_FROM_T5DR.txt", package_release.LAUNCHER_FILES)
+
+    def test_listed_repository_files_exist(self):
+        # docs/PLAYER_README.md and docs/RELEASE_NOTES_<version>.md are written for each release (own_files checks)
+        for name in (*package_release.TOP_FILES, *("docs/" + n for n in package_release.DOCS_FILES),
+                     *("launcher/" + n for n in package_release.LAUNCHER_FILES)):
+            with self.subTest(name=name):
+                self.assertTrue((ROOT / name).is_file(), name)
+        self.assertIn("Tekken4.cmd", package_release.TOP_FILES)
+
+    def test_the_skipped_vu_files_are_developer_tests_and_the_lifter_ships(self):
+        vu = sorted(p.name for p in (ROOT / "tools" / "vu").glob("*") if p.is_file())
+        shipped = [n for n in vu if not package_release.path_skipped(n, package_release.VU_SKIP)]
+        self.assertIn("vu_lift.py", shipped)
+        self.assertIn("vu_isa.py", shipped)
+        for name in shipped:
+            self.assertNotIn("test", name.lower())
+            self.assertNotIn("fuzz", name.lower())
+
+
 class ReleaseInputTests(unittest.TestCase):
     def test_missing_scan_directory_is_refused(self):
         with patch.object(Path, "is_file", return_value=False), \

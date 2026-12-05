@@ -11,11 +11,12 @@ settings.json, openrecomp-release.json) never appear in the zip: such a launcher
 See docs/RELEASE_DOWNLOADS.md for the input lock format and release gates.
 """
 import argparse
+import fnmatch
 import hashlib
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
@@ -54,6 +55,22 @@ MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tga", ".webp", ".dd
 MEDIA_PREFIXES = ("python/", "toolchain/", "source/fetch/", "source/ps2recomp/", "deps/fetch/", "deps/ps2recomp/")
 # Not release inputs: docs\img (pictures of the running game) and docs\ai (internal work logs).
 DOCS_SKIP = {"__pycache__", "img", "ai"}
+# 0.1.6: the stage holds what build and play need, by lists: a new file of the repo never ships by itself.
+# Top of the T4 folder; README.md is the player text docs/PLAYER_README.md. Tekken4.cmd starts the small launcher.
+TOP_FILES = ("LICENSE", "START_HIER.txt", "Tekken4.cmd")
+PLAYER_README = "docs/PLAYER_README.md"
+# docs\: these and exactly one RELEASE_NOTES_<version>.md (package() wants the one of --version).
+DOCS_FILES = ("KNOWN_ISSUES.md", "THIRD_PARTY.md", "LINUX_STEAM_DECK.md")
+NOTES_NAME = re.compile(r"RELEASE_NOTES_[^/\\]+\.md")
+# config\: the two files the recompile step reads (build_game.py: ps2_recomp.exe config/ghidra_export.toml, which
+# names config/function_map.csv). The Ghidra tables and the analyzer seed are maintainer inputs only.
+CONFIG_FILES = ("ghidra_export.toml", "function_map.csv")
+LAUNCHER_FILES = ("t4core.py", "t4_launcher.pyw")
+# Paths left out of copied folders (globs on the path inside that folder, any case; a folder takes its files along).
+VU_SKIP = ("test_vu_lift.py", "build_fuzz.cmd", "vulift_fuzz*.cpp")             # developer tests of the VU lifter
+PS2RECOMP_SKIP = ("ps2xAnalyzer",)          # maintainer tool, never built (PS2X_BUILD_ANALYZER=OFF); SDK symbol data
+PYTHON_SKIP = ("Lib/turtledemo", "Lib/pydoc_data", "Lib/lib2to3", "tcl/tk8.6/demos",
+               "DLLs/_test*.pyd", "DLLs/_ctypes_test.pyd")                       # demos and CPython's own test modules
 # Windows' own DLLs the shipped programs and DLLs may import; anything else must be in bin\runtime.
 SYSTEM_DLLS = {"kernel32.dll", "user32.dll", "gdi32.dll", "shell32.dll", "winmm.dll", "ws2_32.dll", "opengl32.dll", "imm32.dll",
                "ole32.dll", "bcrypt.dll",
@@ -167,6 +184,26 @@ def scan_zip(z, reference_hashes, prefix="", depth=0):
                 scan_stream(prefix + member.filename, member.file_size, stream, reference_hashes, depth)
 
 
+def scan_layout(names):
+    """docs/ and config/ of a stage hold only their lists: a doc that is not one of DOCS_FILES or the one
+    RELEASE_NOTES_*.md, or a config file not in CONFIG_FILES, is refused. Names are relative to the T4 folder."""
+    notes = []
+    for name in names:
+        parts = name.replace("\\", "/").split("/")
+        top = parts[0].casefold()
+        if top == "config" and (len(parts) != 2 or parts[1] not in CONFIG_FILES):
+            raise ValueError("config file not on the release list: " + name)
+        if top == "docs":
+            if len(parts) == 2 and parts[1] in DOCS_FILES:
+                continue
+            if len(parts) == 2 and NOTES_NAME.fullmatch(parts[1]):
+                notes.append(name)
+                continue
+            raise ValueError("doc not on the release list: " + name)
+    if len(notes) > 1:
+        raise ValueError("more than one release notes file: " + ", ".join(sorted(notes)))
+
+
 def scan(path):
     references = set()
     disc = ROOT / "game" / "disc"
@@ -175,12 +212,15 @@ def scan(path):
     path = Path(path)
     if path.is_file():
         with zipfile.ZipFile(path) as z:
+            scan_layout([m.filename for m in z.infolist() if not m.is_dir()])
             scan_zip(z, references)
     else:
         if not path.is_dir():
             raise ValueError("scan input must be an existing directory or zip: " + str(path))
+        found = list(files(path))
+        scan_layout([file.relative_to(path).as_posix() for file in found])
         seen = set()
-        for file in files(path):
+        for file in found:
             name = file.relative_to(path).as_posix()
             if name.casefold() in seen:
                 raise ValueError("case-colliding release path: " + name)
@@ -189,10 +229,19 @@ def scan(path):
                 scan_stream(name, file.stat().st_size, stream, references)
 
 
-def copy_tree(src, dst, skip=(), skip_suffixes=()):
+def path_skipped(rel, patterns):
+    """True when `rel` (a path inside a copied folder) or one of its parent folders matches a glob of `patterns`."""
+    parts = PurePosixPath(str(rel).replace("\\", "/")).parts
+    prefixes = ["/".join(parts[:i]).casefold() for i in range(1, len(parts) + 1)]
+    return any(fnmatch.fnmatchcase(prefix, pattern.casefold()) for pattern in patterns for prefix in prefixes)
+
+
+def copy_tree(src, dst, skip=(), skip_suffixes=(), skip_paths=()):
     for path in files(src):
         rel = path.relative_to(src)
         if any(part.lower() in skip for part in rel.parts) or path.suffix.lower() in skip_suffixes:
+            continue
+        if skip_paths and path_skipped(rel.as_posix(), skip_paths):
             continue
         target = dst / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -211,6 +260,8 @@ def private_python(src, dst):
     for path in files(src):
         rel = path.relative_to(src)
         if any(part.lower() in {"site-packages", "__pycache__", "test", "tests", "idlelib", "ensurepip"} for part in rel.parts):
+            continue
+        if path_skipped(rel.as_posix(), PYTHON_SKIP):
             continue
         if rel.parts[0] not in {"Lib", "DLLs", "tcl"} and len(rel.parts) != 1:
             continue
@@ -276,6 +327,46 @@ def llvm_subset(src, dst):
     copy_tree(headers[0], dst / headers[0].relative_to(src))
 
 
+def config_names_used(root=ROOT):
+    """The config/ files config/ghidra_export.toml names (the recompile step reads them besides the toml)."""
+    text = (Path(root) / "config" / "ghidra_export.toml").read_text(encoding="utf-8")
+    return sorted({m.group(1) for m in re.finditer(r'"config/([^"/\\]+)"', text)})
+
+
+def own_files(root, version):
+    """Our part of the stage as (source file, path in the T4 folder), from the lists above. A listed file that is
+    missing, or a config file the toml names that is not listed, stops packaging before anything is written."""
+    root = Path(root)
+    if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+-]*", version or ""):
+        raise ValueError("invalid release version: " + str(version))
+    listed = [(name, name) for name in TOP_FILES] + [(PLAYER_README, "README.md")]
+    listed += [("docs/" + name, "docs/" + name) for name in (*DOCS_FILES, f"RELEASE_NOTES_{version}.md")]
+    listed += [("config/" + name, "config/" + name) for name in CONFIG_FILES]
+    listed += [("launcher/" + name, "launcher/" + name) for name in LAUNCHER_FILES]
+    listed += [("tools/" + name, "tools/" + name) for name in TOOLS]
+    missing = [src for src, _ in listed if not (root / src).is_file()]
+    if missing:
+        raise ValueError("missing release files: " + ", ".join(missing))
+    unlisted = [name for name in config_names_used(root) if name not in CONFIG_FILES]
+    if unlisted:
+        raise ValueError("config/ghidra_export.toml names files that are not on the release list: " + ", ".join(unlisted))
+    result = [(root / src, dst) for src, dst in listed]
+    # patches\*.patch only, unchanged bytes (patches\debug is a maintainer aid: not in the receipt, not applied).
+    patches = sorted((root / "patches").glob("*.patch"))
+    if not patches:
+        raise ValueError("missing release files: patches/*.patch")
+    result += [(path, "patches/" + path.name) for path in patches]
+    # runtime\pal is the PAL cousin's reference source; the US build never stages it (0.1.2 zip had none).
+    for folder, skip, skip_paths in (("runtime", {"__pycache__", "pal"}, ()), ("tools/vu", {"__pycache__"}, VU_SKIP),
+                                     ("tools/gamedll", {"__pycache__"}, ())):
+        for path in files(root / folder):
+            rel = path.relative_to(root / folder)
+            if any(part.lower() in skip for part in rel.parts) or path_skipped(rel.as_posix(), skip_paths):
+                continue
+            result.append((path, folder + "/" + rel.as_posix()))
+    return result
+
+
 def package(a):
     lock = json.loads(a.inputs.read_text(encoding="utf-8"))
     stage = a.stage.resolve()
@@ -284,8 +375,8 @@ def package(a):
         raise ValueError("stage and zip must both be new paths; nothing is deleted or overwritten")
     if stage == ROOT or ROOT.is_relative_to(stage) or archive.is_relative_to(stage):
         raise ValueError("unsafe staging/output location")
-    if not (ROOT / "docs" / "THIRD_PARTY.md").is_file():
-        raise ValueError("missing provenance inventory: docs/THIRD_PARTY.md")
+    # docs/THIRD_PARTY.md (provenance inventory), the notes of this version, the player README: all required.
+    ours = own_files(ROOT, a.version)
     # Validate every input before writing the staging directory.
     dirs = {name: checked_input(lock[name], directory=True) for name in ("python", "ps2recomp", "llvm", "cmake", "ninja")}
     sources = {name: checked_input(lock["fetch"][name], directory=True) for name in FETCH}
@@ -321,31 +412,20 @@ def package(a):
     if work.exists() and any(work.iterdir()):
         raise ValueError("--work must be a new or empty folder")
     stage.mkdir(parents=True)
-    # 0.1.4: no Tekken4.cmd (the old standalone T4 launcher) at the top any more: players start OpenRecomp-FGC
-    # ("Tekken4.cmd or OpenRecomp-FGC?" confused them); launcher\t4core.py stays, every launcher uses it.
-    for name in ("LICENSE", "README.md", "START_HIER.txt"):
-        shutil.copy2(ROOT / name, stage / name)
-    for name in ("config", "runtime", "patches", "docs"):
-        # runtime/pal is the PAL cousin's reference source; the US build never stages it (0.1.2 zip had none).
-        copy_tree(ROOT / name, stage / name, {"__pycache__", "pal"} if name == "runtime" else DOCS_SKIP if name == "docs" else {"__pycache__"})
-    for name in ("t4core.py", "t4_launcher.pyw", "COPIED_FROM_T5DR.txt"):
-        target = stage / "launcher" / name
+    # 0.1.6: Tekken4.cmd at the top again (the small launcher with offline play, build and direct Host/Join; every
+    # launcher uses launcher\t4core.py). Lists: own_files(); tools\release_notices is packaging input (LICENSES).
+    for source, name in ours:
+        target = stage / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / "launcher" / name, target)
-    for name in TOOLS:
-        target = stage / "tools" / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / "tools" / name, target)
-    copy_tree(ROOT / "tools" / "vu", stage / "tools" / "vu", {"__pycache__"})
-    copy_tree(ROOT / "tools" / "gamedll", stage / "tools" / "gamedll", {"__pycache__"})
-    copy_tree(ROOT / "tools" / "release_notices", stage / "tools" / "release_notices", {"__pycache__"})
+        shutil.copy2(source, target)
     private_python(dirs["python"], stage / "python")
     llvm_subset(dirs["llvm"], stage / "toolchain" / "llvm")
     # Omit checkout metadata/build directories without modifying the supplied tree.
     # A source tree contaminated with staged game code still fails the final scan.
     # PS2Recomp's tree carries five prebuilt PS Vita driver modules (ps2xRuntime/vita/module/*.suprx): unused on
-    # Windows, no licence text with them -- never copied (the scanner refuses them too).
-    copy_tree(dirs["ps2recomp"], stage / "source" / "ps2recomp", {".git", "out", "generated", "__pycache__"}, {".suprx", ".skprx"})
+    # Windows, no licence text with them -- never copied (the scanner refuses them too). ps2xAnalyzer is never built.
+    copy_tree(dirs["ps2recomp"], stage / "source" / "ps2recomp", {".git", "out", "generated", "__pycache__"}, {".suprx", ".skprx"},
+              PS2RECOMP_SKIP)
     for name, path in sources.items():
         copy_tree(path, stage / "source" / "fetch" / name, {".git", "out", "build", "__pycache__"})
     (stage / "LICENSES").mkdir()
