@@ -22,14 +22,21 @@ RULES = {
     "strict_hello": r"[01]", "delay_match": r"[01]",
 }
 REMEDIES = {
-    "build_id": "Use the same test zip and build configuration, then rebuild both runtimes.",
-    "compiler": "Install/select the same exact MSVC C++ toolset (or the same portable compiler), then rebuild both.",
-    "iso_sha256": "The game files from the ISO differ: each player needs a clean US SLUS-20328 v1.00 disc image.",
-    "elf_sha1": "Re-extract and rebuild from the matching verified US ISO.",
-    "net": "Use the same test zip and rebuild both runtimes.",
-    "strict_hello": "Use the same TEKKEN4_NET_STRICT_HELLO setting on both PCs, or clear it on both.",
-    "delay_match": "Use the same TEKKEN4_NET_DELAY_MATCH setting on both PCs, or clear it on both.",
+    "build_id": "Both players need the same Tekken 4 version. Update both to the same version, then build the game again on both PCs.",
+    "compiler": "Both games must be built with the compiler that comes with Tekken 4. Update both to the same version, then build the game again on both PCs.",
+    "iso_sha256": "The game files differ: both players need their own clean USA disc image (SLUS-20328). Build the game again from it.",
+    "elf_sha1": "The game files differ: build the game again from your own USA disc image (SLUS-20328) on both PCs.",
+    "net": "Both players need the same Tekken 4 version. Update both to the same version, then build the game again on both PCs.",
+    "strict_hello": "A test setting differs (TEKKEN4_NET_STRICT_HELLO). Remove it on both PCs.",
+    "delay_match": "A test setting differs (TEKKEN4_NET_DELAY_MATCH). Remove it on both PCs.",
 }
+# Optional identity field (0.1.6): the game's TEKKEN4_NET_AUTO_VS ("Start at VS character select"). Two games with
+# different values never connect (the game's HELLO check refuses them only after 120 s of silence), so the UDP check
+# compares it. A peer without the field (an older helper, OpenRecomp's Direct IP check) counts as the default: the
+# game's own default and the value of the helper's player profile (net_play.py player_environment) are both "1".
+AUTO_VS_RULE = r"[01]"
+AUTO_VS_DEFAULT = "1"
+AUTO_VS_REMEDY = "The box 'Start at VS character select' must be the same on both PCs."
 
 
 def identity(value):
@@ -43,32 +50,46 @@ def identity(value):
         if not re.fullmatch(rule, text):
             raise ValueError("invalid_identity: invalid " + name)
         safe[name] = text
+    if "auto_vs" in value:
+        raw = value["auto_vs"]
+        text = str(raw) if isinstance(raw, (str, int)) and not isinstance(raw, bool) else ""
+        if not re.fullmatch(AUTO_VS_RULE, text):
+            raise ValueError("invalid_identity: invalid auto_vs")
+        safe["auto_vs"] = text
     return safe
+
+
+def auto_vs_value(env):
+    """The game's reading of TEKKEN4_NET_AUTO_VS: only "0" turns it off."""
+    return "0" if env.get("TEKKEN4_NET_AUTO_VS") == "0" else "1"
 
 
 def new_identity(stamp_path, iso_path, env=None, root=None):
     env = os.environ if env is None else env
     if not Path(stamp_path).is_file():
-        raise ValueError("invalid_identity: t4net_build.json is missing. Rebuild the same runtime on both PCs; do not reuse an old build stamp.")
+        raise ValueError("invalid_identity: the build record t4net_build.json is missing. Build the game again (BUILD GAME), then try again.")
     if not iso_path or not Path(iso_path).is_file():
-        raise ValueError("invalid_identity: ISO missing. Pass -Iso with your own US SLUS-20328 v1.00 ISO.")
+        raise ValueError("invalid_identity: your disc image is missing. Choose your own USA disc image (SLUS-20328), then try again.")
     stamp = read_json(stamp_path)
     if not isinstance(stamp, dict):
-        raise ValueError("invalid_identity: unreadable t4net_build.json. Rebuild the runtime.")
+        raise ValueError("invalid_identity: the build record t4net_build.json cannot be read. Build the game again (BUILD GAME).")
     lines = stamp.get("toolchain", [])
     if not isinstance(lines, list):
         lines = []
     ids = [x[7:] for x in lines if isinstance(x, str) and x.startswith("CXX_ID=")]
     versions = [x[12:] for x in lines if isinstance(x, str) and x.startswith("CXX_VERSION=")]
     if len(ids) != 1 or len(versions) != 1:
-        raise ValueError("invalid_identity: compiler version missing in t4net_build.json. Rebuild the runtime.")
+        raise ValueError("invalid_identity: compiler version missing in t4net_build.json. Build the game again (BUILD GAME).")
     compiler = ids[0] + " " + versions[0]
-    print(f"Compiler: {compiler}. Windows SDK and MSVC headers/library versions are not recorded in this build stamp.", flush=True)
+    print(f"Compiler: {compiler}.", flush=True)
     print("Hashing your game files (SHA-256); this can take a minute.", flush=True)
-    return identity(dict(build_id=stamp.get("id"), compiler=compiler, iso_sha256=game_files_sha256(root, env),
-                         elf_sha1=stamp.get("elf"), net=stamp.get("net"),
-                         strict_hello="1" if env.get("TEKKEN4_NET_STRICT_HELLO") == "1" else "0",
-                         delay_match="1" if env.get("TEKKEN4_NET_DELAY_MATCH") == "1" else "0"))
+    value = dict(build_id=stamp.get("id"), compiler=compiler, iso_sha256=game_files_sha256(root, env),
+                 elf_sha1=stamp.get("elf"), net=stamp.get("net"),
+                 strict_hello="1" if env.get("TEKKEN4_NET_STRICT_HELLO") == "1" else "0",
+                 delay_match="1" if env.get("TEKKEN4_NET_DELAY_MATCH") == "1" else "0")
+    if "TEKKEN4_NET_AUTO_VS" in env:     # the helper's profile always sets it; other callers keep the old shape
+        value["auto_vs"] = auto_vs_value(env)
+    return identity(value)
 
 
 # 0.1.3: the identity's "iso_sha256" is the digest of the game files extracted from the ISO (game\disc), not of
@@ -84,7 +105,7 @@ def game_files_sha256(root=None, env=None):
     for name in GAME_FILES:
         path = disc.joinpath(*name.split("/"))
         if not path.is_file():
-            raise ValueError("invalid_identity: " + name + " is missing in game\\disc. Build the game from your ISO first.")
+            raise ValueError("invalid_identity: " + name + " is missing in game\\disc. Build the game from your disc image first (BUILD GAME).")
         h.update(name.encode() + b"\0" + digest(path, "sha256").encode() + b"\n")
     return h.hexdigest()
 
@@ -96,6 +117,11 @@ def compare_identity(local, peer):
             print(f"DIFFERENT {name}: local={local[name]}; peer={peer[name]}", flush=True)
             print(remedy, flush=True)
             different.append(name)
+    mine, theirs = local.get("auto_vs", AUTO_VS_DEFAULT), peer.get("auto_vs", AUTO_VS_DEFAULT)
+    if mine != theirs:
+        print(f"DIFFERENT auto_vs: local={mine}; peer={theirs}", flush=True)
+        print(AUTO_VS_REMEDY, flush=True)
+        different.append("auto_vs")
     return different
 
 
@@ -124,7 +150,7 @@ def resolve_peer(peer):
             return result
     except queue.Empty:
         pass
-    raise ValueError("invalid_peer: host name did not resolve to IPv4 within 5 seconds. Check the name and DNS connection, or use the host public/VPN IPv4 address.")
+    raise ValueError("invalid_peer: that name did not lead to an IPv4 address within 5 seconds. Type the host's IPv4 address instead (for example 203.0.113.7).")
 
 
 def encode_packet(nonce, echo, ready, local):
@@ -170,13 +196,13 @@ def preflight(as_host, peer, port, local, timeout_seconds, output_path, env=None
                     raise ValueError()
             except ValueError:
                 report["reason"] = "invalid_local_port"
-                raise ValueError("invalid_local_port: TEKKEN4_NET_PORT must be 0 through 65535.")
+                raise ValueError("invalid_local_port: the test setting TEKKEN4_NET_PORT must be 0 through 65535. Remove it.")
         bind = env.get("TEKKEN4_NET_BIND") or "0.0.0.0"
         try:
             bind = str(ipaddress.IPv4Address(bind))
         except ipaddress.AddressValueError:
             report["reason"] = "invalid_bind"
-            raise ValueError("invalid_bind: TEKKEN4_NET_BIND must be a local IPv4 address.")
+            raise ValueError("invalid_bind: the test setting TEKKEN4_NET_BIND must be a local IPv4 address. Remove it.")
         udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             udp.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -184,8 +210,8 @@ def preflight(as_host, peer, port, local, timeout_seconds, output_path, env=None
             udp.bind((bind, local_port))
         except OSError:
             report["reason"] = "udp_bind_failed"
-            raise ValueError(f"udp_bind_failed: local UDP port {local_port} is unavailable. Close the previous test/game; check TEKKEN4_NET_BIND and TEKKEN4_NET_PORT.")
-        print(f"UDP check: {report['role']}, host port {port}. Start the other PC now; waiting up to {timeout_seconds} seconds.", flush=True)
+            raise ValueError(f"udp_bind_failed: UDP port {local_port} is already in use on this PC. Close the other Tekken 4 game or online check, then try again.")
+        print(f"UDP check: {report['role']}, port {port}. Waiting up to {timeout_seconds} seconds for the other player; they must start now too.", flush=True)
         nonce, peer_nonce = uuid.uuid4().hex, ""
         seen, ready, peer_ready = False, False, False
         different, finish_at, last_send = [], None, -1.0
@@ -226,13 +252,15 @@ def preflight(as_host, peer, port, local, timeout_seconds, output_path, env=None
                     finish_at = now + 1.5
             if finish_at is not None and now >= finish_at:
                 if different:
-                    raise ValueError("build_mismatch: the values above differ. Fix them on both PCs and retry.")
+                    raise ValueError("build_mismatch: the two games differ (see above). Fix that on both PCs, then try again.")
                 report.update(status="ok", reason="matched")
                 print("MATCH: build id, C++ compiler, ISO hash and protocol settings agree.", flush=True)
                 print("UDP OK: both PCs exchanged and acknowledged packets on the host game port.", flush=True)
-                print("Allow ps2EntryRunner.exe separately in Windows Firewall. This Python probe cannot check its application rule.", flush=True)
+                print("If Windows Firewall asks about the game (ps2EntryRunner.exe), allow it too.", flush=True)
                 return report
-        raise ValueError(f"udp_timeout: no complete two-way check within {timeout_seconds} seconds. Both PCs must run this command. Check the host IPv4/UDP port, router forwarding or VPN, and the Python firewall rule; then retry both.")
+        raise ValueError(f"udp_timeout: the other PC did not answer within {timeout_seconds} seconds. Both players must start at about the same time "
+                         f"(one Host, one Join). Check the address and the port. The host forwards UDP port {port} in the router to this PC "
+                         "(not needed with a shared VPN). Allow Python in Windows Firewall. Then try again on both PCs.")
     finally:
         if udp:
             udp.close()

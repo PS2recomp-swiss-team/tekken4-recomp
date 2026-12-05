@@ -2,8 +2,10 @@
 import datetime
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import threading
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from player_common import ROOT, NO_WINDOW, PlayerParser, configure_output, digest, integer_range, option, read_json, resolve_us_tree, write_json
 from net_preflight import new_identity, preflight, resolve_peer
@@ -60,6 +62,158 @@ def player_environment(a, inherited):
     return env
 
 
+# --- live lines from the game's net.log -------------------------------------------------------------------------
+# The game writes net.log in the run folder and flushes it per line (runtime/tekken4_net.cpp note()); rb_frames.log is
+# buffered and complete only after the game exits. A daemon thread follows net.log while the game runs and prints one
+# line per kind, once each: net_connected:, net_no_session:, net_peer_lost:, net_desync:. The launcher reads them.
+NO_SESSION_TEXTS = {
+    "no_peer": "The other game did not answer in {seconds} seconds. Check the address, the port, and that "
+               "'Start at VS character select' is the same on both PCs.",
+    "build_mismatch": "The other game is a different build. Both players need the same Tekken 4 version: "
+                      "update both, then build the game again.",
+    "auto_vs_mismatch": "The two games are set up differently. The box 'Start at VS character select' must be the "
+                        "same on both PCs, and both players need the same Tekken 4 version.",
+}
+PEER_LOST_TEXTS = {
+    "peer_quit": "The other player closed the game.",
+    "peer_timeout": "Nothing came from the other game for {seconds} seconds: it was closed, it stopped, or the "
+                    "connection dropped.",
+    "peer_restarted": "The other player's game was restarted. Close this game and start again on both PCs.",
+}
+OFFLINE_TAIL = " This game now runs offline: close it and start again on both PCs."
+
+
+def _game_text(line):
+    """A net.log line without its '[   12.345] ' time stamp."""
+    return re.sub(r"^\[\s*[0-9.]+\]\s*", "", line.strip())
+
+
+def net_log_event(line):
+    """(kind, helper line) for the four net.log lines the player must see, else None."""
+    text = _game_text(line)
+    m = re.match(r"connected \(([^)]*)\)(?:, peer ([^,\s]+))?", text)
+    if m:
+        where = f", the other game at {m.group(2)}" if m.group(2) else ""
+        return "connected", f"net_connected: Connected to the other game ({m.group(1)}{where})."
+    m = re.match(r"cannot connect \(([A-Za-z0-9_]+)\)", text)
+    if m:
+        reason = m.group(1)
+        seconds = re.search(r"within (\d+) s", text)
+        plain = NO_SESSION_TEXTS.get(reason, "The game could not connect to the other game.")
+        return "no_session", f"net_no_session: {reason}: " + plain.format(seconds=seconds.group(1) if seconds else 120) + OFFLINE_TAIL
+    m = re.match(r"peer lost \(([A-Za-z0-9_]+)\)", text)
+    if m:
+        reason = m.group(1)
+        seconds = re.search(r"for (\d+) s", text)
+        plain = PEER_LOST_TEXTS.get(reason, "The connection to the other game was lost.")
+        return "peer_lost", f"net_peer_lost: {reason}: " + plain.format(seconds=seconds.group(1) if seconds else 20)
+    m = re.match(r"DESYNC at frame (\d+)", text)
+    if m:
+        return "desync", desync_line(m.group(1))
+    return None
+
+
+def desync_line(frame=None):
+    where = f" (first at frame {frame})" if frame else ""
+    return f"net_desync: The two games went out of sync{where}. Close both games and send us the logs of both PCs."
+
+
+class NetLogFollower:
+    """Follows <run dir>/net.log in a daemon thread. A missing or late file never blocks; finish() stops it."""
+
+    def __init__(self, path, emit=None, interval=0.25):
+        self.path, self.interval = Path(path), interval
+        self.emit = emit or (lambda text: print(text, flush=True))
+        self.printed = set()
+        self.offset, self.pending = 0, b""
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+        self.thread = None
+        try:                                      # a net.log left from an earlier start in this folder
+            info = self.path.stat()
+            self.stale = (info.st_size, info.st_mtime_ns)
+        except OSError:
+            self.stale = None
+
+    def start(self):
+        self.thread = threading.Thread(target=self._run, name="net.log follower", daemon=True)
+        self.thread.start()
+        return self
+
+    def _run(self):
+        while not self.done.wait(self.interval):
+            self.poll()
+
+    def poll(self):
+        with self.lock:
+            try:
+                info = self.path.stat()
+            except OSError:
+                return
+            if self.stale is not None:
+                if (info.st_size, info.st_mtime_ns) == self.stale:
+                    return
+                self.stale, self.offset, self.pending = None, 0, b""
+            if info.st_size < self.offset:        # the game opened it again ("w")
+                self.offset, self.pending = 0, b""
+            if info.st_size == self.offset:
+                return
+            try:
+                with self.path.open("rb") as stream:
+                    stream.seek(self.offset)
+                    data = stream.read(info.st_size - self.offset)
+            except OSError:
+                return
+            self.offset += len(data)
+            parts = (self.pending + data).split(b"\n")
+            self.pending = parts.pop()
+            for raw in parts:
+                self.feed(raw.decode("utf-8", errors="replace"))
+
+    def feed(self, line):
+        event = net_log_event(line)
+        if event and event[0] not in self.printed:
+            self.printed.add(event[0])
+            self.emit(event[1])
+
+    def finish(self, timeout=2.0):
+        """At game exit: stop the thread, then read what the game wrote last."""
+        self.done.set()
+        if self.thread is not None:
+            self.thread.join(timeout)
+        self.poll()
+        with self.lock:
+            if self.pending and self.stale is None:
+                self.feed(self.pending.decode("utf-8", errors="replace"))
+            self.pending = b""
+
+
+def _lines(path):
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def sync_verdict(run_dir):
+    """One line after the game. "in sync" only from a summary that compared hashes and found no mismatch."""
+    net_lines = [_game_text(line) for line in _lines(Path(run_dir) / "net.log")]
+    rb_lines = _lines(Path(run_dir) / "rb_frames.log")
+    bad = [line for line in net_lines if line.startswith("DESYNC at frame")]
+    bad += [line for line in rb_lines if line.startswith(("NETDESYNC", "DESYNC"))]
+    if bad:
+        return False, "net_sync: not in sync. The two games went out of sync in this match. Close both games and send us the logs of both PCs."
+    summaries = [m for m in (re.search(r"hashes compared (\d+) mismatches (\d+)", line)
+                             for line in rb_lines if line.startswith("NETSUMMARY")) if m]
+    if summaries:
+        compared, mismatches = int(summaries[-1].group(1)), int(summaries[-1].group(2))
+        if mismatches:
+            return False, f"net_sync: not in sync ({mismatches} of {compared} checks differ). Close both games and send us the logs of both PCs."
+        if compared:
+            return True, f"net_sync: in sync ({compared} checks)."
+    return None, "net_sync: no sync summary for this match (the game wrote none; nothing was checked)."
+
+
 def select_build(root, src, build_dir):
     if not src:
         candidates = [(root.parent / "tekken4-fork-net", "net"), (root / "deps/ps2recomp", "runtime")]
@@ -89,21 +243,21 @@ def run(a, root=ROOT):
         raise ValueError("Give -Host or -Join <host>.")
     side = "host" if a.AsHost else "join"
     if a.Sim and not a.UseInheritedProfile:
-        raise ValueError("-Sim is outside the Sunday beta profile. Use -UseInheritedProfile only for a separate maintainer experiment.")
+        raise ValueError("-Sim is a test switch outside the online player profile. It works only together with -UseInheritedProfile.")
     src, build_dir = select_build(root, a.Src, a.BuildDir)
     exe_dir = src / "out" / build_dir / "ps2xRuntime"
     exe, elf = exe_dir / "ps2EntryRunner.exe", root / "game/disc/SLUS_203.28"
     if not exe.is_file():
-        raise ValueError(f"Runner missing: {exe}. Build locally from your own ISO with tools\\build_game.ps1; check -Src and -BuildDir.")
+        raise ValueError(f"The game is not built yet ({exe} is missing). Build it first with BUILD GAME and your own USA disc image (SLUS-20328).")
     if not elf.is_file():
-        raise ValueError("Game ELF missing. Run tools\\build_game.ps1 -Iso <your ISO> locally first.")
+        raise ValueError("The game files are missing (game\\disc\\SLUS_203.28). Build the game first with BUILD GAME and your own USA disc image (SLUS-20328).")
     run_dir = Path(a.RunDir or root / "logs/net" / (f"play_{side}_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3])).resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
     iso = a.Iso
     if not iso:
         isos = sorted(root.glob("*.iso"))
         if len(isos) > 1:
-            raise ValueError("More than one ISO in the project folder. Choose yours with -Iso <path>.")
+            raise ValueError("More than one disc image in the Tekken 4 folder. Choose yours in the launcher (or with -Iso <path>).")
         if isos:
             iso = str(isos[0])
     if not iso:
@@ -115,20 +269,20 @@ def run(a, root=ROOT):
         iso = str(Path(iso).resolve())
         env["TEKKEN4_ISO"] = iso
     if a.UseInheritedProfile:
-        print("WARNING: Inherited experimental profile: this is not the Sunday beta acceptance profile.", flush=True)
+        print("WARNING: -UseInheritedProfile: the settings of this shell are used, not the online player profile. For test runs only.", flush=True)
     local = None
     try:
         if not iso:
-            raise ValueError("ISO missing. Pass -Iso <your US SLUS-20328 v1.00 ISO>, set TEKKEN4_ISO, or use the ISO saved by build_game.ps1.")
+            raise ValueError("Disc image missing. Choose your own USA disc image (SLUS-20328) in the launcher, build the game, then try again.")
         local = new_identity(exe_dir / "t4net_build.json", iso, env)
         if digest(elf) != local["elf_sha1"]:
-            raise ValueError("The extracted ELF differs from the build identity. Rebuild locally from the intended US v1.00 ISO, then regenerate the build identity.")
+            raise ValueError("The game files do not match this build. Build the game again (BUILD GAME) from your own USA disc image (SLUS-20328).")
         write_json(run_dir / "build_identity.json", local)
         env["TEKKEN4_NET_BUILD"] = local["build_id"]
         print(f"Build id: {local['build_id']}\nC++ compiler version: {local['compiler']}\nISO SHA-256: {local['iso_sha256']}", flush=True)
     except (OSError, ValueError) as ex:
         if not a.SkipPreflight:
-            print(f"Build identity check failed: {ex}\nIf the identity is missing or stale, rebuild the runtime first, then regenerate it with:\n  python -I \"{root / 'tools/t4_buildid.py'}\" --src \"{src}\" --out \"{exe_dir}\"", flush=True)
+            print(f"Build identity check failed: {ex}\nBuild the game again (BUILD GAME), then try again on both PCs.", flush=True)
             raise
         print(f"WARNING: Identity could not be checked: {ex}", flush=True)
         stamp = exe_dir / "t4net_build.txt"
@@ -140,27 +294,28 @@ def run(a, root=ROOT):
     write_json(run_dir / "run_info.json", info)
     print(f"{side}: build {env['TEKKEN4_NET_BUILD']}, diagnostics={env['TEKKEN4_NET_DIAG']}, logs: {run_dir}", flush=True)
     if a.SkipPreflight:
-        print("WARNING: Preflight skipped explicitly: build/compiler/ISO comparison and UDP reachability have NOT been verified.", flush=True)
+        print("WARNING: -SkipPreflight: the two games were NOT compared and the connection was NOT checked.", flush=True)
     else:
-        print("Both PCs must run this command now. Waiting for matching build/compiler/ISO and a two-way UDP reply.", flush=True)
-        print("Firewall: allow this Python UDP check AND ps2EntryRunner.exe, or configure the UDP port rule yourself.", flush=True)
+        print("Both players must start now (one Host, one Join). Checking that both games are the same and can reach each other.", flush=True)
+        print("Windows Firewall may ask twice (Python for this check, then the game): allow both.", flush=True)
         preflight(a.AsHost, a.Join, a.Port, local, a.PreflightTimeoutSeconds, run_dir / "preflight.json", env)
     for name in ("TEKKEN4_NET_END", "TEKKEN4_NET_SHOTS", "TEKKEN4_NET_DESYNC_DUMP", "TEKKEN4_NET_SIM"):
         if env.get(name):
-            print(f"WARNING: Inherited {name}={env[name]}. For an ordinary Sunday test, use a fresh shell without harness settings.", flush=True)
-    print("Starting the game. Close its window when done; then collect the logs on both PCs.", flush=True)
-    with (run_dir / "stdout.txt").open("wb") as stdout, (run_dir / "stderr.txt").open("wb") as stderr:
-        process = subprocess.Popen([str(exe), str(elf)], cwd=run_dir, env=env, stdout=stdout, stderr=stderr, creationflags=NO_WINDOW)
-        code = process.wait()
+            print(f"WARNING: Test setting {name}={env[name]} is set. For a normal match start without it.", flush=True)
+    print("Starting the game. Close its window when you are done.", flush=True)
+    follower = NetLogFollower(run_dir / "net.log").start()
+    try:
+        with (run_dir / "stdout.txt").open("wb") as stdout, (run_dir / "stderr.txt").open("wb") as stderr:
+            process = subprocess.Popen([str(exe), str(elf)], cwd=run_dir, env=env, stdout=stdout, stderr=stderr, creationflags=NO_WINDOW)
+            code = process.wait()
+    finally:
+        follower.finish()
     info["exit_code"] = code
     write_json(run_dir / "run_info.json", info)
-    rb_log = run_dir / "rb_frames.log"
-    if rb_log.is_file():
-        lines = [line for line in rb_log.read_text(encoding="utf-8", errors="replace").splitlines() if line.startswith(("NETSUMMARY", "NETDESYNC"))]
-        for line in lines[-3:]:
-            print(line, flush=True)
-    else:
-        print("WARNING: No rb_frames.log was written. Check net.log and the startup/error output.", flush=True)
+    in_sync, verdict = sync_verdict(run_dir)
+    if in_sync is False and "desync" not in follower.printed:
+        print(desync_line(), flush=True)
+    print(verdict, flush=True)
     print(f"Game exit code: {code}. Logs: {run_dir}", flush=True)
     return code
 
