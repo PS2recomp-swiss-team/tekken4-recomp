@@ -59,6 +59,8 @@ PUBLIC_HOSTS = {
     "tailscale.com", "www.tailscale.com",
 }
 URL = re.compile(r"\b(?:https?|wss?|tcp|udp)://[^\s<>\"'`]+", re.I)
+DOCUMENTATION_NETWORKS = tuple(ipaddress.ip_network(net) for net in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24",
+                                                                     "2001:db8::/32"))
 IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-f]{0,4}:){2,}[0-9a-f:.%]+", re.I)
 PERSONAL = re.compile(
@@ -166,6 +168,9 @@ def scan_file(name, data):
             continue
         # Bind-any and loopback constants are not a player's or server's address.
         if address.is_loopback or address.is_unspecified:
+            continue
+        # Documentation examples (RFC 5737, RFC 3849) and the broadcast constant name no real machine.
+        if any(address in network for network in DOCUMENTATION_NETWORKS if network.version == address.version)                 or str(address) == "255.255.255.255":
             continue
         reasons.append("literal network address")
         break

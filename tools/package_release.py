@@ -53,7 +53,7 @@ BAD_SUFFIXES = {".iso", ".elf", ".irx", ".cso", ".chd", ".mcd", ".ps2", ".sav", 
 # of the running game is game material.
 MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tga", ".webp", ".dds", ".tif", ".tiff", ".wav", ".ogg", ".mp3", ".mp4", ".avi", ".mkv", ".pss"}
 MEDIA_PREFIXES = ("python/", "toolchain/", "source/fetch/", "source/ps2recomp/", "deps/fetch/", "deps/ps2recomp/")
-# Not release inputs: docs\img (pictures of the running game) and docs\ai (internal work logs).
+# Not release inputs: the docs folders img (pictures of the running game) and ai (internal work logs).
 DOCS_SKIP = {"__pycache__", "img", "ai"}
 # 0.1.6: the stage holds what build and play need, by lists: a new file of the repo never ships by itself.
 # Top of the T4 folder; README.md is the player text docs/PLAYER_README.md. Tekken4.cmd starts the small launcher.

@@ -149,8 +149,8 @@ class ContentScanTests(unittest.TestCase):
 
     def test_server_addresses(self):
         samples = (
-            "203." + "0.113.42",
-            "[2001:" + "db8::42]:9999",
+            "198." + "18.0.42",
+            "[fd12:" + "3456::42]:9999",
             "wss" + "://" + "lobby.example.invalid/socket",
             "LOBBY_" + "HOST = '" + "match.example.invalid'",
             "--lob" + "by=" + "match.example.invalid",
@@ -165,6 +165,18 @@ class ContentScanTests(unittest.TestCase):
         for value in values:
             with self.subTest(value=value):
                 self.assertEqual([], publish_source.scan_file("example.cpp", value.encode()))
+
+    def test_documentation_examples_and_broadcast_are_allowed(self):
+        # The launcher's help texts show RFC 5737 examples; parse_peer refuses the broadcast constant by name.
+        values = ("203." + "0.113.5", "192." + "0.2.1", "198." + "51.100.7", "255." + "255.255.255",
+                  "[2001:" + "db8::42]:7400")
+        for value in values:
+            with self.subTest(value=value):
+                self.assertEqual([], publish_source.scan_file("example.py", value.encode()))
+        # right next to the documentation ranges is a real address again
+        for value in ("203." + "0.114.5", "192." + "0.3.1", "198." + "51.101.7", "2001:" + "db9::42"):
+            with self.subTest(value=value):
+                self.assert_refused(value.encode())
 
     def test_lan_and_vpn_addresses_remain_refused(self):
         values = ("192." + "168.1.20", "100." + "100.20.30", "10." + "20.30.40")

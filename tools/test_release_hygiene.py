@@ -274,6 +274,28 @@ class Inventory(Base):
         self.assertEqual(sorted(g), ["source/fetch/", "source/ps2recomp/"])
 
 
+class OwnShippedFiles(Base):
+    """The repo's own files on the stage lists (package_release.own_files) carry no internal-doc name, work path or
+    private address: the same rules gate G6 runs on a stage, without the private terms file."""
+
+    def test_own_files_pass_the_structural_rules(self):
+        import shutil
+        import package_release
+        root = Path(__file__).resolve().parent.parent
+        notes = sorted((root / "docs").glob("RELEASE_NOTES_*.md"))
+        self.assertTrue(notes, "no release notes in docs")
+        version = notes[-1].stem[len("RELEASE_NOTES_"):]
+        view = self.dir / "T4"
+        for src, dst in package_release.own_files(root, version):
+            target = view / dst
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, target)
+        result = rh.scan(str(view))
+        bad = [(f["path"], f["line"], f["rule"]) for f in result["failing"]
+               if f["rule"] in ("internal-doc", "work-path", "private-ip")]
+        self.assertEqual(bad, [])
+
+
 class NoBuiltInTerms(Base):
     def test_without_a_terms_file_no_term_finding(self):
         # Private names and tool names live only in the private terms file, never in the tool.
