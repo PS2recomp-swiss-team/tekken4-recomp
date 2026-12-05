@@ -1,7 +1,8 @@
 """Logic of the Tekken 4 (US) easy launcher: paths, settings, tool checks, starting the game.
 
 No GUI in here (t4_launcher.pyw is the window), so everything can be tested from a script.
-Python 3.8+ standard library only. Written new for this project (see COPIED_FROM_T5DR.txt).
+Python 3.8+ standard library only. Written new for this project; the window's layout follows the T5DR Online
+launcher.
 """
 import ctypes
 import hashlib
@@ -9,6 +10,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -262,14 +264,130 @@ def find_isos():
     return out
 
 
+TEKKEN4_DISC_ID = "SLUS_203.28"        # BOOT2 of Tekken 4 (USA), the only disc this port supports (tools\iso_extract.py)
+OTHER_DISCS = {"SCES_508.78": "Tekken 4 (Europe, PAL)"}     # known discs that are not the supported one
+_disc_cache = {}
+_iso_reader = []
+
+
+def _iso_module():
+    """tools\\iso_extract.py of this folder, loaded once by path (it reads the disc; standard library only)."""
+    if not _iso_reader:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_t4core_iso_extract", os.path.join(ROOT, "tools", "iso_extract.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _iso_reader.append(module)
+    return _iso_reader[0]
+
+
+def _disc_probe(path):
+    """(BOOT2 name or None, reason) of a disc image. Reads SYSTEM.CNF only (a few kB, no hashing). Cached by path, size
+    and time. Never raises."""
+    try:
+        st = os.stat(path)
+        key = (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns)
+    except (OSError, TypeError, ValueError):
+        return None, "file not found"
+    if key in _disc_cache:
+        return _disc_cache[key]
+    found, reason = None, "not a readable PS2 disc image"
+    iso = None
+    try:
+        reader = _iso_module()
+        iso = reader.Iso.__new__(reader.Iso)
+        try:
+            reader.Iso.__init__(iso, path)
+        except BaseException:
+            if getattr(iso, "f", None) is not None:
+                iso.f.close()            # the reader opens the file before it checks it: never keep the image open
+            iso = None
+            raise
+        if 0 < iso.root[1] <= (1 << 20):          # a sane root directory; random bytes never get this far
+            entry = iso.find("SYSTEM.CNF")
+            if entry is not None and 0 < entry[1] <= 64 * 1024:
+                cnf = b"".join(iso.read(entry[0], entry[1])).decode("ascii", "replace")
+                m = re.search(r"BOOT2\s*=\s*cdrom0:\\?([^;\s\r\n]+)", cnf, re.I)
+                if m:
+                    found, reason = m.group(1).upper(), ""
+                else:
+                    reason = "a disc image without a PS2 game on it (no BOOT2 line)"
+            else:
+                reason = "a disc image without a PS2 game on it (no SYSTEM.CNF)"
+    except Exception as e:      # DiscError, OSError, a damaged image, a missing reader: never a crash
+        msg = str(e).strip()
+        if msg and type(e).__name__ == "DiscError":
+            reason = "not a readable PS2 disc image: " + msg
+    finally:
+        try:
+            if iso is not None:
+                iso.f.close()
+        except Exception:
+            pass
+    _disc_cache[key] = (found, reason)
+    return found, reason
+
+
+def iso_disc_id(path):
+    """BOOT2 name from the image's SYSTEM.CNF, e.g. 'SLUS_203.28' for Tekken 4 (USA); None when it cannot be read."""
+    return _disc_probe(path)[0]
+
+
+def disc_serial(disc_id):
+    """'SLUS_203.28' -> 'SLUS-20328' (the serial printed on the disc)."""
+    return (disc_id or "").replace("_", "-").replace(".", "")
+
+
+def is_tekken4_image(path):
+    return iso_disc_id(path) == TEKKEN4_DISC_ID
+
+
+def scan_isos():
+    """(tekken4_images, other_images) of find_isos(): only an image proven to boot SLUS_203.28 counts as Tekken 4.
+    Unreadable images and other discs are in the second list. For the Build tab's auto-fill (fail closed)."""
+    tekken4, others = [], []
+    for path in find_isos():
+        (tekken4 if is_tekken4_image(path) else others).append(path)
+    return tekken4, others
+
+
+def accept_iso(path):
+    """(ok, message) for an image the player chose or that would be filled in: ok only for a proven Tekken 4 (USA) id.
+    The full check (the game program's SHA-1) is verify_iso / the build's verify step."""
+    if not path or not os.path.isfile(path):
+        return False, "File not found: %s" % (path or "(no file chosen)")
+    found, reason = _disc_probe(path)
+    if found == TEKKEN4_DISC_ID:
+        return True, "This is Tekken 4 (USA), SLUS-20328."
+    if found:
+        name = OTHER_DISCS.get(found)
+        what = "%s (%s)" % (name, disc_serial(found)) if name else "another disc (%s)" % disc_serial(found)
+        return False, "This image is %s. Only Tekken 4 (USA), SLUS-20328, is supported." % what
+    return False, "This file is %s. Choose the .iso of your Tekken 4 (USA) disc, SLUS-20328." % reason
+
+
 def effective_iso(s):
-    """The ISO the game will read: the chosen one, else an .iso in the project root (the runtime finds that one itself)."""
-    iso = s.get("iso") or ""
-    if iso and os.path.isfile(iso):
-        return iso
-    for p in find_isos():
-        if os.path.dirname(p).lower() == ROOT.lower():
-            return p
+    """The ISO the game will read: the chosen one, else an .iso in the project root (the runtime finds that one itself).
+    A saved path that exists is returned unchanged (no disc check). The folder fallback skips an image proven to be
+    another disc; an unreadable one is kept. Never raises."""
+    try:
+        iso = s.get("iso") or ""
+        if iso and os.path.isfile(iso):
+            return iso
+    except Exception:
+        pass
+    try:
+        for p in find_isos():
+            if os.path.dirname(p).lower() == ROOT.lower():
+                try:
+                    found = iso_disc_id(p)
+                except Exception:
+                    found = None        # unknown: kept, as before the disc check existed
+                if found is not None and found != TEKKEN4_DISC_ID:
+                    continue
+                return p
+    except Exception:
+        pass
     return ""
 
 
@@ -665,8 +783,9 @@ def exe_knows(exe, name):
 
 
 def graphics_env_names():
-    """Names of the anti-aliasing / progressive / fullscreen switches. Read from docs\\GRAPHICS.md when another agent
-    has written it (first TEKKEN4_* token that contains AA / PROGRESSIVE / FULLSCREEN); else the agreed defaults."""
+    """Names of the anti-aliasing / progressive / fullscreen switches: TEKKEN4_AA, TEKKEN4_PROGRESSIVE and
+    TEKKEN4_FULLSCREEN. A source checkout's docs\\GRAPHICS.md may name others (first TEKKEN4_* token that contains
+    AA / PROGRESSIVE / FULLSCREEN); a release folder without that file uses these three."""
     names = {"aa": "TEKKEN4_AA", "progressive": "TEKKEN4_PROGRESSIVE", "fullscreen": "TEKKEN4_FULLSCREEN"}
     try:
         with open(DOCS_GRAPHICS, "r", encoding="utf-8", errors="replace") as f:
@@ -805,23 +924,65 @@ class GameRun:
                 "ok": not crashed, "log": LAST_RUN_LOG, "note": note}
 
 
+DEFAULT_ONLINE_PORT = 7400
+PREFLIGHT_TIMEOUT_S = 300   # each PC hashes its game files before the UDP check starts waiting for the other one
+PORT_TEXT = "The port must be a number from 1 to 65535."
+
+
+def parse_port(port):
+    """The UDP port as an int 1..65535; ValueError with a plain sentence otherwise."""
+    if isinstance(port, bool):
+        raise ValueError(PORT_TEXT)
+    if isinstance(port, int):
+        value = port
+    else:
+        text = str(port if port is not None else "").strip()
+        if not text.isdigit() or not text.isascii():
+            raise ValueError(PORT_TEXT)
+        value = int(text)
+    if not 1 <= value <= 65535:
+        raise ValueError(PORT_TEXT)
+    return value
+
+
+def parse_peer(text, port=DEFAULT_ONLINE_PORT):
+    """(ipv4, port) from what the joining player typed: 'a.b.c.d' or 'a.b.c.d:port' (a port in the text wins over
+    `port`). Host names and IPv6 are refused with a plain sentence (ValueError)."""
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("Enter the host's address, for example 203.0.113.5 or 203.0.113.5:7400.")
+    if text.startswith("[") or text.count(":") > 1:
+        raise ValueError("IPv6 addresses do not work here. Enter the host's IPv4 address (four numbers with dots).")
+    address, sep, port_text = text.partition(":")
+    address = address.strip()
+    if sep:
+        port = port_text.strip()
+    try:
+        ip = ipaddress.IPv4Address(address)
+    except ipaddress.AddressValueError:
+        if re.fullmatch(r"[0-9.]+", address):
+            raise ValueError("'%s' is not a valid IPv4 address. It has four numbers from 0 to 255 with dots, for "
+                             "example 203.0.113.5." % address)
+        raise ValueError("Enter the host's IPv4 address (four numbers with dots, for example 203.0.113.5), not a "
+                         "name. The host sees it in the line 'Your address for the other player'.")
+    if ip.is_unspecified or ip.is_multicast or ip == ipaddress.IPv4Address("255.255.255.255"):
+        raise ValueError("'%s' cannot be the host's address. Enter the address the host gave you." % ip)
+    return str(ip), parse_port(port)
+
+
 def online_command(s, role, peer="", port=7400, rounds=None):
-    """Use the selected local build with the existing identity/UDP preflight."""
+    """Use the selected local build with the existing identity/UDP preflight. Join: `peer` is 'a.b.c.d' or
+    'a.b.c.d:port' (parse_peer)."""
     if role not in ("host", "join"):
         raise ValueError("Choose Host or Join.")
     ps = powershell_problem()          # tools\net_play.ps1 (Wine/Proton only; '' on Windows)
     if ps:
         raise ValueError(ps)
-    port = int(port)
-    if not 1 <= port <= 65535:
-        raise ValueError("UDP port must be 1..65535.")
+    port = parse_port(port)
     if rounds is not None and (isinstance(rounds, bool) or not isinstance(rounds, int) or not 1 <= rounds <= 5):
         raise ValueError("Rounds to win must be 1..5.")
     if role == "join":
-        try:
-            peer = str(ipaddress.IPv4Address(peer.strip()))
-        except ipaddress.AddressValueError:
-            raise ValueError("Enter the host's public or VPN IPv4 address.")
+        peer, port = parse_peer(peer, port)
     problems = play_problems(s)
     if problems:
         raise ValueError("\n".join(problems))
@@ -832,14 +993,128 @@ def online_command(s, role, peer="", port=7400, rounds=None):
     if os.path.basename(exe_dir).lower() != "ps2xruntime" or os.path.basename(out_dir).lower() != "out":
         raise ValueError("Online needs a local build under <source>/out/<build>/ps2xRuntime. Select that runtime first.")
     if not os.path.isfile(os.path.join(exe_dir, "t4net_build.json")):
-        raise ValueError("Online build identity is missing. Finish the local build and see TEST_ONLINE_DE.txt.")
+        raise ValueError("The online build identity (t4net_build.json) is missing. Build the game again in the "
+                         "'Build game' tab.")
     cmd = [player_python(), "-I", "-u", os.path.join(ROOT, "tools", "net_play.py"), "-Port", str(port), "-Iso", effective_iso(s),
-           "-Src", os.path.dirname(out_dir), "-BuildDir", os.path.basename(build_dir), "-Delay", "auto", "-Sound", "1"]
+           "-Src", os.path.dirname(out_dir), "-BuildDir", os.path.basename(build_dir), "-Delay", "auto", "-Sound", "1",
+           "-PreflightTimeoutSeconds", str(PREFLIGHT_TIMEOUT_S)]
     if not s.get("auto_vs", True):
         cmd.append("-NoAutoVs")    # both PCs must agree: the game refuses a peer with the other setting
     if rounds is not None:
         cmd += ["-Rounds", str(rounds)]
     return cmd + (["-Host"] if role == "host" else ["-Join", peer])
+
+
+def local_ipv4_addresses():
+    """IPv4 addresses this PC can give the other player, best first. Sends no packet: a UDP connect only picks the
+    route. Loopback, link-local, multicast and 0.0.0.0 are left out; [] when nothing is found."""
+    found = []
+    try:
+        route = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            route.connect(("192.0.2.1", 9))         # TEST-NET-1: never reached, only routed
+            found.append(route.getsockname()[0])
+        finally:
+            route.close()
+    except OSError:
+        pass
+    try:
+        found += [info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+    except OSError:
+        pass
+    keep = []
+    for text in found:
+        try:
+            addr = ipaddress.IPv4Address(text)
+        except (ipaddress.AddressValueError, ValueError, TypeError):
+            continue
+        if addr.is_loopback or addr.is_unspecified or addr.is_link_local or addr.is_multicast or str(addr) in keep:
+            continue
+        keep.append(str(addr))
+    return keep
+
+
+# Lines that tools/net_play.py and tools/net_preflight.py print into the online log (contract with those files), and the
+# state each one means. The first matching mark of a line decides that line; online_state() keeps the most severe state
+# of the whole log. net_* lines come from the helper following the game's net.log.
+ONLINE_MARKS = (
+    ("net_desync:", "desync"), ("NETDESYNC", "desync"),
+    ("net_peer_lost:", "peer_lost"),
+    ("net_no_session:", "offline"),
+    ("net_connected:", "playing"),
+    ("DIFFERENT auto_vs", "settings"),
+    ("DIFFERENT ", "mismatch"), ("build_mismatch:", "mismatch"),
+    ("udp_timeout:", "timeout"),
+    ("udp_bind_failed:", "port_busy"),
+    ("invalid_identity:", "identity"), ("Build identity check failed", "identity"),
+    ("invalid_bind:", "config"), ("invalid_local_port:", "config"),
+    ("invalid_peer:", "peer"),
+    ("MATCH:", "check_passed"), ("UDP OK:", "check_passed"), ("Starting the game.", "check_passed"),
+    ("Peer build:", "checking"), ("Hashing your game files", "checking"), ("Build id:", "checking"),
+    ("UDP check:", "waiting"),
+    ("Game exit code:", "exit"),
+)
+# Most severe first. A run shows the most severe state it reached, never a calmer later line.
+ONLINE_SEVERITY = ("desync", "peer_lost", "offline", "mismatch", "settings", "timeout", "port_busy", "identity",
+                   "config", "peer", "playing", "check_passed", "checking", "waiting", "starting")
+ONLINE_STATES = ONLINE_SEVERITY + ("ended",)
+
+
+def online_state(lines):
+    """State of one online run from its log lines (tools/net_play.py output): the most severe state seen.
+    'playing' only after the helper's net_connected: line; 'ended' only when 'Game exit code:' follows a clean
+    'playing'. 'starting' for an empty log or one without any known line."""
+    rank = {name: i for i, name in enumerate(ONLINE_SEVERITY)}
+    best = "starting"
+    different = set()           # fields of the DIFFERENT lines seen so far
+    last = None                 # kind of the last line that carried a mark
+    for line in lines or ():
+        line = str(line)
+        state = next((kind for text, kind in ONLINE_MARKS if text in line), None)
+        if state is None:
+            continue
+        last = state
+        if state == "exit":
+            continue
+        if state in ("mismatch", "settings") and "DIFFERENT " in line:
+            different.add(line.split("DIFFERENT ", 1)[1].split(":", 1)[0].strip())
+        elif state == "mismatch" and different == {"auto_vs"}:
+            state = "settings"      # build_mismatch: after a DIFFERENT auto_vs line and nothing else
+        if rank[state] < rank[best]:
+            best = state
+    if best == "playing" and last == "exit":
+        return "ended"
+    return best
+
+
+def version_info(s=None):
+    """{'version': the release's version or 'source checkout', 'build_id': the online build id of the game program
+    the launcher would start, or ''}. Both players need the same two."""
+    rel = read_json(os.path.join(ROOT, "release.json"))
+    version = rel.get("version") if isinstance(rel, dict) else None
+    build_id = ""
+    try:
+        exe = find_runtime(s)[0]
+        if exe:
+            stamp = read_json(os.path.join(os.path.dirname(exe), "t4net_build.json"))
+            if isinstance(stamp, dict) and isinstance(stamp.get("id"), str):
+                build_id = stamp["id"]
+    except Exception:
+        build_id = ""
+    return {"version": version if isinstance(version, str) and version else "source checkout", "build_id": build_id}
+
+
+def online_log_state(path=None):
+    """online_state() of an online run's log file (the launcher's last_run.log by default). Never raises."""
+    try:
+        with open(path or LAST_RUN_LOG, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - (4 << 20)))         # the helper's log is a few kB; the whole run, not only its tail
+            data = f.read().decode("utf-8", "replace")
+        return online_state(data.splitlines())
+    except Exception:
+        return "starting"
 
 
 class OnlineRun(GameRun):
@@ -861,9 +1136,18 @@ class OnlineRun(GameRun):
             raise
 
     def wait(self):
+        """The GameRun record plus 'online_state' (online_state() of the log) and 'crash': False. A failed online run
+        (no answer, different builds, ...) is a connection result, not a game crash."""
         record = super().wait()
-        if record["ok"] and not self.stopped_by_user:
-            record["note"] = "online helper finished; see the log for connection and game results"
+        state = online_log_state(LAST_RUN_LOG)
+        record["online_state"] = state
+        record["crash"] = False
+        if self.stopped_by_user:
+            pass
+        elif record["ok"]:
+            record["note"] = "online helper finished (%s); see the log for connection and game results" % state
+        else:
+            record["note"] = "online, last state: %s (helper exit %d)" % (state, record["exit"])
         return record
 
 
