@@ -319,6 +319,29 @@ class OnlineStateTests(unittest.TestCase):
         for text in ("Build id:", "Build identity check failed", "Starting the game.", "Game exit code:"):
             self.assertIn(text, helper, text)
 
+    def test_the_helpers_own_live_lines_map_to_the_states(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "tools"))
+        self.addCleanup(sys.path.remove, str(ROOT / "tools"))
+        spec = importlib.util.spec_from_file_location("net_play_for_launcher_tests", ROOT / "tools" / "net_play.py")
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        event = lambda game_line: helper.net_log_event(game_line)[1]
+        played = PREAMBLE + PEER + PASSED + [event("[   12.500] connected (host), peer 127.0.0.1:47741")]
+        self.assertEqual("playing", core.online_state(played))
+        self.assertEqual("ended", core.online_state(played + ["net_sync: in sync (120 checks).", EXIT]))
+        self.assertEqual("ended", core.online_state(played + [helper.sync_verdict("missing dir")[1], EXIT]))
+        for game_line, want in (("[  130.0] cannot connect (no_peer) within 120 s", "offline"),
+                                ("cannot connect (auto_vs_mismatch)", "offline"),
+                                ("cannot connect (build_mismatch)", "offline"),
+                                ("peer lost (peer_quit)", "peer_lost"),
+                                ("peer lost (peer_timeout) for 20 s", "peer_lost"),
+                                ("DESYNC at frame 4410", "desync")):
+            with self.subTest(game_line=game_line):
+                self.assertEqual(want, core.online_state(played + [event(game_line), EXIT]))
+        self.assertEqual("desync", core.online_state(played + [
+            "net_sync: not in sync (3 of 120 checks differ). Close both games and send us the logs of both PCs.", EXIT]))
+
     def test_log_file_and_record(self):
         import tempfile
         tmp = tempfile.mkdtemp(prefix="t4online_")

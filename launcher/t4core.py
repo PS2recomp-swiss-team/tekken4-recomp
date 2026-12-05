@@ -1038,7 +1038,7 @@ def local_ipv4_addresses():
 # state each one means. The first matching mark of a line decides that line; online_state() keeps the most severe state
 # of the whole log. net_* lines come from the helper following the game's net.log.
 ONLINE_MARKS = (
-    ("net_desync:", "desync"), ("NETDESYNC", "desync"),
+    ("net_desync:", "desync"), ("NETDESYNC", "desync"), ("net_sync: not in sync", "desync"),
     ("net_peer_lost:", "peer_lost"),
     ("net_no_session:", "offline"),
     ("net_connected:", "playing"),
