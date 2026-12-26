@@ -1,0 +1,114 @@
+From: t5dr <t5dr@local>
+Subject: [PATCH 99s] Keep Alt+Enter out of game keyboard input
+
+Consume the fullscreen chord through Enter release in posted, physical, mapped
+and legacy raylib keyboard paths. Enter on its own still presses Start.
+
+diff --git a/ps2xRuntime/include/runtime/ps2_host_enter.h b/ps2xRuntime/include/runtime/ps2_host_enter.h
+new file mode 100644
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/ps2_host_enter.h
+@@ -0,0 +1,22 @@
++#pragma once
++#include <atomic>
++
++// A fullscreen chord consumes Enter until Enter is released, including when Alt
++// is released first. Shared by posted, asynchronous and raylib keyboard paths.
++namespace ps2_host_enter
++{
++    class Latch
++    {
++        std::atomic<bool> consumed{false};
++    public:
++        bool forGame(bool enter, bool alt)
++        {
++            if (!enter)
++                consumed.store(false, std::memory_order_release);
++            else if (alt)
++                consumed.store(true, std::memory_order_release);
++            return enter && !consumed.load(std::memory_order_acquire);
++        }
++    };
++    inline Latch latch;
++}
+diff --git a/ps2xRuntime/src/lib/ps2_input_latency.cpp b/ps2xRuntime/src/lib/ps2_input_latency.cpp
+--- a/ps2xRuntime/src/lib/ps2_input_latency.cpp
++++ b/ps2xRuntime/src/lib/ps2_input_latency.cpp
+@@ -2,6 +2,7 @@
+ // and does not include raylib). src/lib/*.cpp is an explicit CMake list; this
+ // file is #included from gs/gpu/gs_gl.cpp so it links without a CMake edit.
+ #include "runtime/ps2_input_latency.h"
++#include "runtime/ps2_host_enter.h"
+ #include "runtime/ps2_perf_stats.h"
+ 
+ #include <atomic>
+@@ -142,6 +143,18 @@
+         }
+     }
+ 
++    // Read the raw keys before mapping them to PS2 buttons: Enter may be bound
++    // to any button. Posted test keys and physical keys use the same latch.
++    bool gameEnter(HWND window)
++    {
++        const auto down = [window](unsigned vk)
++        {
++            const bool posted = ((g_postedVk[vk >> 6].load(std::memory_order_acquire) >> (vk & 63)) & 1u) != 0;
++            return posted || (GetForegroundWindow() == window && (GetAsyncKeyState(vk) & 0x8000) != 0);
++        };
++        return ps2_host_enter::latch.forGame(down(VK_RETURN), down(VK_LMENU) || down(VK_RMENU) || down(VK_MENU));
++    }
++
+     uint16_t asyncPadMask()
+     {
+         uint16_t m = 0;
+@@ -243,6 +256,8 @@
+                 else
+                     g_postedVk[sideKey >> 6].fetch_and(~(uint64_t{1} << (sideKey & 63)), std::memory_order_release);
+             }
++            if (wp == VK_RETURN)
++                ps2_host_enter::latch.forGame(down, down && ((lp & (static_cast<LPARAM>(1) << 29)) != 0));
+             const uint16_t bit = vkToPad(wp);
+             if (bit != 0)
+             {
+@@ -422,6 +437,8 @@
+             g_asyncCacheQpc.store(now, std::memory_order_release);
+         }
+         padDownMask = static_cast<uint16_t>(mask | asyncMask);
++        if (!gameEnter(reinterpret_cast<HWND>(raw)))
++            padDownMask = static_cast<uint16_t>(padDownMask & ~kStart);
+         return true;
+     }
+ 
+@@ -433,11 +450,12 @@
+         if (raw == 0)
+             return false;
+         const bool focused = GetForegroundWindow() == reinterpret_cast<HWND>(raw);
++        const bool enter = gameEnter(reinterpret_cast<HWND>(raw));
+         uint16_t mask = 0;
+         for (size_t i = 0; i < n; ++i)
+         {
+             const uint32_t vk = vks[i];
+-            if (vk >= 256)
++            if (vk >= 256 || (vk == VK_RETURN && !enter))
+                 continue;
+             const bool posted = ((g_postedVk[vk >> 6].load(std::memory_order_acquire) >> (vk & 63)) & 1u) != 0;
+             if (posted || (focused && (GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0))
+diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
+--- a/ps2xRuntime/src/lib/ps2_pad.cpp
++++ b/ps2xRuntime/src/lib/ps2_pad.cpp
+@@ -1,5 +1,6 @@
+ #include "runtime/ps2_pad.h"
+ #include "runtime/ps2_input_latency.h"
++#include "runtime/ps2_host_enter.h"
+ #include "runtime/ps2_host_pad.h"
+ #include "runtime/ps2_pad_bindings.h"
+ #include "ps2_host_backend.h"
+@@ -142,7 +143,7 @@
+             clearBit(PAD_L2);
+         if (IsKeyDown(KEY_RIGHT_SHIFT))
+             clearBit(PAD_R2);
+-        if (IsKeyDown(KEY_ENTER))
++        if (ps2_host_enter::latch.forGame(IsKeyDown(KEY_ENTER), IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT)))
+             clearBit(PAD_START);
+         if (IsKeyDown(KEY_TAB))
+             clearBit(PAD_SELECT);
