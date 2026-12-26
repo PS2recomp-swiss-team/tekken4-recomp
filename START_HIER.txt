@@ -1,50 +1,30 @@
-TEKKEN 4 (USA) fuer den PC - Tekken 4 0.1.6-beta
-================================================
+Tekken 4 Online 0.1.7-beta für Windows
 
-Keine Spieldaten enthalten. Du brauchst dein eigenes Tekken-4-Abbild: USA, SLUS-20328, als .iso.
+Entpacke das komplette ZIP in einen Ordner, in dem du schreiben darfst.
+Starte Tekken 4 Online.exe. Auch Tekken4.cmd öffnet denselben Launcher.
+Du brauchst dein eigenes Disc-Abbild von Tekken 4 USA (SLUS-20328).
+Spieldaten sind nicht enthalten. Du brauchst kein BIOS.
 
-Zwei Wege zu starten:
-  A. Mit OpenRecomp-FGC (der Haupt-Launcher, mit Lobby; im Zip: "Start OpenRecomp-FGC.cmd" ganz oben,
-     oder OpenRecomp-FGC-Setup installieren): Tekken 4 > Bauen, deine .iso waehlen, Bauen. Dann Spielen oder Online.
-  B. Mit dem kleinen Launcher in diesem Ordner: Tekken4.cmd doppelklicken.
-     Reiter: Offline spielen, Spiel bauen, Einstellungen, Steuerung, Online (direkt: einer hostet,
-     der andere tippt die Adresse ein; kein Server noetig).
-  Beim ersten Mal dauert das Bauen ein paar Minuten (etwa 3 auf einem schnellen PC, auf einem PC mit
-  4 Kernen laenger). Nichts wird heruntergeladen, nichts muss installiert werden.
-  Nach jedem Update einmal neu bauen. Ein Update von Hand: das neue Zip in einen neuen, leeren Ordner
-  entpacken, nie ueber eine alte Version. Immer nur ein Spiel gleichzeitig.
+1. Wähle unter „Bauen“ deine ISO und drücke BUILD GAME.
+   Das dauert einige Minuten. Lass die ISO danach am selben Ort.
+2. Offline spielen startet das Spiel auf diesem PC. Die Tasten stellst
+   du dort oder unter Einstellungen mit „Controller einstellen…“ ein.
+   Online benutzt du die Tasten von Spieler 1.
+3. Unter Online spielen kannst du dein T5DR-Online-Konto verwenden,
+   ein Konto erstellen oder als Gast spielen. Wenn du auf diesem PC
+   schon bei T5DR angemeldet bist, kannst du die Anmeldung übernehmen.
+4. Wähle ein schnelles Spiel, ein Ranglistenspiel mit Konto oder einen
+   Raum. Du kannst auch jemanden herausfordern oder Freunde einladen.
+   Prüfe den Ping und nimm rechtzeitig an. Wähle deinen Kämpfer im Spiel.
+   Nach dem Kampf siehst du das Ergebnis und kannst noch einmal spielen.
+5. Für eine Direktverbindung wähle „Per IP spielen“. Der Host leitet
+   UDP-Port 7400 weiter, außer ihr seid im selben Netz oder VPN.
 
-Online direkt: beide Spieler brauchen dieselbe Version (0.1.6-beta) und dasselbe Haekchen
-"Start at VS character select". Nur der Host gibt UDP-Port 7400 im Router an seinen PC frei (mit einem
-gemeinsamen VPN wie Tailscale, ZeroTier oder Radmin VPN nicht noetig). Die Windows-Firewall fragt zweimal
-(Python, dann das Spiel): beide erlauben. Neu: mit zwei Spielen auf einem PC getestet, zwischen zwei PCs
-noch nicht: sag uns, wie es laeuft. Schritt fuer Schritt (Englisch): README.md.
+Nutze die Update-Schaltfläche oben im Fenster. Das Programm prüft das
+Update und startet neu. Bei einer verwalteten Installation übernimmst
+du Updates im jeweiligen Launcher. Beide Spieler brauchen passende Builds.
 
-Was in diesem Ordner liegt:
-  bin\        das fertige Spielprogramm (ohne Spieldaten) und der Recompiler
-  toolchain\  der mitgelieferte Compiler (clang-cl, lld-link), der den Spielcode aus deiner ISO uebersetzt
-  python\     das mitgelieferte Python fuer die Build-Schritte und den kleinen Launcher
-  launcher\   der kleine Launcher (Tekken4.cmd startet ihn)
-  source\     der Quellcode von PS2Recomp, tools\ runtime\ patches\ config\ unser Quellcode (GPL-3)
-  game\, generated\, deps\, build\, logs\  entstehen beim Bauen auf deinem PC (nie im Zip)
-
-Tempo: gemessen wurde nur mit nachgestellten schwachen PCs auf einem schnellen PC, nicht auf echten alten PCs.
-Ein 4-Kern-Prozessor von etwa 2012-2014 kann auf schweren Stages (Mall, Arena, Building) unter 60 fps fallen.
-Sicherer (geschaetzt, kein gemessenes Minimum): 6 Kerne ab etwa 2018 oder 4 Kerne ab etwa 2016 mit hohem Takt.
-Laeuft ein Kampf zu langsam: im kleinen Launcher unter "Play offline" auf "Save problem report" klicken und uns
-das Zip schicken. Das Kampftempo steht darin.
-
-Hilfe: README.md und docs\ in diesem Ordner, oder im Launcher Tekken 4 > Logs sammeln und uns das Zip schicken.
-Nicht mit Bandai Namco verbunden.
-
-English: Tekken 4 0.1.6-beta. Two ways to start: OpenRecomp-FGC (Tekken 4 > Build, choose your own USA .iso,
-SLUS-20328, then Play or Online), or Tekken4.cmd in this folder: the small launcher with offline play, build and
-direct online Host / Join (no server needed). The first build takes a few minutes (about 3 on a fast PC, longer on a 4-core PC) and
-downloads nothing. Updating by hand: unpack the new zip into a new, empty folder, never over an older version.
-Direct online: same version and the same "Start at VS character select" box on both PCs; only the host forwards
-UDP port 7400 (not needed with a shared VPN); allow Python and the game in Windows Firewall. New: tested with two
-games on one PC. Between two PCs it is not proven yet: tell us how it goes. Step by step: README.md.
-PC speed: only stand-ins on a fast PC were measured, not real old PCs. A 4-core processor from about 2012-2014
-can drop below 60 fps on heavy stages (Mall, Arena, Building). Estimate for a safer choice: 6 cores from about 2018,
-or 4 cores from about 2016 with a high clock. This is not a measured minimum.
-Not affiliated with Bandai Namco.
+Bei Problemen findest du unter Offline spielen die Diagnose und den
+Problembericht. Prüfe den Bericht, bevor du ihn schickst.
+Mehr dazu auf Englisch in README.md und docs/PLAYER_README.md.
+Dieses Projekt ist unabhängig von Bandai Namco.

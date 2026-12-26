@@ -1,4 +1,4 @@
-# Tekken 4 for the PC (0.1.6-beta)
+# Tekken 4 for the PC (0.1.7-beta)
 
 Tekken 4 (PlayStation 2, USA) as a native Windows program, made with PS2Recomp. The game's code is translated
 to C++ and built on your PC from your own disc image. This folder holds **no game data**: no disc files, no game
@@ -20,41 +20,50 @@ This is a beta: for players who want the new things early and tell us what break
 Everything else is in this folder: Python and the compiler (clang-cl, lld-link). You install nothing, and the
 build downloads nothing.
 
-## Two ways to start
+## Start and build
 
-1. **OpenRecomp-FGC** (the main launcher, with the lobby): open it, then Tekken 4 > Build, Play or Online.
-2. **The small launcher in this folder**: double-click `Tekken4.cmd`. It has the tabs Play offline, Build game,
-   Settings, Controls and Online (direct Host / Join, no server needed).
+Extract the complete Windows zip to a folder you can write to. Open **Tekken 4 Online.exe**.
+The same launcher also opens from `Tekken4.cmd`.
 
-Both use the same built game. Run one game at a time.
+1. On **Build**, choose **Browse** and select your own Tekken 4 USA (SLUS-20328) ISO.
+2. Press **BUILD GAME**. The first build takes a few minutes. Keep the ISO in place for data and sound.
+3. Choose **Play offline** for local modes. Use **Set up controllers…** there or in **Settings**.
+   Set buttons separately for each player. Online, only the player 1 controls are used.
 
-## Build the game (once, and again after every update)
+## Play online
 
-Updating by hand: unpack the new zip into a new, empty folder (or let OpenRecomp-FGC update it); never unpack it
-over an older version. Files an older version left behind change the build id, and direct play then refuses the
-other player as a different version.
+Open **Play online**. Sign in with your T5DR Online account, create an account or play as a guest.
+If this PC has a saved T5DR session, use **Use my T5DR Online login** on the official server.
+On a shared PC, turn off **Remember me**. Log out before leaving.
 
-1. Small launcher: tab **Build game**. Choose your `.iso` with Browse. The launcher reads the disc and takes only
-   Tekken 4 (USA), SLUS-20328; for any other image it says what it found.
-2. Press **BUILD GAME**. The first build takes a few minutes (about 3 on a fast PC, longer on a 4-core PC).
-3. Then press **PLAY** in the tab **Play offline**.
+Choose **Quick Match** for a casual game. **Ranked** needs an account.
+You can also open or join a room, challenge a player or invite a friend. The server decides
+which features are available. Use **Check my connection** if you have trouble connecting.
 
-## Online by direct IP (small launcher, tab Online)
+Check the ping and accept before time runs out. Pick a fighter in the game.
+Return to the launcher to see the result. Accept a rematch or start a new search.
+Players using OpenRecomp-FGC share this lobby. Both sides need a compatible game build.
 
-New: tested with two games on one PC. Between two PCs it is not proven yet: tell us how it goes.
+## Update
 
-One player hosts, the other joins. No lobby, no ranked play.
+In a standalone copy press **Check for updates** in the header. Finish playing and building before
+you install. The launcher checks the signed download, then restarts. Keep your game, saves, settings
+and ISO in place. Rebuild if prompted. If you use a managed bundle, update through its launcher.
+For a manual installation use a new, empty folder. Do not extract over an older release.
 
-1. **Same version on both PCs.** Both players need this Tekken 4 version (0.1.6-beta), built from their own USA
-   disc image. 0.1.6-beta cannot play 0.1.5-beta or older. The Online tab shows the version and build id: compare
-   them with your opponent.
+## Play by IP
+
+Open **Play online** and **Play by IP**. Direct matches do not require a login.
+One player hosts, the other joins.
+
+1. **Same version on both PCs.** Build from your own USA disc images and compare build IDs.
 2. **The host makes the port reachable.** The game uses **UDP port 7400** (you can change it; it must be the same
    on both PCs).
    - Over the internet: only the host forwards UDP 7400 in the router to this PC. The joiner forwards nothing.
    - With a shared VPN (Tailscale, ZeroTier, Radmin VPN): no forwarding at all. Use the VPN address.
    - If your internet line has no public IPv4 address of its own (DS-Lite, CGNAT; often cable and mobile
      internet), forwarding cannot work: use a VPN.
-3. **The host tells the joiner the address.** The Online tab shows this PC's address on your network or VPN.
+3. **The host tells the joiner the address.** Play by IP shows this PC's address on your network or VPN.
    Over the internet the joiner needs the host's public IPv4 address instead: your router's status page shows it.
    Share it only with your opponent: a direct host has no password, and the first game of the same version that
    reaches the port during the wait plays with you.
@@ -70,16 +79,16 @@ One player hosts, the other joins. No lobby, no ranked play.
 8. To leave, close the game window (if it stays open, click its X again): the other game notices at once.
    **Stop session** ends the game at once; the other game then notices after about 20 seconds. Each new match or opponent is a new start on both PCs.
 
-The Online tab shows what happens. If the two games are not the same version, or the box differs, it says so.
+Play by IP shows what happens. If the two games are not the same version, or the box differs, it says so.
 If the other game did not answer, check the address, the port, the router forwarding and the firewall, then start
 again on both PCs. If the two games went out of sync: close both and send us the logs of both PCs.
 
-Both players should use the small launcher for direct play. A mix with OpenRecomp-FGC's Direct IP page has not been
+Both players should use the launcher for direct play. A mix with OpenRecomp-FGC's Direct IP page has not been
 tested.
 
 ## Settings and switches
 
-In the small launcher, tab **Settings**: internal resolution (Low or Lowest on old PCs), widescreen 16:9 (F9 in the
+In the launcher, tab **Settings**: internal resolution (Low or Lowest on old PCs), widescreen 16:9 (F9 in the
 game), anti-aliasing, fullscreen (F11 or Alt+Enter in the game), sound.
 
 Switches for special cases: set them in a command window before you start the launcher, for example
@@ -97,7 +106,7 @@ OpenGL 3.3 (Intel HD 2000 / 3000) the game says it cannot draw on this PC and en
 
 ## Logs
 
-- `logs\launcher\last_run.log`: the last game or online session started from the small launcher (the Open last log
+- `logs\launcher\last_run.log`: the last game or online session started from the launcher (the Open last log
   and Open session log buttons).
 - `logs\launcher\previous_run.log`: the run before that, kept when you start again.
 - `logs\net\play_host_...` and `logs\net\play_join_...`: one folder per online game (`net.log`, `rb_frames.log`).
@@ -108,7 +117,7 @@ OpenGL 3.3 (Intel HD 2000 / 3000) the game says it cannot draw on this PC and en
 Fight speed is recorded automatically about every 30 seconds and at fight end. After the game closes, the small
 launcher gives a short result: 87 % speed means the fight ran slower than full speed (59.94 game frames a second).
 The likely limit is a hint from CPU thread counters; it is not a measurement of GPU use. To report a problem,
-press **Save problem report** in **Play offline**. Its zip includes both launcher logs where present, with common
+press **Report a problem...** in **Play offline**, then save the report or send it to the developer. Its zip includes both launcher logs where present, with common
 private paths and addresses removed.
 
 Send them with a line on what you were doing. Never send your disc image, the `game` folder or save files.

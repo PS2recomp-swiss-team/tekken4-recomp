@@ -1,6 +1,10 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+if exist ".t4-update\plan.json" (
+  start "" ".t4-update\python\pythonw.exe" -I -B ".t4-update\updater.py" --recover
+  exit /b 0
+)
 if exist "python\pythonw.exe" (
   start "" "python\pythonw.exe" -I "launcher\t4_launcher.pyw"
   exit /b 0

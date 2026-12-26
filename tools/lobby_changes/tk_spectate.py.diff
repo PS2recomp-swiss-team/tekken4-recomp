@@ -1,0 +1,21 @@
+--- a/tk_spectate.py
++++ b/tk_spectate.py
+@@ -337,8 +337,7 @@
+         if (g is not None and g.running()) or (drv is not None and drv.game_running()):
+             self._preempt("stopped")
+             return                       # start_game otherwise returns that unrelated process unchanged
+-        out = getattr(tab.app.settings, "out_dir", os.getcwd())
+-        d = os.path.join(out, "logs", "online")
++        d = os.path.join(tab.user_dir, "watch")
+         os.makedirs(d, exist_ok=True)
+         w["result"] = os.path.join(d, "watch-verdict.json")
+         w["status"] = os.path.join(d, "watch-status.json")
+@@ -347,7 +346,7 @@
+                 os.remove(p)
+             except OSError:
+                 pass
+-        g = tab.app.start_game(spectate.watch_env(path, w["result"], w["status"]))
++        g = tab.app.start_watch_game(path, w["result"], w["status"])
+         if g is None:
+             w["state"], w["end"] = "over", "stopped"
+             self._cancel_client(w.get("client"))

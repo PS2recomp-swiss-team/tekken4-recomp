@@ -1,0 +1,24 @@
+--- a/tk_private_chat.py
++++ b/tk_private_chat.py
+@@ -172,16 +172,20 @@
+         self.entry.bind("<Return>", lambda _e: self.send())
+         bar = ttk.Frame(w)
+         bar.grid(row=3, column=0, columnspan=2, sticky="we", padx=10, pady=6)
++        blocks = self.tab.client.has_feature("blocks")
+         self.controls = []
+         for key, cmd in ((N_("Send"), self.send), (N_("Mute"), self.mute),
+                          (N_("Block player"), self.block), (N_("Report selected lines"), self.report)):
++            if cmd == self.block and not blocks:
++                continue
+             b = ttk.Button(bar, text=t(key), command=cmd)
+             b.pack(side="left", padx=(0, 6))
+             self.controls.append(b)
+         self.mute_button = self.controls[1]
+         ttk.Label(w, text=t("Private messages are kept only until you log out or close the launcher."),
+                   wraplength=650).grid(row=4, column=0, columnspan=2, sticky="we", padx=10, pady=8)
+-        ttk.Label(w, text=t("Mute hides this player's chat, mentions and invites for you. Block also prevents matches "
++        if blocks:
++            ttk.Label(w, text=t("Mute hides this player's chat, mentions and invites for you. Block also prevents matches "
+                             "and private messages."), wraplength=650).grid(row=5, column=0, columnspan=2,
+                                                                           sticky="we", padx=10, pady=(0, 8))
+ 

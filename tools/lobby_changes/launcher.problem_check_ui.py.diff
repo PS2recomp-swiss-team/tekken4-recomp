@@ -1,0 +1,107 @@
+--- a/launcher/problem_check_ui.py
++++ b/launcher/problem_check_ui.py
+@@ -4,27 +4,19 @@
+     open_for(app)       the launcher's buttons (Build and Play tab)
+     CheckDialog(parent, out_dir, report=None, visible=True, facts=None, fw=None)
+ 
+-The check runs on a worker thread (the firewall look asks netsh, a second or two); the window shows "Looking..."
++The check runs on a worker thread (the logs can be large); the window shows "Looking..."
+ until it is back. Nothing is changed and nothing is sent.
+ """
+-import os
+ import queue
+-import sys
+ import threading
+ import tkinter as tk
+ from tkinter import ttk
+ 
+ import problem_check as pc
+ 
+-sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lobby"))
+-try:
+-    from t5lobby import i18n
+-    from t5lobby.i18n import t
+-except ImportError:     # lobby/ is missing from this copy: English only
+-    i18n = None
+-
+-    def t(text, /, **values):
+-        return text.format(**values) if values else text
++from t4_i18n import t
++import t4core as core
++from scroll_area import VScroll
+ 
+ 
+ def _work(q, out_dir, facts, fw):
+@@ -51,7 +43,11 @@
+         if not visible:
+             self.top.withdraw()              # tests: never mapped, never takes the focus
+         self.top.title(t("Check my problem"))
+-        self.top.minsize(560, 360)
++        px = getattr(parent, "px", int)
++        self.WRAP = px(525)
++        width, height = self.top.winfo_screenwidth() - 36, self.top.winfo_screenheight() - 86
++        self.top.minsize(min(px(620), width), min(px(360), height))
++        self.top.geometry("%dx%d" % (min(px(716), width), min(px(488), height)))
+         self.top.protocol("WM_DELETE_WINDOW", self.close)
+         self.body = ttk.Frame(self.top, padding=16)
+         self.body.pack(fill="both", expand=True)
+@@ -60,8 +56,10 @@
+         ttk.Label(self.body, wraplength=self.WRAP, justify="left", style="Muted.TLabel", text=t(
+             "The launcher looks in this PC's logs and settings for the problems other players had, and says how "
+             "to fix them. Nothing is changed and nothing is sent.")).grid(row=1, column=0, sticky="w", pady=(4, 10))
+-        self.list = ttk.Frame(self.body)
+-        self.list.grid(row=2, column=0, sticky="nsew")
++        holder = ttk.Frame(self.body)
++        holder.grid(row=2, column=0, sticky="nsew")
++        self.scroll = VScroll(holder, px)
++        self.list = self.scroll.inner
+         self.list.columnconfigure(0, weight=1)
+         self.body.rowconfigure(2, weight=1)
+         row = ttk.Frame(self.body)
+@@ -78,7 +76,7 @@
+         self.again_btn.configure(state="disabled")
+         self._clear()
+         ttk.Label(self.list, text=t("Looking…"), style="Muted.TLabel").grid(row=0, column=0, sticky="w")
+-        threading.Thread(target=_work, args=(self.q, self.out_dir, self.facts, self.fw), daemon=True).start()
++        threading.Thread(target=_work, args=(self.q, self.out_dir, dict(self.facts) if self.facts is not None else {}, self.fw), daemon=True).start()
+         self.top.after(50, self._poll)
+ 
+     def _poll(self):
+@@ -100,6 +98,8 @@
+         else:
+             self.findings, self.error = [], value
+         self.show()
++        self.scroll.adopt()
++        self.scroll.refresh()
+ 
+     def _clear(self):
+         for w in self.list.winfo_children():
+@@ -137,9 +137,6 @@
+                          else "TLabel")
+         mark.grid(row=0, column=0, sticky="w", padx=(0, 8))
+         ttk.Label(head, text=title, style=pre + "H2.TLabel").grid(row=0, column=1, sticky="w")
+-        if f.help:
+-            ttk.Button(head, text=t("Help"), style="Card.Small.TButton" if self.themed else "TButton",
+-                       command=lambda u=pc.help_url(f): self.open_url(u)).grid(row=0, column=2, sticky="e")
+         if found:
+             ttk.Label(card, text=found, style=pre + "Faint.TLabel" if self.themed else "TLabel",
+                       wraplength=self.WRAP, justify="left").grid(row=1, column=0, sticky="w", pady=(4, 0))
+@@ -168,10 +165,16 @@
+     dlg = getattr(app, "_check_dlg", None)
+     try:
+         if dlg is not None and dlg.top.winfo_exists():
++            dlg.top.deiconify()
+             dlg.top.lift()
+             return dlg
+     except tk.TclError:
+         pass
+-    out = app.settings.out_dir
+-    app._check_dlg = CheckDialog(app, out, report=getattr(app, "report_problem", None))
++    from problem_report_ui import report_problem
++    app._check_dlg = CheckDialog(app, core.ROOT, report=lambda: report_problem(app),
++                                 facts=app.settings, themed=True)
+     return app._check_dlg
++
++
++def check_problem(app):
++    return open_for(app).top

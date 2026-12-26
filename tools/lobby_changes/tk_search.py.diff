@@ -1,0 +1,9 @@
+--- a/tk_search.py
++++ b/tk_search.py
+@@ -158,4 +158,5 @@
+         """Area / language / Wi-Fi to the server now (a change in the window)."""
+         c = self.tab.client
+         if c is not None and c.me and c.has_feature("mm_filters"):
+-            self.tab.call(c.send_netinfo, **self.client_netinfo())
++            info = c.netinfo = self.client_netinfo()
++            self.tab.call(lambda: c.send_netinfo(**info))

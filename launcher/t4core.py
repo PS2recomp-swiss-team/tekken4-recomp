@@ -72,6 +72,9 @@ RESOLUTIONS = [  # key = TEKKEN4_INTERNAL_RES value (docs/GRAPHICS.md), label; t
 RES_LABEL = {k: l for k, l, _ in RESOLUTIONS}
 
 DEFAULTS = {
+    "language": "auto",
+    "controls_hint_shown": False,
+    "input_delay": "auto",
     "iso": "",                 # path of the player's Tekken 4 (USA) image
     "resolution": "auto",      # TEKKEN4_INTERNAL_RES
     "fullscreen": False,       # needs a runtime that knows TEKKEN4_FULLSCREEN (checked in the exe)

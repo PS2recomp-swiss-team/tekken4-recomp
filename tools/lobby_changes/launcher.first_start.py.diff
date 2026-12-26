@@ -1,0 +1,11 @@
+--- a/launcher/first_start.py
++++ b/launcher/first_start.py
+@@ -1,7 +1,7 @@
+ """One-time launcher hints, independent of Tk and of the game process."""
+ 
+ try:
+-    from t5lobby.i18n import N_, t
++    from t4_i18n import N_, t
+ except ImportError:       # the launcher can also run without the lobby files
+     def N_(text):
+         return text

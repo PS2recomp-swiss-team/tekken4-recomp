@@ -1,0 +1,66 @@
+--- a/proto.py
++++ b/proto.py
+@@ -1,4 +1,8 @@
+ """Wire format shared by the lobby server and its clients.
++
++Tekken 4 copy (lobby/t4lobby of the tekken4-recomp repo, docs/LOBBY.md): T5DR Online's lobby/t4lobby/proto.py with the game identity
++changed -- GAME "t4" in hello/welcome, UDP_MAGIC "T4LB", GAME_MAGIC "T4NP" (runtime/tekken4_net.cpp), DEFAULT_PORT
++7791 (proposed; T5DR uses 7781/7782). Everything else is the T5DR protocol unchanged.
+ 
+ Two channels (details and the full message list: docs/ONLINE.md):
+ 
+@@ -10,7 +14,7 @@
+ * UDP: small binary packets starting with UDP_MAGIC. Some go to the server
+   (ping, endpoint registration, NAT probe, relay bind); the others go
+   peer to peer (punch, peer ping) and are what the relay forwards. The game's
+-  own netplay packets start with b"T5NP" and are never parsed here.
++  own netplay packets start with b"T4NP" and are never parsed here.
+ """
+ import json
+ import os
+@@ -19,7 +23,10 @@
+ import struct
+ 
+ PROTO_VERSION = 1          # lobby protocol (control + UDP); bumped on incompatible changes
+-DEFAULT_PORT = 7781        # TCP control and UDP (same number)
++GAME = "t4"                # T4: the game this lobby serves; sent in hello (client) and welcome (server); each side
++                           # refuses another game (a T5DR client sends no "game", which counts as "t5"). docs/LOBBY.md
++GAME_NAME = "Tekken 4"
++DEFAULT_PORT = 7791        # TCP control and UDP (same number). T4 proposal (T5DR: 7781/7782); the coordinator decides
+ MAX_LINE = 8192            # longest control line a client may send
+ MAX_LINE_FROM_SERVER = 1 << 20
+ 
+@@ -183,9 +190,10 @@
+     "admin", "administrator", "moderator", "mod", "staff", "support", "server", "system", "lobby", "t4lobby",
+     "root", "owner", "official", "guest", "unknown", "anonymous", "player", "player1", "player2", "p1", "p2",
+     "host", "join", "nobody", "null", "none", "undefined", "you", "me", "cpu", "com", "namco", "bandai",
+-    "bandainamco", "namcobandai", "sony", "playstation", "psn", "tekken", "t5dr", "t5dronline",
++    "bandainamco", "namcobandai", "sony", "playstation", "psn", "tekken", "t5dr", "t5dronline", "t4dr", "t4dronline",
++    "tekken4", "t4lobby",
+ ))
+-RESERVED_PREFIXES = ("admin", "moderator", "official", "t4lobby")
++RESERVED_PREFIXES = ("admin", "moderator", "official", "t4lobby", "t4lobby")
+ 
+ 
+ def name_key(name):
+@@ -302,9 +310,9 @@
+ 
+ # ---------------------------------------------------------------------------- UDP
+ 
+-UDP_MAGIC = b"T5LB"
++UDP_MAGIC = b"T4LB"         # T4 (T5DR: b"T5LB"): a T4 client and a T5 server never understand each other's UDP
+ UDP_VER = 1
+-GAME_MAGIC = b"T5NP"       # the netplay layer's packets (src/netplay), relayed untouched
++GAME_MAGIC = b"T4NP"       # the game's netplay packets (runtime/tekken4_net.cpp), relayed untouched (T5DR: b"T5NP")
+ 
+ # server-addressed
+ U_SPING = 1        # client -> server ping; answered with U_SPONG (same size)
+@@ -322,7 +330,7 @@
+ U_PPING = 17       # peer RTT measurement
+ U_PPONG = 18
+ 
+-PEER_TYPES = frozenset((U_PUNCH, U_PPING, U_PPONG))   # what the relay carries besides the game's T5NP packets
++PEER_TYPES = frozenset((U_PUNCH, U_PPING, U_PPONG))   # what the relay carries besides the game's GAME_MAGIC packets
+ 
+ F_HEARD = 1
+ 

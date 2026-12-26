@@ -11,15 +11,17 @@ Target: **NTSC-U (USA), v1.00, SLUS-20328** on branch `us-slus20328` (PAL SCES-5
 
 ## Status
 
-**Current test version: 0.1.6-beta** (the calm version is 0.1.4). Release notes:
-[docs/RELEASE_NOTES_0.1.6-beta.md](docs/RELEASE_NOTES_0.1.6-beta.md). It needs the launcher
-OpenRecomp-FGC 0.1.3 or newer. Both players need the same Tekken 4 version online (0.1.5-beta and 0.1.6-beta cannot
-play each other), and everybody builds once more after updating.
+**Tekken 4 Online 0.1.7-beta** has a standalone Windows launcher. Extract the entire
+`Tekken4-Online-v0.1.7-beta-Windows-x64.zip` to a writable folder. Start **Tekken 4 Online.exe**.
+Choose your own USA ISO under **Build** and press **BUILD GAME**. Leave the ISO in place.
 
-Scope: offline play and rollback online play by direct IP or VPN, built on each player's PC from their own USA ISO.
-This release has no lobby, matchmaking or ranked play of its own (the launcher's Online page can use a T4 lobby
-server where one is set up; that server is not part of this release). The game does not set up your router or
-firewall: both players need a UDP port the other can reach.
+Use **Play offline** for local play. Under **Play online**, sign in with a T5DR Online account,
+create an account or choose Guest. Try Quick Match or join a room. Ranked play needs an account.
+Accept the match, choose your fighter in the game and return to the launcher for the result and rematch.
+For a direct game, open **Play by IP**. Use matching game builds on both PCs.
+
+Use **Check for updates** in the header. If another launcher manages your installation, update there.
+See the [player guide](docs/PLAYER_README.md) and [launcher maintenance notes](docs/ONLINE_LAUNCHER.md).
 
 Known problems (the same list as in the release notes, details in [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md)):
 the intro opens with about 2 seconds of black while its music already plays (that is how the movie on the disc is
@@ -48,7 +50,7 @@ heavy stages (Mall, Arena, Building). The safer CPU choice above is an estimate;
 No AVX, AVX2 or FMA is needed. On a weak PC choose Internal resolution "Low: 480p native, no smoothing" (Tekken 4's
 own launcher picks it on PCs with at most 4 logical processors; in OpenRecomp-FGC choose Low yourself).
 
-Normal logs now record fight speed every 30 seconds and at fight end. The small launcher shows a short result
+Normal logs now record fight speed every 30 seconds and at fight end. The launcher shows a short result
 after play and can save a problem report. See [fight speed logs](docs/FIGHT_SPEED_LOG.md).
 
 Recorded developer-build results for SLUS-20328, 2026-10-29/30. These are
@@ -86,21 +88,16 @@ The day-to-day log, findings and next steps are in [docs/status.md](docs/status.
 | `patches/` | Changes to PS2Recomp itself (hardware behaviour), applied automatically by the build script |
 | `runtime/` | Game overrides for this ELF (`PS2_REGISTER_GAME_OVERRIDE`) |
 | `tools/` | Helper scripts: ELF inspection, Ghidra helpers, missing-function finder, build/run scripts, PCSX2 PINE reader |
-| `launcher/` | Standalone T4 launcher: Play, Build game, Settings, Controls, direct-IP Host/Join (new controls not run here) |
+| `launcher/` | Tekken 4 Online launcher, controls, diagnostics, signed updates |
 | `docs/PROJECT_MAP.md`, `docs/SESSIONS.md` | Where everything is, who works on what |
 | `docs/status.md` | Current state, findings, next steps |
 | `game/`, `ghidra/`, `generated/`, `external/` | Local only, gitignored |
 
 ## Building (Windows)
 
-Player zip: extract everything into a new writable folder and open **OpenRecomp-FGC** (`Start OpenRecomp-FGC.cmd`
-at the top of the zip, or its Setup). In the launcher choose Tekken 4 > Build, pick your own USA ISO and build
-(about 2 minutes the first time). Private Python, LLVM (clang-cl, lld-link), CMake and Ninja are in the zip; you
-install nothing, and **since 0.1.4 BUILD GAME downloads nothing**: the game program comes prebuilt in the release,
-there is no Microsoft download and no licence screen, and no Visual Studio, Git or internet is needed. The old
-standalone `Tekken4.cmd` is gone from the zip. The three programs in `bin\` contain Microsoft's static C/C++ runtime;
-both Microsoft licence texts are in `LICENSES\` for that reason (see [docs/MSVC_SYSROOT.md](docs/MSVC_SYSROOT.md)).
-0.1.3 and older fetched Microsoft's build libraries after you accepted their terms.
+The standalone player zip includes a private Python and compiler, the recompiler and a prebuilt
+runtime. Use **Tekken 4 Online.exe** or `Tekken4.cmd`. The build runs locally. The Microsoft runtime
+licences are in `LICENSES` (see [docs/MSVC_SYSROOT.md](docs/MSVC_SYSROOT.md)).
 Nothing from the game or a BIOS ships. Release preparation and the remaining gates:
 [docs/RELEASE_PATH_B.md](docs/RELEASE_PATH_B.md).
 The maintainer's player-package entry point is `tools/make_player_zip.ps1`
