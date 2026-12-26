@@ -69,3 +69,8 @@ still open on your branch. Not reviewed line by line: the 101 Codex draft commit
 netplay changes found every state at 55.9-56.6 fps, and the final code itself gave both 55.9 and 53.2 in two runs:
 it is run-to-run variance on one PC (NETPLAY_CHECK_PABLO_PC.md section 10). Item 1 (unlock vs netplay) is fixed on
 `us-iso` faf7d21: unlock is always on when TEKKEN4_NET is set (was 198/199 hashes differing with one side at 0).
+
+## Follow-up 2026-12-26
+
+Current-code checks and the 99q..99u fixes for review items 5/6 are recorded in
+[REVIEW_017.md](REVIEW_017.md), including proof, limits and remaining measurements.

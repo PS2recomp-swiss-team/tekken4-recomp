@@ -1,0 +1,371 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] ps2xRuntime: sleep on high-resolution timers during pacing and shared present waits
+
+Windows waits use a high-resolution waitable timer and persistent wake events,
+so scheduler stop/events and newly published GS frames wake the waiting thread.
+The scheduler retains at most a 100 us deadline tail. The presenter sleeps while
+waiting for publication and polls pending GPU fences with 100 us timer sleeps,
+retaining the existing 12 ms deadline. Older Windows falls back to an ordinary
+waitable timer. Timer headers compile separately from raylib and the runner PCH.
+
+---
+diff --git a/ps2xRuntime/include/runtime/ps2_host_wait.h b/ps2xRuntime/include/runtime/ps2_host_wait.h
+new file mode 100644
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/ps2_host_wait.h
+@@ -0,0 +1,27 @@
++#pragma once
++#include <chrono>
++#include <condition_variable>
++#include <mutex>
++
++namespace ps2_host_wait
++{
++    // One waiting thread. Signals persist across the predicate-check / wait handoff.
++    class WakeEvent
++    {
++    public:
++        WakeEvent();
++        ~WakeEvent();
++        WakeEvent(const WakeEvent &) = delete;
++        WakeEvent &operator=(const WakeEvent &) = delete;
++        void notify() noexcept;
++        bool waitUntil(std::chrono::steady_clock::time_point deadline);
++    private:
++#if defined(_WIN32)
++        void *m_event = nullptr;
++#else
++        std::mutex m_mutex;
++        std::condition_variable m_cv;
++        bool m_signalled = false;
++#endif
++    };
++}
+diff --git a/ps2xRuntime/src/lib/ps2_host_wait.cpp b/ps2xRuntime/src/lib/ps2_host_wait.cpp
+new file mode 100644
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_host_wait.cpp
+@@ -0,0 +1,73 @@
++#include "runtime/ps2_host_wait.h"
++#include <algorithm>
++#include <thread>
++#if defined(_WIN32)
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++
++namespace
++{
++    struct HostWaitTimer
++    {
++        HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
++        HostWaitTimer()
++        {
++            if (!handle)
++                handle = CreateWaitableTimerW(nullptr, FALSE, nullptr);
++        }
++        ~HostWaitTimer() { if (handle) CloseHandle(handle); }
++    };
++}
++namespace ps2_host_wait
++{
++    WakeEvent::WakeEvent() : m_event(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {}
++    WakeEvent::~WakeEvent() { if (m_event) CloseHandle(m_event); }
++    void WakeEvent::notify() noexcept { if (m_event) SetEvent(m_event); }
++    bool WakeEvent::waitUntil(std::chrono::steady_clock::time_point deadline)
++    {
++        const auto remaining = deadline - std::chrono::steady_clock::now();
++        if (remaining <= decltype(remaining)::zero())
++            return false;
++        thread_local HostWaitTimer timer;
++        LARGE_INTEGER due;
++        due.QuadPart = -std::max<LONGLONG>(1, std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count() / 100);
++        if (timer.handle && SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE))
++        {
++            HANDLE handles[] = {static_cast<HANDLE>(m_event), timer.handle};
++            const DWORD result = m_event ? WaitForMultipleObjects(2, handles, FALSE, INFINITE)
++                                         : WaitForSingleObject(timer.handle, INFINITE);
++            CancelWaitableTimer(timer.handle);
++            return m_event && result == WAIT_OBJECT_0;
++        }
++        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(remaining + std::chrono::milliseconds(1)).count();
++        if (m_event)
++            return WaitForSingleObject(m_event, static_cast<DWORD>(ms)) == WAIT_OBJECT_0;
++        std::this_thread::sleep_until(deadline);
++        return false;
++    }
++}
++#else
++namespace ps2_host_wait
++{
++    WakeEvent::WakeEvent() = default;
++    WakeEvent::~WakeEvent() = default;
++    void WakeEvent::notify() noexcept
++    {
++        std::lock_guard lock(m_mutex);
++        m_signalled = true;
++        m_cv.notify_one();
++    }
++    bool WakeEvent::waitUntil(std::chrono::steady_clock::time_point deadline)
++    {
++        std::unique_lock lock(m_mutex);
++        const bool signalled = m_cv.wait_until(lock, deadline, [this] { return m_signalled; });
++        m_signalled = false;
++        return signalled;
++    }
++}
++#endif
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index fcb8212..99c843e 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -57,31 +57,37 @@ namespace
+         return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
+     }
+ 
+-    // Host pacing waits of normal play: a condition-variable wait wakes on the 1 ms timer tick, so guest frames came
+-    // 15.7-17.5 ms apart. Sleep until PS2X_PACING_SPIN_US (default 1500, 0 = plain wait) before the deadline, then
+-    // yield until it (checking pred under the lock). Returns pred's value at the end, like wait_until.
++    // A high-resolution timer handles the long wait. Keep at most 100 us of the
++    // former 1500 us yield tail, and wake immediately for stop/posted events.
+     template <typename Pred>
+-    bool pacedWaitUntil(std::condition_variable &cv, std::unique_lock<std::mutex> &lock,
++    bool pacedWaitUntil(std::condition_variable &cv, ps2_host_wait::WakeEvent &wake,
++                        std::unique_lock<std::mutex> &lock,
+                         std::chrono::steady_clock::time_point deadline, Pred pred)
+     {
+-        static const auto spin = []
++#if !defined(_WIN32)
++        (void)wake;
++        return cv.wait_until(lock, deadline, pred);
++#else
++        (void)cv;
++        static const auto tail = []
+         {
+             const char *v = std::getenv("PS2X_PACING_SPIN_US");
+-            return std::chrono::microseconds(v && *v ? std::atoi(v) : 1500);
++            return std::chrono::microseconds(std::clamp(v && *v ? std::atoi(v) : 100, 0, 100));
+         }();
+-        if (spin.count() <= 0)
+-            return cv.wait_until(lock, deadline, pred);
+-        if (std::chrono::steady_clock::now() < deadline - spin && cv.wait_until(lock, deadline - spin, pred))
+-            return true;
+         while (!pred())
+         {
+-            if (std::chrono::steady_clock::now() >= deadline)
++            const auto now = std::chrono::steady_clock::now();
++            if (now >= deadline)
+                 return false;
+             lock.unlock();
+-            std::this_thread::yield();
++            if (now < deadline - tail)
++                wake.waitUntil(deadline - tail);
++            else
++                std::this_thread::yield();
+             lock.lock();
+         }
+         return true;
++#endif
+     }
+ 
+     constexpr uint64_t kVBlankPeriodCycles = microsecondsToEeCycles(16667u);
+@@ -393,6 +399,7 @@ void EeScheduler::requestStop()
+     m_stopRequested.store(true, std::memory_order_release);
+     m_checkpointPending.store(true, std::memory_order_release);
+     m_eventCv.notify_all();
++    m_hostWake.notify();
+ }
+ 
+ void EeScheduler::postEvent(EeEvent event)
+@@ -409,6 +416,7 @@ void EeScheduler::postEvent(EeEvent event)
+         m_checkpointPending.store(true, std::memory_order_release);
+     }
+     m_eventCv.notify_one();
++    m_hostWake.notify();
+ }
+ 
+ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
+@@ -1882,6 +1890,7 @@ void EeScheduler::shiftHostDeadlines(std::chrono::steady_clock::duration delta)
+     for (ScheduledEvent &item : m_deadlines)
+         item.hostDeadline += delta;
+     m_eventCv.notify_all();
++    m_hostWake.notify();
+ }
+ 
+ std::chrono::steady_clock::time_point EeScheduler::nextVblankHostDeadline() const
+@@ -1973,7 +1982,7 @@ void EeScheduler::processDueDeadlines()
+ 
+             if (now < pacingDeadline)
+             {
+-                pacedWaitUntil(m_eventCv, lock, pacingDeadline, [this]()
++                pacedWaitUntil(m_eventCv, m_hostWake, lock, pacingDeadline, [this]()
+                                { return !m_events.empty() ||
+                                         m_stopRequested.load(std::memory_order_acquire); });
+                 m_hostWaitNs += static_cast<uint64_t>(
+@@ -2268,7 +2277,7 @@ void EeScheduler::waitForEvent()
+     { return !m_events.empty() || m_stopRequested.load(std::memory_order_acquire); };
+     const bool signaled = m_cycleOrderedEvents || hostDeadline == std::chrono::steady_clock::time_point::max()
+                               ? m_eventCv.wait_until(lock, hostDeadline, woken)
+-                              : pacedWaitUntil(m_eventCv, lock, hostDeadline, woken);
++                              : pacedWaitUntil(m_eventCv, m_hostWake, lock, hostDeadline, woken);
+     m_hostWaitNs += static_cast<uint64_t>(
+         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - waitStart).count());
+     if (!signaled)
+@@ -2296,6 +2305,7 @@ void EeScheduler::scheduleEvent(uint64_t deadlineCycle,
+         updateNextDeadline();
+     }
+     m_eventCv.notify_one();
++    m_hostWake.notify();
+ }
+ 
+ void EeScheduler::updateNextDeadline()
+diff --git a/ps2xRuntime/include/runtime/ee_scheduler.h b/ps2xRuntime/include/runtime/ee_scheduler.h
+index 2629dc3..8a06ea5 100644
+--- a/ps2xRuntime/include/runtime/ee_scheduler.h
++++ b/ps2xRuntime/include/runtime/ee_scheduler.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "ps2_runtime.h"
++#include "runtime/ps2_host_wait.h"
+ 
+ #include <array>
+ #include <atomic>
+@@ -508,6 +509,7 @@ private:
+ 
+     mutable std::mutex m_eventMutex;
+     std::condition_variable m_eventCv;
++    ps2_host_wait::WakeEvent m_hostWake;
+     std::deque<EeEvent> m_events;
+     std::vector<ScheduledEvent> m_deadlines;
+     std::deque<GuestInvocation> m_pendingInvocations;
+diff --git a/ps2xRuntime/src/lib/gs/gpu/gs_gl.cpp b/ps2xRuntime/src/lib/gs/gpu/gs_gl.cpp
+index bfa0791..4801100 100644
+--- a/ps2xRuntime/src/lib/gs/gpu/gs_gl.cpp
++++ b/ps2xRuntime/src/lib/gs/gpu/gs_gl.cpp
+@@ -2,8 +2,10 @@
+ // Origen: PS2Recomp sotc-port, ac9efa070638ad3b3accd284de6f898d5ab271d1.
+ #include "gs_gl.h"
+ #include "runtime/gs/gs_shared_present.h"
++#include "runtime/ps2_host_wait.h"
+ 
+ #include <array>
++#include <algorithm>
+ #include <atomic>
+ #include <cstdlib>
+ #include <cstdio>
+@@ -42,6 +44,7 @@ namespace
+     };
+ 
+     std::mutex s_sharedMutex;
++    ps2_host_wait::WakeEvent s_sharedWake;
+     std::array<SharedSlot, 8> s_sharedSlots;
+     GSGL::Api s_hostApi;
+     HGLRC s_hostContext = nullptr;
+@@ -195,6 +198,23 @@ namespace GSSharedPresent
+         return true;
+     }
+ 
++    void WaitForChange(std::chrono::steady_clock::time_point deadline)
++    {
++        // Publication signals this event after glFlush. A GPU fence may still
++        // be pending then; poll that fence with short timer sleeps, not a spin.
++        bool pending = false;
++        {
++            std::lock_guard<std::mutex> lock(s_sharedMutex);
++            const uint64_t sequence = s_readingSlot >= 0 ? s_sharedSlots[s_readingSlot].frame.sequence : 0u;
++            for (const SharedSlot &slot : s_sharedSlots)
++                if (!slot.reading && slot.produced && slot.frame.sequence > sequence)
++                    pending = true;
++        }
++        if (pending)
++            deadline = std::min(deadline, std::chrono::steady_clock::now() + std::chrono::microseconds(100));
++        s_sharedWake.waitUntil(deadline);
++    }
++
+     bool HostMonitorSize(uint32_t &width, uint32_t &height)
+     {
+         HWND window = nullptr;
+@@ -332,6 +352,7 @@ namespace GSGL
+         slot.frame.vsyncTick = vsyncTick;
+         slot.produced = gl.FenceSync(kSyncGpuCommandsComplete, 0u);
+         gl.Flush();
++        s_sharedWake.notify();
+         return true;
+     }
+ 
+@@ -427,6 +448,7 @@ namespace GSGL
+         slot.frame.vsyncTick = vsyncTick;
+         slot.produced = gl.FenceSync(kSyncGpuCommandsComplete, 0u);
+         gl.Flush();
++        s_sharedWake.notify();
+         return true;
+     }
+ 
+@@ -845,6 +867,7 @@ namespace GSSharedPresent
+     void RestoreHostContext() {}
+     bool Active() { return false; }
+     bool Acquire(Frame &) { return false; }
++    void WaitForChange(std::chrono::steady_clock::time_point) {}
+     void ShutdownHost() {}
+     bool HostMonitorSize(uint32_t &, uint32_t &) { return false; }
+ }
+diff --git a/ps2xRuntime/include/runtime/gs/gs_shared_present.h b/ps2xRuntime/include/runtime/gs/gs_shared_present.h
+index 7637af5..f018988 100644
+--- a/ps2xRuntime/include/runtime/gs/gs_shared_present.h
++++ b/ps2xRuntime/include/runtime/gs/gs_shared_present.h
+@@ -3,6 +3,7 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <chrono>
+ 
+ namespace GSSharedPresent
+ {
+@@ -29,6 +30,7 @@ namespace GSSharedPresent
+     void RestoreHostContext();
+     bool Active();
+     bool Acquire(Frame &frame);
++    void WaitForChange(std::chrono::steady_clock::time_point deadline);
+     void ShutdownHost();
+     // Tekken 4 port: desktop size of the monitor that shows the game window (else the primary one); false if unknown.
+     bool HostMonitorSize(uint32_t &width, uint32_t &height);
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 02b1522..c9cbda6 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -578,7 +578,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(12);
+             while ((!have || frame.sequence <= s_sharedSequence) && std::chrono::steady_clock::now() < deadline)
+             {
+-                std::this_thread::yield();
++                GSSharedPresent::WaitForChange(deadline);
+                 have = GSSharedPresent::Acquire(frame);
+             }
+             if (waitStart) s_sharedWaitNs = ps2_perf_stats::nowNs() - waitStart;
+diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
+index b0de948..3f75deb 100644
+--- a/ps2xRuntime/CMakeLists.txt
++++ b/ps2xRuntime/CMakeLists.txt
+@@ -148,6 +148,9 @@ else()
+ endif()
+ 
+ add_library(ps2_host_backend INTERFACE)
++# Windows timer headers stay isolated from raylib/PCH and unity translation units.
++set_source_files_properties(src/lib/ps2_host_wait.cpp PROPERTIES
++    SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON)
+ 
+ set(PS2X_DEFAULT_BOOT_ELF_DEFINE "")
+ 
+@@ -416,6 +419,7 @@ add_library(ps2_runtime STATIC
+     src/lib/ps2_runtime.cpp
+     src/lib/ps2_rollback.cpp
+     src/lib/ps2_perf_stats.cpp
++    src/lib/ps2_host_wait.cpp
+     src/lib/ps2_vif1_interpreter.cpp
+     src/lib/vu/ps2_vu1_core.cpp
+     src/lib/vu/ps2_vu1_upper.cpp

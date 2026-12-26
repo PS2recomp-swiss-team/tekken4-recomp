@@ -1710,3 +1710,7 @@ The user pre-authorized publishing every successful milestone on three channels:
   is Kazuya vs Law, normal (frame_stats not blank); fight fps 26 steady (was ~22.9), menu 60. Shots later than ~75 s are not
   written by the capture (run ends first): use -Shots <= 70.
 - Next: gs-review-fixes (docs/ai/prompts/), then merge jump-tables.
+
+## 2026-12-26: review follow-up, 99q..99u
+
+Current-code findings, changed files, proposed commits and all proof/run paths: [REVIEW_017.md](REVIEW_017.md). Five new topic patches; baseline/final runtime builds and the 111-patch gate passed. Final local rollback pair: 4800 frames per peer, 160 compared state hashes, zero differences, normal exits. Movie A/B, write-watch cost and frame-spread/CPU comparisons remain unproven because two timing slots were unavailable; no queued heavy tests remain. No commit or push.
