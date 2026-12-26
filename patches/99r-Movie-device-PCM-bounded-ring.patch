@@ -1,0 +1,252 @@
+Subject: [PATCH] Movie device PCM: bounded ring without callback allocation or waits
+
+Keep the independent 48 kHz device clock and the producer-side movie clock
+unchanged. Retain the newest eight seconds in fixed storage, including when no
+endpoint pulls. Atomically stamped stereo slots make concurrent overwrite safe;
+the callback makes one bounded pass and never retries. Only a movie clear uses
+a one-shot callback entry gate; its caller waits, never the audio thread.
+
+diff --git a/ps2xRuntime/src/lib/ps2_audio.cpp b/ps2xRuntime/src/lib/ps2_audio.cpp
+--- a/ps2xRuntime/src/lib/ps2_audio.cpp
++++ b/ps2xRuntime/src/lib/ps2_audio.cpp
+@@ -1,4 +1,5 @@
+ #include "runtime/ps2_audio.h"
++#include "ps2_movie_device_ring.h"
+ #include "runtime/ps2_memory.h"
+ #include "ps2_host_backend.h"
+ #include "ps2x/iop/iop_host.h"
+@@ -354,10 +355,12 @@
+ // game-thread stall over ~40 ms (at 1440p / 4K the frame work is heavier and the host is busier) left the device
+ // with silence in the middle of the movie's music although seconds of it were queued. g_moviePcm stays the
+ // producer-side copy (mixer tick: WAV capture, played / missing accounting); both are filled and cleared together.
+-std::mutex g_movieDevMutex;
+-std::vector<int16_t> g_movieDevPcm;
+-size_t g_movieDevRead = 0u;      // samples already played from the front of g_movieDevPcm
+-bool g_movieDevStarted = false;
++MovieDeviceRing<48000u * 8u> g_movieDevPcm;
++std::atomic<bool> g_movieDevStarted{false};
++const bool g_movieDevSyncLog = std::getenv("TEKKEN4_MOVIE_SYNC") != nullptr;
++// Only clear excludes an in-flight callback. The callback tries once, never
++// waits. Ordinary PCM pushes do not acquire this gate.
++std::atomic_flag g_movieDevClearGate = ATOMIC_FLAG_INIT;
+ std::atomic<uint64_t> g_movieDevMissing{0u}; // device frames asked for after the first push that found the copy empty
+ std::atomic<uint64_t> g_movieDevPlayed{0u}, g_movieDevTotalMissing{0u};
+ std::atomic<size_t> g_movieDevQueued{0u};
+@@ -494,43 +497,29 @@
+         return *queue;
+     }
+ 
+-    // Adds the movie's sound straight from the device callback (see g_movieDevPcm).
++    // The device clock still consumes exactly one 48 kHz frame per requested
++    // frame, with the original saturation and gap/played accounting.
+     void mixDeviceMovie(int16_t *out, size_t frames)
+     {
+-        std::lock_guard<std::mutex> lock(g_movieDevMutex);
+-        if (!g_movieDevStarted)
+-            return;
+-        const size_t have = (g_movieDevPcm.size() - g_movieDevRead) / 2u;
+-        const size_t n = frames < have ? frames : have;
+-        const int16_t *in = g_movieDevPcm.data() + g_movieDevRead;
+-        if (n != 0u && g_movieDevPlayed.load() == 0u)
+-        {
+-            // TEKKEN4_MOVIE_SYNC: when the movie's first sample reaches the device callback, on the host clock the game
+-            // override's "movie start" line uses (steady_clock = QueryPerformanceCounter on Windows).
+-            static const bool syncLog = std::getenv("TEKKEN4_MOVIE_SYNC") != nullptr;
+-            if (syncLog)
+-                std::fprintf(stderr, "[audio-device] movie sound reached the device callback at %.4f s (host clock)\n",
+-                             std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
+-        }
+-        for (size_t i = 0; i < n * 2u; ++i)
+-        {
+-            const int32_t sum = static_cast<int32_t>(out[i]) + static_cast<int32_t>(in[i]);
+-            g_movieDevClipped += sum > 32767 || sum < -32768;
+-            out[i] = static_cast<int16_t>(sum > 32767 ? 32767 : sum < -32768 ? -32768 : sum);
+-        }
+-        g_movieDevRead += n * 2u;
+-        g_movieDevPlayed += n;
+-        g_movieDevQueued = have - n;
+-        if (frames > n)
+-        {
+-            g_movieDevMissing += frames - n;
+-            g_movieDevTotalMissing += frames - n;
+-        }
+-        if (g_movieDevRead >= 48000u * 2u)
+-        {
+-            g_movieDevPcm.erase(g_movieDevPcm.begin(), g_movieDevPcm.begin() + static_cast<std::ptrdiff_t>(g_movieDevRead));
+-            g_movieDevRead = 0u;
+-        }
++        if (g_movieDevClearGate.test_and_set(std::memory_order_acquire))
++            return; // Clear has ended this movie; never wait on the audio thread.
++        if (g_movieDevStarted.load(std::memory_order_acquire))
++        {
++            const auto result = g_movieDevPcm.mix(out, frames);
++            if (result.played != 0u && g_movieDevPlayed.load() == 0u)
++            {
++                // Keep the existing first-sample host-clock diagnostic.
++                if (g_movieDevSyncLog)
++                    std::fprintf(stderr, "[audio-device] movie sound reached the device callback at %.4f s (host clock)\n",
++                                 std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
++            }
++            g_movieDevPlayed += result.played;
++            g_movieDevMissing += result.missing;
++            g_movieDevTotalMissing += result.missing;
++            g_movieDevClipped += result.clipped;
++            g_movieDevQueued = result.queued;
++        }
++        g_movieDevClearGate.clear(std::memory_order_release);
+     }
+ 
+     // Debug capture of the callback result, after both queues and before master volume.
+@@ -777,6 +766,8 @@
+                 }();
+                 if (testClockWanted)
+                 {
++                    (void)deviceQueue();
++                    (void)DeviceQueue::targetFrames();
+                     m_testClockOn = true;
+                     m_testClock = std::thread([this]() {
+                         int16_t block[480u * 2u];
+@@ -802,6 +793,8 @@
+                     const char *mute = std::getenv("PS3_AUDIO_MUTE");
+                     if (mute && mute[0] == '1' && mute[1] == '\0')
+                         SetMasterVolume(0.0f);
++                    (void)deviceQueue(); // Initialize before the callback can run.
++                    (void)DeviceQueue::targetFrames();
+                     SetAudioStreamCallback(m_stream, &onDeviceRequest);
+                     PlayAudioStream(m_stream);
+                     m_streamOn = true;
+@@ -889,12 +882,9 @@
+     g_moviePcm.insert(g_moviePcm.end(), stereoInterleaved, stereoInterleaved + frames * 2u);
+     if (g_moviePcm.size() / 2u > kMaxFrames)
+         g_moviePcm.erase(g_moviePcm.begin(), g_moviePcm.end() - static_cast<std::ptrdiff_t>(kMaxFrames * 2u));
+-    std::lock_guard<std::mutex> deviceLock(g_movieDevMutex);
+-    g_movieDevStarted = true;
+-    g_movieDevPcm.insert(g_movieDevPcm.end(), stereoInterleaved, stereoInterleaved + frames * 2u);
+-    if ((g_movieDevPcm.size() - g_movieDevRead) / 2u > kMaxFrames)
+-        g_movieDevRead = g_movieDevPcm.size() - kMaxFrames * 2u;
+-    g_movieDevQueued = (g_movieDevPcm.size() - g_movieDevRead) / 2u;
++    g_movieDevPcm.push(stereoInterleaved, frames);
++    g_movieDevStarted.store(true, std::memory_order_release);
++    g_movieDevQueued = g_movieDevPcm.queued();
+     g_movieActive.store(true, std::memory_order_relaxed);
+ }
+ 
+@@ -906,16 +896,18 @@
+     g_movieActive.store(false, std::memory_order_relaxed);
+     g_moviePlayedFrames = 0u;
+     g_movieMissingFrames = 0u;
+-    std::lock_guard<std::mutex> deviceLock(g_movieDevMutex);
++    // The game thread may wait for the bounded callback pass. The callback
++    // never waits for this clear or for a PCM push.
++    while (g_movieDevClearGate.test_and_set(std::memory_order_acquire))
++        std::this_thread::yield();
+     if (g_movieDevStarted && std::getenv("TEKKEN4_AUDIO_STATS"))
+         std::fprintf(stderr, "[audio-movie-device] played=%llu missing=%llu queued=%zu clipped-samples=%llu producer-clipped-samples=%llu\n",
+                      static_cast<unsigned long long>(g_movieDevPlayed.load()),
+                      static_cast<unsigned long long>(g_movieDevTotalMissing.load()),
+-                     (g_movieDevPcm.size() - g_movieDevRead) / 2u,
++                     g_movieDevPcm.queued(),
+                      static_cast<unsigned long long>(g_movieDevClipped.load()),
+                      static_cast<unsigned long long>(g_movieMixClipped));
+     g_movieDevPcm.clear();
+-    g_movieDevRead = 0u;
+     g_movieDevStarted = false;
+     g_movieDevMissing = 0u;
+     g_movieDevPlayed = 0u;
+@@ -923,6 +915,7 @@
+     g_movieDevQueued = 0u;
+     g_movieDevClipped = 0u;
+     g_movieMixClipped = 0u;
++    g_movieDevClearGate.clear(std::memory_order_release);
+ }
+ 
+ bool ps2MoviePcmActive()
+diff --git a/ps2xRuntime/src/lib/ps2_movie_device_ring.h b/ps2xRuntime/src/lib/ps2_movie_device_ring.h
+new file mode 100644
+--- /dev/null
++++ b/ps2xRuntime/src/lib/ps2_movie_device_ring.h
+@@ -0,0 +1,84 @@
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++
++// One producer (serialized by g_movieMutex), one device consumer. A stalled
++// consumer keeps the newest Capacity frames. Each stereo frame and its sequence
++// stamp are one atomic value, so overwriting a full ring cannot tear a sample.
++// The consumer makes one bounded pass; it never retries an overwritten slot.
++template <size_t Capacity> class MovieDeviceRing
++{
++    static_assert(Capacity > 0u && Capacity < 0x80000000u);
++    static_assert(std::atomic<uint64_t>::is_always_lock_free,
++                  "Movie device callback requires lock-free 64-bit atomics");
++public:
++    struct Result { size_t played = 0u, missing = 0u, queued = 0u, clipped = 0u; };
++
++    void push(const int16_t *pcm, size_t frames)
++    {
++        const uint64_t end = m_written.load(std::memory_order_relaxed) + frames;
++        const size_t keep = std::min(frames, Capacity);
++        pcm += (frames - keep) * 2u;
++        for (size_t i = 0; i < keep; ++i)
++        {
++            const uint64_t pos = end - keep + i;
++            const uint32_t stereo = uint32_t(uint16_t(pcm[i * 2u])) |
++                                    (uint32_t(uint16_t(pcm[i * 2u + 1u])) << 16u);
++            m_slots[pos % Capacity].store((uint64_t(uint32_t(pos)) << 32u) | stereo,
++                                         std::memory_order_release);
++        }
++        m_written.store(end, std::memory_order_release);
++    }
++
++    Result mix(int16_t *out, size_t frames)
++    {
++        const uint64_t end = m_written.load(std::memory_order_acquire);
++        uint64_t pos = m_read.load(std::memory_order_relaxed);
++        if (end - pos > Capacity)
++            pos = end - Capacity;
++        const size_t n = static_cast<size_t>(std::min<uint64_t>(frames, end - pos));
++        Result result;
++        for (size_t i = 0; i < n; ++i)
++        {
++            const uint64_t sample = m_slots[(pos + i) % Capacity].load(std::memory_order_acquire);
++            // The producer can lap this callback. Skip that frame instead of
++            // playing a sample from another point in the movie or retrying.
++            if (uint32_t(sample >> 32u) != uint32_t(pos + i))
++                continue;
++            for (size_t ch = 0; ch < 2u; ++ch)
++            {
++                const int16_t pcm = static_cast<int16_t>(uint16_t(sample >> (ch * 16u)));
++                const int32_t sum = int32_t(out[i * 2u + ch]) + pcm;
++                result.clipped += sum > 32767 || sum < -32768;
++                out[i * 2u + ch] = static_cast<int16_t>(std::max(-32768, std::min(32767, sum)));
++            }
++            ++result.played;
++        }
++        m_read.store(pos + n, std::memory_order_release);
++        result.missing = frames - result.played;
++        result.queued = queued();
++        return result;
++    }
++
++    size_t queued() const
++    {
++        const uint64_t read = m_read.load(std::memory_order_acquire);
++        const uint64_t end = m_written.load(std::memory_order_acquire);
++        return static_cast<size_t>(std::min<uint64_t>(end - read, Capacity));
++    }
++
++    // Caller excludes the callback and holds the producer's g_movieMutex.
++    void clear()
++    {
++        m_read.store(0u, std::memory_order_relaxed);
++        m_written.store(0u, std::memory_order_relaxed);
++    }
++
++private:
++    std::array<std::atomic<uint64_t>, Capacity> m_slots{};
++    std::atomic<uint64_t> m_written{0u}, m_read{0u};
++};
