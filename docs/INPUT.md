@@ -291,3 +291,29 @@ apart), `PSPadBackend::readBound`, and `Pad.cpp` for port 2 / the netplay keyboa
 Tests: `py -3 tools\test_pad_bindings.py` (builds `tools\pad_bindings_test.cpp` against the header taken out of the
 patch). Not tested on real hardware: a real pad pinned by slot, keys with the game window in front, two keyboards.
 The launcher's Pad bindings page (OpenRecomp-FGC) edits this file; the game should be closed while editing.
+
+## Review follow-up: fullscreen keys and hot-plug (99s / 99t)
+
+Alt+Enter consumes Enter until Enter is released, even if Alt is released first. This applies to posted keys,
+physical keyboard samples, custom Enter bindings and the legacy raylib keyboard path. Enter alone still works.
+
+The first `auto` assignment keeps the order above: XInput, direct PlayStation HID, then GLFW. Backend identities
+remain reserved for the process lifetime while a pad is unplugged; an absent pad no longer compresses the list
+and moves player 2 into player 1. Explicit `xinput:N` pins are excluded from the automatic pool. Direct HID paths
+are retained for reconnects. A Sony pad first seen through GLFW keeps its reservation when direct HID discovery
+finishes; its fallback and direct reader do not claim two player ports. A dead HID reader cannot give its player
+port to a stale or reused GLFW fallback slot.
+
+The poll, HID discovery, scripted input and HID reader threads are stopped and joined by both normal-exit and
+quick-exit handlers. Shutdown wakes timed waits, including a scripted input scheduled far in the future.
+
+Identity limits: XInput exposes an OS slot rather than a unique physical controller identifier, and GLFW's
+published data has only an index and name. A different physical pad reusing the same backend identity cannot be
+distinguished here. Hardware/driver changes that reassign identities are not covered by the reservation tests;
+restart the game for a fresh `auto` order. HID reservations cover four distinct device paths per process.
+
+`tools/test_input_review.py` builds the exact new headers and, with `--runtime-source`, the real input source.
+It checks held fullscreen chords, mapped Enter, backend reservations, explicit pins, mixed GLFW/HID discovery,
+hot-plug reads and worker cleanup through both exit paths. `--before-latency` runs the same posted-key test on
+the pre-99s source to reproduce the Start/custom-binding leak. These are deterministic device simulations;
+physical unplug/replug and foreground keyboard behavior still need hardware confirmation.

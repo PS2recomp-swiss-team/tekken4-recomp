@@ -41,6 +41,11 @@ class PadBindingsPatch(unittest.TestCase):
             clash = mine & touched(p)
             if p.name == "99c-ps2xRuntime-playstation-hid-pads.patch":
                 self.assertLessEqual(clash, {"ps2xRuntime/src/lib/ps2_host_pad.cpp"}, p.name)
+            elif p.name == "99s-Keyboard-consumes-fullscreen-Enter.patch":
+                self.assertLessEqual(clash, {"ps2xRuntime/src/lib/ps2_input_latency.cpp",
+                                             "ps2xRuntime/src/lib/ps2_pad.cpp"}, p.name)
+            elif p.name == "99t-Stable-pad-ports-and-worker-shutdown.patch":
+                self.assertLessEqual(clash, {"ps2xRuntime/src/lib/ps2_host_pad.cpp"}, p.name)
             else:
                 self.assertFalse(clash, p.name + " edits files of " + PATCH.name)
 

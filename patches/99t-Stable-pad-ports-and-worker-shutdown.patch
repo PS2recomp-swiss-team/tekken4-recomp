@@ -1,0 +1,465 @@
+From: t5dr <t5dr@local>
+Subject: [PATCH 99t] Reserve pad ports across hot-plug and stop input workers
+
+Retain the initial XInput/HID/GLFW order and absent backend identities instead
+of compressing the connected list. Reserve HID paths for reconnects. Wake and
+join input workers at normal/quick exit. XInput/GLFW expose backend slots,
+not a unique physical controller ID.
+
+diff --git a/ps2xRuntime/include/runtime/ps2_host_pad_order.h b/ps2xRuntime/include/runtime/ps2_host_pad_order.h
+new file mode 100644
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/ps2_host_pad_order.h
+@@ -0,0 +1,54 @@
++#pragma once
++#include <cstdint>
++namespace ps2_host_pad_order
++{
++    // Process-lifetime backend identities. First observation: XInput, HID, GLFW.
++    template<int Count> class Order
++    {
++        int ids[Count]{};
++        int count = 0;
++        uint32_t known = 0;
++    public:
++        void observe(uint32_t present)
++        {
++            for (int id = 0; id < Count; ++id)
++                if ((present & (uint32_t{1} << id)) && !(known & (uint32_t{1} << id)))
++                {
++                    ids[count++] = id;
++                    known |= uint32_t{1} << id;
++                }
++        }
++        int at(int rank, uint32_t excluded = 0) const
++        {
++            if (rank < 0)
++                return -1;
++            for (int n = 0; n < count; ++n)
++                if (!(excluded & (uint32_t{1} << ids[n])) && rank-- == 0)
++                    return ids[n];
++            return -1;
++        }
++        // A GLFW Sony fallback and its direct HID reader are one device.
++        // Keep the earliest reservation when discovery changes the backend.
++        void alias(int from, int to)
++        {
++            int first = count;
++            for (int n = 0; n < count; ++n)
++                if (ids[n] == from || ids[n] == to)
++                {
++                    if (first == count)
++                        first = n;
++                    else
++                    {
++                        for (int k = n; k + 1 < count; ++k) ids[k] = ids[k + 1];
++                        --count; --n;
++                    }
++                }
++            known |= uint32_t{1} << from;
++            if (first < count)
++            {
++                ids[first] = to;
++                known |= uint32_t{1} << to;
++            }
++        }
++    };
++}
+diff --git a/ps2xRuntime/src/lib/ps2_host_pad.cpp b/ps2xRuntime/src/lib/ps2_host_pad.cpp
+--- a/ps2xRuntime/src/lib/ps2_host_pad.cpp
++++ b/ps2xRuntime/src/lib/ps2_host_pad.cpp
+@@ -1,6 +1,7 @@
+ // Host game controllers: see runtime/ps2_host_pad.h. No raylib here (windows.h and raylib.h clash);
+ // ps2_pad.cpp reads raylib's gamepads on the window thread and hands them over with publishRaylib.
+ #include "runtime/ps2_host_pad.h"
++#include "runtime/ps2_host_pad_order.h"
+ #include "runtime/ps2_hid_pad.h"
+ #include "runtime/ps2_pad_bindings.h"
+ #include "runtime/ps2_input_latency.h"
+@@ -17,6 +18,7 @@
+ #include <mutex>
+ #include <random>
+ #include <string>
++#include <stdexcept>
+ #include <thread>
+ #include <vector>
+ 
+@@ -120,6 +122,11 @@
+ 
+     std::mutex g_readMu;
+     std::atomic<bool> g_pollStop{false};
++    HANDLE g_stopEvent = nullptr;
++    std::thread g_pollWorker, g_hidScanWorker, g_testWorker;
++    std::mutex g_orderMu;
++    ps2_host_pad_order::Order<kXSlots + kRaylibPads> g_order;
++    int g_hidRaylib[kHidPads] = {-1, -1, -1, -1};
+ 
+     // Stats (TEKKEN4_PAD_STATS=1), under g_readMu except the poll thread's atomics.
+     struct Stats
+@@ -298,7 +305,7 @@
+             CloseHandle(d.ev);
+         d.file = INVALID_HANDLE_VALUE;
+         d.ev = nullptr;
+-        d.path.clear();
++        // Keep the path reserved for this pad when it reconnects.
+     }
+ 
+     bool hasText(const char *env, const char *needle)
+@@ -434,13 +441,17 @@
+                 continue;
+             HidDev *slot = nullptr;
+             for (HidDev &d : g_hid)
+-                if (!d.used.load(std::memory_order_acquire))
+-                {
++                if (!d.used.load(std::memory_order_acquire) && _wcsicmp(d.path.c_str(), o.path.c_str()) == 0)
+                     slot = &d;
+-                    break;
+-                }
+             if (!slot)
+-                break;
++                for (HidDev &d : g_hid)
++                    if (!d.used.load(std::memory_order_acquire) && d.path.empty())
++                    {
++                        slot = &d;
++                        break;
++                    }
++            if (!slot)
++                continue;
+             HANDLE h = CreateFileW(o.path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                    FILE_FLAG_OVERLAPPED, nullptr);
+             if (h == INVALID_HANDLE_VALUE)
+@@ -473,7 +484,7 @@
+     }
+ 
+     DWORD callGetState(DWORD slot, XINPUT_STATE *s);
+-    bool g_stopHidScan = false;
++    std::atomic<bool> g_stopHidScan{false};
+ 
+     void hidScanThread()
+     {
+@@ -491,7 +502,7 @@
+             }
+             hidScan(failed, xinputPresent);
+             for (int i = 0; i < 20 && !g_stopHidScan; ++i)
+-                Sleep(100);
++                WaitForSingleObject(g_stopEvent, 100);
+         }
+     }
+ 
+@@ -645,6 +656,74 @@
+         int raylib = -1;
+     };
+ 
++    // Under g_snapMu. Skip direct-backend duplicates, retaining physical GLFW IDs.
++    uint32_t raylibMaskLocked()
++    {
++        uint32_t mask = 0;
++        for (int i = 0; i < kRaylibPads; ++i)
++        {
++            const RPad &p = g_r[i];
++            if (!p.present || (p.xinput && !g_raw && g_getState))
++                continue;
++            mask |= uint32_t{1} << i;
++        }
++        return mask;
++    }
++
++    Resolved resolveAuto(int rank, unsigned pinned)
++    {
++        std::lock_guard<std::mutex> order(g_orderMu);
++        uint32_t present = 0;
++        if (!g_raw && g_getState)
++            for (int i = 0; i < kXSlots; ++i)
++                if (g_x[i].connected.load(std::memory_order_acquire))
++                    present |= uint32_t{1} << i;
++        uint32_t rays = 0;
++        {
++            std::lock_guard<std::mutex> snap(g_snapMu);
++            rays = raylibMaskLocked();
++            present |= rays << kXSlots;
++            for (int h = 0; h < kHidPads; ++h)
++            {
++                if (g_hidRaylib[h] < 0 && g_hid[h].used.load(std::memory_order_acquire))
++                    for (int r = 0; r < kRaylibPads; ++r)
++                    {
++                        bool taken = false;
++                        for (int q = 0; q < kHidPads; ++q) taken = taken || g_hidRaylib[q] == r;
++                        if (!taken && (rays & (uint32_t{1} << r)) && !g_r[r].xinput && isSonyName(g_r[r].name))
++                        {
++                            g_hidRaylib[h] = r;
++                            break;
++                        }
++                    }
++                const int r = g_hidRaylib[h];
++                if (r < 0)
++                    continue;
++                g_order.alias(kXSlots + r, kRealXSlots + h);
++                if (rays & (uint32_t{1} << r))
++                {
++                    present &= ~(uint32_t{1} << (kXSlots + r));
++                    present |= uint32_t{1} << (kRealXSlots + h);
++                }
++            }
++        }
++        g_order.observe(present);
++        const int id = g_order.at(rank, pinned);
++        Resolved r;
++        if (id >= kXSlots)
++            r.raylib = id - kXSlots;
++        else if (id >= kRealXSlots && id < kXSlots &&
++                 !g_x[id].connected.load(std::memory_order_acquire) &&
++                 g_hid[id - kRealXSlots].used.load(std::memory_order_acquire) &&
++                 !g_hid[id - kRealXSlots].dead.load(std::memory_order_acquire) &&
++                 g_hidRaylib[id - kRealXSlots] >= 0 &&
++                 (rays & (uint32_t{1} << g_hidRaylib[id - kRealXSlots])))
++            r.raylib = g_hidRaylib[id - kRealXSlots];
++        else
++            r.slot = id;
++        return r;
++    }
++
+     Resolved resolvePlayer(const pb::Config &cfg, int player)
+     {
+         Resolved r;
+@@ -653,29 +732,14 @@
+             return r;
+         if (c.xslot >= 0)
+         {
+-            if (g_x[c.xslot].connected.load(std::memory_order_acquire))
+-                r.slot = c.xslot;
++            r.slot = c.xslot;
+             return r;
+         }
+         int rank = 0;
+         for (int q = 0; q < player; ++q)
+             if (cfg.p[q].pad && cfg.p[q].xslot < 0)
+                 ++rank;
+-        const unsigned pinned = cfg.pinnedMask();
+-        int seen = 0;
+-        for (int i = 0; i < kXSlots; ++i)
+-        {
+-            if ((pinned >> i) & 1u || !g_x[i].connected.load(std::memory_order_acquire))
+-                continue;
+-            if (seen == rank)
+-            {
+-                r.slot = i;
+-                return r;
+-            }
+-            ++seen;
+-        }
+-        r.raylib = rank - seen;
+-        return r;
++        return resolveAuto(rank, cfg.pinnedMask());
+     }
+ 
+     // The player whose pad is XInput slot `slot` (-1: nobody reads it).
+@@ -714,15 +778,18 @@
+     {
+         if (!timer)
+         {
+-            Sleep(ms);
++            WaitForSingleObject(g_stopEvent, ms);
+             return;
+         }
+         LARGE_INTEGER due;
+         due.QuadPart = -static_cast<LONGLONG>(ms) * 10000LL;
+         if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+-            WaitForSingleObject(timer, ms + 50u);
++        {
++            const HANDLE waits[] = {g_stopEvent, timer};
++            WaitForMultipleObjects(2, waits, FALSE, ms + 50u);
++        }
+         else
+-            Sleep(ms);
++            WaitForSingleObject(g_stopEvent, ms);
+     }
+ 
+     // 1 ms: latches the presses a pad read could miss; probes empty XInput slots once a second.
+@@ -778,6 +845,9 @@
+                     else
+                     {
+                         x.connected.store(false, std::memory_order_release);
++                        x.rises.store(0, std::memory_order_release);
++                        x.pollPrev = x.pollDirs = 0;
++                        x.pollAxis = 0;
+                         x.lastProbe = now;
+                         std::fprintf(stderr, "[pad] XInput slot %d disconnected\n", i);
+                         std::fflush(stderr);
+@@ -836,11 +906,11 @@
+         for (;;)
+         {
+             const uint64_t now = qpc();
+-            if (now >= target)
++            if (now >= target || g_pollStop.load(std::memory_order_acquire))
+                 return;
+             const double leftMs = static_cast<double>(target - now) * 1000.0 / static_cast<double>(g_freq);
+             if (leftMs > 3.0)
+-                Sleep(static_cast<DWORD>(leftMs - 2.0));
++                WaitForSingleObject(g_stopEvent, static_cast<DWORD>(leftMs - 2.0));
+             else
+                 YieldProcessor();
+         }
+@@ -858,6 +928,8 @@
+             const uint64_t at = base + static_cast<uint64_t>(i) * g_freq * static_cast<uint64_t>(g_test.periodMs) / 1000u +
+                                 static_cast<uint64_t>(jitterUs(rng)) * g_freq / 1000000u;
+             sleepUntilQpc(at);
++            if (g_pollStop.load(std::memory_order_acquire))
++                return;
+             const bool down = (i % 2) == 0;
+             const uint16_t bit = down ? kDown : kUp;
+             ps2_input_latency::openTestPress(0x10000u | bit, bit);
+@@ -881,8 +953,31 @@
+         return v && std::strcmp(v, value) == 0;
+     }
+ 
++    void stopWorkers()
++    {
++        g_pollStop.store(true, std::memory_order_release);
++        g_stopHidScan.store(true, std::memory_order_release);
++        if (g_stopEvent)
++            SetEvent(g_stopEvent);
++        if (g_pollWorker.joinable())
++            g_pollWorker.join();
++        if (g_hidScanWorker.joinable())
++            g_hidScanWorker.join();
++        if (g_testWorker.joinable())
++            g_testWorker.join();
++        for (HidDev &d : g_hid)
++            if (d.used.load(std::memory_order_acquire))
++                hidClose(d);
++        if (g_stopEvent)
++            CloseHandle(g_stopEvent);
++        g_stopEvent = nullptr;
++    }
++
+     void init()
+     {
++        g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
++        if (!g_stopEvent)
++            throw std::runtime_error("Cannot create gamepad shutdown event");
+         LARGE_INTEGER f;
+         QueryPerformanceFrequency(&f);
+         g_freq = static_cast<uint64_t>(f.QuadPart);
+@@ -928,6 +1023,10 @@
+                 }
+             }
+         }
++        // Register after bindings initialization, before any worker can start.
++        pb::current();
++        std::atexit(stopWorkers);
++        std::at_quick_exit(stopWorkers);
+         if (g_getState && !g_raw)
+         {
+             pb::current(); // loads the bindings file now, so the poll thread starts on the right generation
+@@ -945,16 +1044,16 @@
+                     std::fprintf(stderr, "[pad] XInput slot %d connected\n", i);
+                 }
+             }
+-            std::thread(pollThread).detach();
++            g_pollWorker = std::thread(pollThread);
+             g_hidOn = !envIs("TEKKEN4_PAD_HID", "0") && !g_testOn;
+             if (g_hidOn)
+-                std::thread(hidScanThread).detach();
++                g_hidScanWorker = std::thread(hidScanThread);
+         }
+         std::fprintf(stderr, "[pad] backend=%s xinput=%s stick_dpad=%d stats=%d test=%d hid=%d\n",
+                      g_raw ? "raylib" : "direct", g_xinputDll, g_stickDpad ? 1 : 0, g_stats ? 1 : 0, g_testOn ? 1 : 0, g_hidOn ? 1 : 0);
+         std::fflush(stderr);
+         if (g_testOn)
+-            std::thread(testThread).detach();
++            g_testWorker = std::thread(testThread);
+     }
+ 
+     void ensureInit()
+@@ -1006,6 +1105,9 @@
+         {
+             // The poll thread logs it and probes the slot again.
+             x.connected.store(false, std::memory_order_release);
++            x.rises.store(0, std::memory_order_release);
++            x.gameDirs = x.lastReported = 0;
++            x.gameAxis = 0;
+             return false;
+         }
+         ps2_host_pad::State st = fromXInputMapped(xs.Gamepad, map, x.gameDirs, x.gameAxis);
+@@ -1152,9 +1254,9 @@
+         bool readRaylib(int k, State &out, uint64_t now)
+         {
+             std::lock_guard<std::mutex> snap(g_snapMu);
+-            RPad *p = nthRaylib(k);
+-            if (!p)
++            if (k < 0 || k >= kRaylibPads || !(raylibMaskLocked() & (uint32_t{1} << k)))
+                 return false;
++            RPad *p = &g_r[k];
+             State st = p->st;
+             if (!g_raw)
+             {
+@@ -1188,23 +1290,15 @@
+         std::lock_guard<std::mutex> lock(g_readMu);
+         const uint64_t now = qpc();
+         maybePrintStats(now);
+-        int k = nth;
+-        if (directXInput())
+-        {
+-            int slot = -1;
+-            const int before = connectedXInputBefore(nth, slot);
+-            if (slot >= 0)
+-            {
+-                if (readXInput(slot, out, now))
+-                {
+-                    ++g_st.reads;
+-                    return true;
+-                }
++        const Resolved r = resolveAuto(nth, 0);
++        if (r.slot >= 0)
++        {
++            if (!readXInput(r.slot, out, now))
+                 return false;
+-            }
+-            k = nth - before;
+-        }
+-        return readRaylib(k, out, now);
++            ++g_st.reads;
++            return true;
++        }
++        return r.raylib >= 0 && readRaylib(r.raylib, out, now);
+     }
+ 
+     bool readPlayer(int player, State &out)
+@@ -1249,11 +1343,11 @@
+             return false;
+         const Resolved r = resolvePlayer(*cfg, player);
+         if (r.slot >= 0)
+-            return true;
++            return g_x[r.slot].connected.load(std::memory_order_acquire);
+         if (r.raylib < 0)
+             return false;
+         std::lock_guard<std::mutex> snap(g_snapMu);
+-        return nthRaylib(r.raylib) != nullptr;
++        return (raylibMaskLocked() & (uint32_t{1} << r.raylib)) != 0;
+     }
+ 
+     bool present(int nth)
+@@ -1261,17 +1355,13 @@
+         ensureInit();
+         if (nth < 0)
+             return false;
+-        int k = nth;
+-        if (directXInput())
+-        {
+-            int slot = -1;
+-            const int before = connectedXInputBefore(nth, slot);
+-            if (slot >= 0)
+-                return true;
+-            k = nth - before;
+-        }
++        const Resolved r = resolveAuto(nth, 0);
++        if (r.slot >= 0)
++            return g_x[r.slot].connected.load(std::memory_order_acquire);
++        if (r.raylib < 0)
++            return false;
+         std::lock_guard<std::mutex> snap(g_snapMu);
+-        return nthRaylib(k) != nullptr;
++        return (raylibMaskLocked() & (uint32_t{1} << r.raylib)) != 0;
+     }
+ }
+ 
