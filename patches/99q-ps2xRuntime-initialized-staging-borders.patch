@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] ps2xRuntime: keep scaled upload filters inside initialized staging texels
+
+A staging texture is not a copy of the render target. Track only contiguous upload
+strips at the same target version, reset after a draw or a new sequence, and
+clamp all filter taps and expanded redraws to those initialized texels. The
+existing scaling shader also supplies clamped bilinear filtering for non-movie
+uploads; a nearest fallback never reads or redraws outside the upload.
+
+---
+diff --git a/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp b/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp
+index 7c1020b..d299299 100644
+--- a/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gpu/gs_hw_backend.cpp
+@@ -519,6 +519,7 @@ out vec4 oColor;
+ uniform sampler2D uSrc;
+ uniform vec2 uScale;    // output pixels per source pixel
+ uniform ivec4 uBounds;  // first / last source texel (x0, y0, x1, y1) that may be read
++uniform bool uBicubic;
+ vec4 tap(ivec2 p) { return texelFetch(uSrc, clamp(p, uBounds.xy, uBounds.zw), 0); }
+ vec4 weights(float t)
+ {
+@@ -530,6 +531,12 @@ void main()
+     vec2 p = gl_FragCoord.xy / uScale - 0.5;
+     ivec2 i = ivec2(floor(p));
+     vec2 f = p - vec2(i);
++    if (!uBicubic)
++    {
++        oColor = mix(mix(tap(i), tap(i + ivec2(1, 0)), f.x),
++                     mix(tap(i + ivec2(0, 1)), tap(i + ivec2(1, 1)), f.x), f.y);
++        return;
++    }
+     vec4 wx = weights(f.x), wy = weights(f.y);
+     vec4 sum = vec4(0.0);
+     for (int y = 0; y < 4; ++y)
+@@ -662,6 +669,23 @@ void main()
+         uint32_t rowLo = 0, rowHi = 0, colLo = 0, colHi = 0;
+     };
+ 
++    // Only adjacent strips with no intervening draw may supply an upload's filter border.
++    struct StageRegion
++    {
++        uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
++        uint64_t version = 0;
++        void upload(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint64_t targetVersion)
++        {
++            const bool right = y0 == y && y1 == y + h && x1 == x;
++            const bool below = x0 == x && x1 == x + w && y1 == y;
++            if (version != targetVersion || (!right && !below))
++                x0 = x, y0 = y;
++            x1 = x + w;
++            y1 = y + h;
++            version = targetVersion + 1u; // applyRtUpload increments the target after this upload
++        }
++    };
++
+     struct RenderTarget
+     {
+         GLuint color = 0, depth = 0, fbo = 0;
+@@ -683,6 +707,7 @@ void main()
+         // Tekken 4 port: at an internal scale other than 1, uploads into the target go through a native-size staging
+         // texture and are blitted (filtered) into the scaled target (the intro movie uploads its pictures this way)
+         GLuint stageTex = 0, stageFbo = 0;
++        StageRegion stageRegion;
+     };
+ 
+     uint32_t pageRowsFor(uint32_t psm)
+@@ -733,7 +758,7 @@ struct GSHwBackend::Impl
+     bool hudSharp = false;      // sharp bilinear for magnified 2D sprites
+     bool regionLinear = true;   // bilinear for the CLAMP region modes
+     GLuint areaProgram = 0, fxaaProgram = 0, movieScaleProgram = 0;
+-    GLint locMsSrc = -1, locMsScale = -1, locMsBounds = -1;
++    GLint locMsSrc = -1, locMsScale = -1, locMsBounds = -1, locMsBicubic = -1;
+     GLint locAreaSrc = -1, locAreaRatio = -1, locFxaaSrc = -1, locFxaaSubpix = -1;
+     GLint locAnisoN = -1, locSharp = -1, locRegionLinear = -1;
+     GLuint postFbo[2] = {}, postTex[2] = {};
+@@ -1212,7 +1237,8 @@ struct GSHwBackend::Impl
+             link(kMovieScaleFs, movieScaleProgram);
+             if (movieScaleProgram)
+                 locMsSrc = g.GetUniformLocation(movieScaleProgram, "uSrc"), locMsScale = g.GetUniformLocation(movieScaleProgram, "uScale"),
+-                locMsBounds = g.GetUniformLocation(movieScaleProgram, "uBounds");
++                locMsBounds = g.GetUniformLocation(movieScaleProgram, "uBounds"),
++                locMsBicubic = g.GetUniformLocation(movieScaleProgram, "uBicubic");
+             if (areaProgram)
+                 locAreaSrc = g.GetUniformLocation(areaProgram, "uSrc"), locAreaRatio = g.GetUniformLocation(areaProgram, "uRatio");
+             if (fxaaProgram)
+@@ -2205,13 +2231,16 @@ struct GSHwBackend::Impl
+             g.BindTexture(kTexture2D, t->stageTex);
+             g.PixelStorei(kUnpackAlignment, 4);
+             g.TexSubImage2D(kTexture2D, 0, static_cast<GLint>(x0), static_cast<GLint>(y0), w, h, kRgba, kUnsignedByte, pixels.data());
++            t->stageRegion.upload(x0, y0, w, h, t->version);
++            const StageRegion &valid = t->stageRegion;
+             const auto host = [&](uint32_t v) { return static_cast<GLint>(std::lround(static_cast<double>(v) * scale)); };
+-            if (scale > 1.0f && movieScaleProgram && movieActive())
++            if (scale > 1.0f && movieScaleProgram)
+             {
+-                // Bicubic pass over the strip and 2 texels left / up of it: the bicubic reaches 2 texels to the right and below,
+-                // so the previous strip's last columns (drawn with this strip's border repeated) are redrawn with their
+-                // true neighbours; the last strip of the picture needs no neighbours to its right.
+-                const uint32_t sx0 = x0 >= 2u ? x0 - 2u : 0u, sy0 = y0 >= 2u ? y0 - 2u : 0u;
++                // Repeat only initialized border texels; an arbitrary upload can sit next to drawn content.
++                // Contiguous movie strips still redraw their previous edge using the newly arrived neighbours.
++                const bool bicubic = movieActive();
++                const uint32_t border = bicubic ? 2u : 1u;
++                const uint32_t sx0 = x0 - std::min(border, x0 - valid.x0), sy0 = y0 - std::min(border, y0 - valid.y0);
+                 g.BindFramebuffer(kFramebuffer, t->fbo);
+                 g.Viewport(0, 0, t->glW, t->glH);
+                 g.Enable(kScissorTest);
+@@ -2226,7 +2255,8 @@ struct GSHwBackend::Impl
+                 g.BindTexture(kTexture2D, t->stageTex);
+                 g.Uniform1i(locMsSrc, 0);
+                 g.Uniform2f(locMsScale, scale, scale);
+-                g.Uniform4i(locMsBounds, 0, 0, static_cast<GLint>(x0 + w) - 1, static_cast<GLint>(y0 + h) - 1);
++                g.Uniform4i(locMsBounds, valid.x0, valid.y0, static_cast<GLint>(valid.x1) - 1, static_cast<GLint>(valid.y1) - 1);
++                g.Uniform1i(locMsBicubic, bicubic ? 1 : 0);
+                 g.BindVertexArray(presentVao);
+                 g.DrawArrays(kTriangles, 0, 3);
+                 g.BindVertexArray(vao);
+@@ -2236,12 +2266,13 @@ struct GSHwBackend::Impl
+             }
+             else
+             {
+-                const uint32_t sx0 = x0 ? x0 - 1u : 0u, sy0 = y0 ? y0 - 1u : 0u;
++                // Exact nearest copy also stays inside initialized texels if the scaling shader is unavailable.
++                const uint32_t sx0 = x0, sy0 = y0;
+                 g.BindFramebuffer(0x8CA8 /*READ_FRAMEBUFFER*/, t->stageFbo);
+                 g.BindFramebuffer(0x8CA9 /*DRAW_FRAMEBUFFER*/, t->fbo);
+                 g.Disable(kScissorTest);
+                 g.BlitFramebuffer(static_cast<GLint>(sx0), static_cast<GLint>(sy0), static_cast<GLint>(x0 + w), static_cast<GLint>(y0 + h),
+-                                  host(sx0), host(sy0), host(x0 + w), host(y0 + h), kColorBufferBit, scale > 1.0f ? kLinear : kNearest);
++                                  host(sx0), host(sy0), host(x0 + w), host(y0 + h), kColorBufferBit, kNearest);
+                 g.BindFramebuffer(kFramebuffer, t->fbo);
+             }
+         }
