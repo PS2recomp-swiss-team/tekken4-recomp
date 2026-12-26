@@ -21,6 +21,7 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)                       # repo root, or the folder of the release zip
 SETTINGS_PATH = os.path.join(HERE, "settings.json")
+RECOMPLAUNCHER = os.environ.get("RECOMPLAUNCHER") == "1"
 LOG_DIR = os.path.join(ROOT, "logs")
 LAUNCHER_LOG_DIR = os.path.join(LOG_DIR, "launcher")
 LAST_RUN_LOG = os.path.join(LAUNCHER_LOG_DIR, "last_run.log")
@@ -93,11 +94,14 @@ def load_settings(path=None):
     path = path or SETTINGS_PATH
     s = dict(DEFAULTS)
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
         if not isinstance(data, dict):
             raise ValueError("settings.json is not an object")
         for k, v in data.items():
+            # Config editors may write the manifest's strings verbatim to JSON.
+            if RECOMPLAUNCHER and isinstance(DEFAULTS.get(k), bool) and v in ("true", "false"):
+                v = v == "true"
             if k in DEFAULTS and (DEFAULTS[k] is None or isinstance(v, type(DEFAULTS[k])) or v is None):
                 s[k] = v
         if s["resolution"] not in RES_LABEL:
@@ -111,12 +115,20 @@ def load_settings(path=None):
         except OSError:
             pass
         s["_warning"] = "settings.json was damaged (%s); defaults are used, the old file is settings.json.bad" % e
+    if RECOMPLAUNCHER and os.environ.get("TEKKEN4_ISO"):
+        # Play supplies the selected image even after restoring an older settings backup.
+        s["iso"] = os.environ["TEKKEN4_ISO"]
     return s
 
 
 def save_settings(s, path=None):
     path = path or SETTINGS_PATH
     data = {k: s.get(k, v) for k, v in DEFAULTS.items()}
+    if RECOMPLAUNCHER:
+        # Preserve keys belonging to other launcher features when updating the ISO.
+        previous = read_json(path)
+        if isinstance(previous, dict):
+            data = {**previous, **data}
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, sort_keys=True)
@@ -850,6 +862,9 @@ def game_env(s, exe=None):
         env["TEKKEN4_ISO"] = iso
     env["TEKKEN4_WINDOW_TITLE"] = "TEKKEN 4"
     names, sup = graphics_env_names(), graphics_support(exe)
+    if RECOMPLAUNCHER:
+        env.pop(names["fullscreen"], None)
+        env.pop("TEKKEN4_ANISO", None)
     if sup["fullscreen"] and s.get("fullscreen"):
         env[names["fullscreen"]] = "exclusive" if s.get("fullscreen_exclusive") else "1"
     env["TEKKEN4_UNLOCK_ALL"] = "1" if s.get("unlock_all", True) else "0"
@@ -1279,6 +1294,7 @@ class OnlineRun(GameRun):
 # ------------------------------------------------------------------ window screenshot (PrintWindow -> PNG)
 def capture_window(hwnd, path):
     """Saves the window (also when covered) as PNG with PrintWindow(PW_RENDERFULLCONTENT). Returns (w, h)."""
+    check_output_path(path)
     user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
 
     class RECT(ctypes.Structure):
@@ -1325,3 +1341,44 @@ def capture_window(hwnd, path):
     with open(path, "wb") as f:
         f.write(png)
     return w, h
+
+
+def check_output_path(path):
+    """Also constrain explicit exports such as --screenshot and Save problem report."""
+    if not RECOMPLAUNCHER or inside_root(path):
+        return
+    data = os.path.normcase(os.path.realpath(os.environ.get("RECOMPLAUNCHER_DATA") or ROOT))
+    try:
+        if os.path.commonpath((data, os.path.normcase(os.path.realpath(path)))) == data:
+            return
+    except ValueError:   # another drive
+        pass
+    raise ValueError("Choose a file inside the Tekken 4 installation or its RecompLauncher data folder.")
+
+
+def configure_recomplauncher():
+    """Keep both launcher entry points and the tools they spawn in this install or its data folder."""
+    data = os.path.abspath(os.environ.get("RECOMPLAUNCHER_DATA") or ROOT)
+    cache = os.path.join(data, "cache")
+    # Prepare gets a private temp folder. Play normally inherits the system's temp instead.
+    temp = os.environ.get("TEMP")
+    if not temp or not inside_root(temp):
+        temp = os.path.join(cache, "tmp")
+    profile = os.path.join(cache, "profile")
+    paths = dict(OPENRECOMP_HOME=data, APPDATA=os.path.join(profile, "Roaming"),
+                 LOCALAPPDATA=os.path.join(profile, "Local"), HOME=profile, USERPROFILE=profile,
+                 TEMP=temp, TMP=temp, TMPDIR=temp)
+    for path in set(paths.values()):
+        os.makedirs(path, exist_ok=True)
+    os.environ.update(paths)
+    if os.name == "nt":
+        os.environ["HOMEDRIVE"], os.environ["HOMEPATH"] = os.path.splitdrive(profile)
+    # A development shell must not send output, build tools or the runner to a different tree.
+    for name in ("T4_MSVC_CACHE", "TEKKEN4_BUILD_DIR", "TEKKEN4_SRC", "T4_LAUNCHER_RUNTIME", "PS2X_GAME_DLL",
+                 "GOW_VU1N_RECORD", "PS2X_GS_FRAME_DUMP", "TEKKEN4_STATE_PROBE_FILE",
+                 "TEKKEN4_HUD_BADGE_SHEET", "TEKKEN4_FRAME_SHOTS", "TEKKEN4_HUD_SHOTS", "TEKKEN4_NET_SHOTS"):
+        os.environ.pop(name, None)
+
+
+if RECOMPLAUNCHER:
+    configure_recomplauncher()

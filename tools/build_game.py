@@ -293,7 +293,10 @@ class Build:
             self.state[step] = {}
         self.state[step].update(values)
         self.state["updated"] = datetime.datetime.now().isoformat(timespec="seconds")
-        write_json(self.state_path, self.state)
+        # A cancelled build must leave the last completed steps readable for the next run.
+        temp = self.state_path.with_suffix(".json.tmp")
+        write_json(temp, self.state)
+        temp.replace(self.state_path)
 
     def get(self, step, key):
         value = self.state.get(step)
@@ -723,6 +726,8 @@ class Build:
         self.say(f"    game program: bin\\runtime ({'SSE2' if variant == 'sse2' else 'SSE4.1'}) -> {self.runner.parent}")
         args = ["--tree", self.tree, "--generated", self.root / "generated", "--out", dll, "--simd", simd,
                 "--obj", self.root / "build/gamedll" / simd, "--llvm", self.root / "toolchain/llvm/bin"]
+        if os.environ.get("T4_BUILD_JOBS", "").isdigit():
+            args += ["--jobs", os.environ["T4_BUILD_JOBS"]]
         if any(self.vulift_dir.glob("vulift_part*.cpp")):
             args += ["--vulift", self.vulift_dir]
         self.python("build_game_dll.py", *args, echo=r"^(game DLL|wrote|ERROR)")

@@ -1,10 +1,20 @@
-# Tekken 4 for the PC (0.1.6-beta)
+# Tekken 4 for the PC (0.1.7)
 
 Tekken 4 (PlayStation 2, USA) as a native Windows program, made with PS2Recomp. The game's code is translated
 to C++ and built on your PC from your own disc image. This folder holds **no game data**: no disc files, no game
 code, no BIOS.
 
-This is a beta: for players who want the new things early and tell us what breaks.
+## Choose one download
+
+- **Tekken4-Online-v0.1.7-Windows-x64.zip** for Tekken 4 on its own. Open `Tekken4.cmd` or use RecompLauncher.
+- **OpenRecomp-Tekken4-v0.1.7.zip** for OpenRecomp-FGC users. Open `Start OpenRecomp-FGC.cmd`.
+
+Also works with RecompLauncher (a launcher by another team).
+
+In RecompLauncher, pick your USA ISO and let setup finish. **Keep the ISO in place** for data and sound.
+Play opens Tekken 4's launcher with your disc selected. Choose Play offline or Online there.
+You can change internal resolution, fullscreen, widescreen and offline sound in either launcher.
+RecompLauncher can back up the save folder and your settings. It runs setup again after updates.
 
 ## What you need
 
@@ -12,7 +22,7 @@ This is a beta: for players who want the new things early and tell us what break
   games are refused. No BIOS is needed.
 - Windows 10 or 11, 64-bit, 4 GB of memory. The first build needs about 3.5 GB of free space on the drive of this
   folder.
-- A graphics card with OpenGL 3.3 or newer.
+- A graphics card with OpenGL 4.3 for normal play. Older cards can try the OpenGL 3.3 fallback below.
 - Speed was measured with stand-ins on a fast PC. A 4-core processor from about 2012-2014 can drop below 60 fps
   on heavy stages (Mall, Arena, Building). **Estimate for a safer choice:** 6 cores from about 2018, or 4 cores
   from about 2016 with a high clock. This is not a measured minimum for real old PCs.
@@ -20,19 +30,12 @@ This is a beta: for players who want the new things early and tell us what break
 Everything else is in this folder: Python and the compiler (clang-cl, lld-link). You install nothing, and the
 build downloads nothing.
 
-## Two ways to start
+## Build by hand
 
-1. **OpenRecomp-FGC** (the main launcher, with the lobby): open it, then Tekken 4 > Build, Play or Online.
-2. **The small launcher in this folder**: double-click `Tekken4.cmd`. It has the tabs Play offline, Build game,
-   Settings, Controls and Online (direct Host / Join, no server needed).
-
-Both use the same built game. Run one game at a time.
-
-## Build the game (once, and again after every update)
-
-Updating by hand: unpack the new zip into a new, empty folder (or let OpenRecomp-FGC update it); never unpack it
-over an older version. Files an older version left behind change the build id, and direct play then refuses the
-other player as a different version.
+Unpack the zip into a new, empty folder. For manual updates, use a fresh folder again.
+If you use RecompLauncher or OpenRecomp-FGC, let it manage updates.
+In OpenRecomp-FGC, choose Tekken 4 > Build, then Play or Online. To use `Tekken4.cmd` instead,
+follow these steps. Run one game at a time.
 
 1. Small launcher: tab **Build game**. Choose your `.iso` with Browse. The launcher reads the disc and takes only
    Tekken 4 (USA), SLUS-20328; for any other image it says what it found.
@@ -45,8 +48,8 @@ New: tested with two games on one PC. Between two PCs it is not proven yet: tell
 
 One player hosts, the other joins. No lobby, no ranked play.
 
-1. **Same version on both PCs.** Both players need this Tekken 4 version (0.1.6-beta), built from their own USA
-   disc image. 0.1.6-beta cannot play 0.1.5-beta or older. The Online tab shows the version and build id: compare
+1. **Same version on both PCs.** Both players need version 0.1.7, built from their own USA
+   disc image. The Online tab shows the version and build id: compare
    them with your opponent.
 2. **The host makes the port reachable.** The game uses **UDP port 7400** (you can change it; it must be the same
    on both PCs).
@@ -113,7 +116,7 @@ private paths and addresses removed.
 
 Send them with a line on what you were doing. Never send your disc image, the `game` folder or save files.
 
-More: `docs\RELEASE_NOTES_0.1.6-beta.md`, `docs\KNOWN_ISSUES.md`, `docs\LINUX_STEAM_DECK.md`,
+More: `docs\RELEASE_NOTES_0.1.7.md`, `docs\KNOWN_ISSUES.md`, `docs\LINUX_STEAM_DECK.md`,
 `docs\THIRD_PARTY.md`.
 
 ## Licence

@@ -9,12 +9,20 @@ Target: **NTSC-U (USA), v1.00, SLUS-20328** on branch `us-slus20328` (PAL SCES-5
 > This repo holds **no game data**: no ELF, no disc files, no BIOS, no generated C++ from the game.
 > You need your own Tekken 4 USA ISO. No BIOS is needed.
 
-## Status
+## Choose a download for 0.1.7
 
-**Current test version: 0.1.6-beta** (the calm version is 0.1.4). Release notes:
-[docs/RELEASE_NOTES_0.1.6-beta.md](docs/RELEASE_NOTES_0.1.6-beta.md). It needs the launcher
-OpenRecomp-FGC 0.1.3 or newer. Both players need the same Tekken 4 version online (0.1.5-beta and 0.1.6-beta cannot
-play each other), and everybody builds once more after updating.
+- **Tekken4-Online-v0.1.7-Windows-x64.zip** includes Tekken 4's own launcher. Choose it for
+  RecompLauncher or to run `Tekken4.cmd` without OpenRecomp-FGC.
+- **OpenRecomp-Tekken4-v0.1.7.zip** includes OpenRecomp-FGC and Tekken 4. Choose it to manage
+  your games in OpenRecomp-FGC. Its updater uses this file.
+
+Also works with RecompLauncher (a launcher by another team).
+
+Choose your USA ISO during setup and keep it where it is. Play opens Tekken 4's launcher with
+that disc selected so you can play offline or open Online. Both players need the same version
+for online play. See the [player guide](docs/PLAYER_README.md) and [0.1.7 notes](docs/RELEASE_NOTES_0.1.7.md).
+
+## Status
 
 Scope: offline play and rollback online play by direct IP or VPN, built on each player's PC from their own USA ISO.
 This release has no lobby, matchmaking or ranked play of its own (the launcher's Online page can use a T4 lobby
@@ -38,9 +46,12 @@ the 2-core / 4 GB "toaster" stand-in of 2026-11-10: [docs/TOASTER.md](docs/TOAST
 | | minimum | safer choice for 60 fps in fights (estimate) |
 |---|---|---|
 | Processor | any 64-bit x86 CPU. BUILD GAME makes an SSE2-only program on a CPU without SSSE3/SSE4.1 (AMD Phenom II / Athlon II, first Core 2), same results online | **Estimate, not a measured minimum:** 6 cores from about 2018, or 4 cores from about 2016 with a high clock |
-| Graphics | OpenGL 4.3 with glBufferStorage and texture barrier: GeForce GTX 400 (2010) or newer, Radeon HD 5000/6000 (last drivers) or HD 7000 (2012) or newer, Intel HD 4600 (2013) probably; Intel HD 2000-4000 (2nd/3rd gen Core) cannot run it (the game says so and ends) | at 480p (Settings: "Low") any of these |
+| Graphics | OpenGL 4.3 with glBufferStorage and texture barrier for the normal renderer | at 480p (Settings: "Low") any of these |
 | Memory | 4 GB | 4 GB |
 | System | Windows 10/11 64-bit | |
+
+The launcher lists the normal renderer's requirements. There is also an OpenGL 3.3 fallback
+for older graphics chips. It still needs testing on real old hardware. See the [player guide](docs/PLAYER_README.md).
 
 Only stand-ins on a fast PC were measured. A 4-core processor from about 2012-2014 can drop below 60 fps on
 heavy stages (Mall, Arena, Building). The safer CPU choice above is an estimate; real old PCs still need testing.
@@ -93,18 +104,15 @@ The day-to-day log, findings and next steps are in [docs/status.md](docs/status.
 
 ## Building (Windows)
 
-Player zip: extract everything into a new writable folder and open **OpenRecomp-FGC** (`Start OpenRecomp-FGC.cmd`
-at the top of the zip, or its Setup). In the launcher choose Tekken 4 > Build, pick your own USA ISO and build
-(about 2 minutes the first time). Private Python, LLVM (clang-cl, lld-link), CMake and Ninja are in the zip; you
-install nothing, and **since 0.1.4 BUILD GAME downloads nothing**: the game program comes prebuilt in the release,
-there is no Microsoft download and no licence screen, and no Visual Studio, Git or internet is needed. The old
-standalone `Tekken4.cmd` is gone from the zip. The three programs in `bin\` contain Microsoft's static C/C++ runtime;
-both Microsoft licence texts are in `LICENSES\` for that reason (see [docs/MSVC_SYSROOT.md](docs/MSVC_SYSROOT.md)).
-0.1.3 and older fetched Microsoft's build libraries after you accepted their terms.
-Nothing from the game or a BIOS ships. Release preparation and the remaining gates:
-[docs/RELEASE_PATH_B.md](docs/RELEASE_PATH_B.md).
-The maintainer's player-package entry point is `tools/make_player_zip.ps1`
-with `-Inputs`, `-Version`, `-Stage` and `-Zip`. It requires reviewed path-B payloads.
+For a manual install, extract one complete zip into a new, empty folder. Start `Tekken4.cmd` in the
+standalone folder or `Start OpenRecomp-FGC.cmd` in the bundle. Choose your USA ISO and build once.
+The first build takes a few minutes. Both files include private Python, clang-cl and lld-link.
+No Visual Studio, Git, BIOS or internet connection is needed to build. The programs in `bin\`
+use Microsoft's static C/C++ runtime. Both Microsoft licence texts are in `LICENSES\`.
+
+For maintainers, [making and checking both downloads](docs/RECOMPLAUNCHER.md) covers
+`tools/package_release.py`, the reviewed inputs and the two release checksums.
+
 If those are unavailable, `tools/make_test_zip.ps1` makes a **source test zip**:
 each tester must install the developer tools below. That fallback is not a portable player release.
 

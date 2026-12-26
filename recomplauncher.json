@@ -1,0 +1,94 @@
+{
+  "format": 1,
+  "name": "Tekken 4 Online",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your Tekken 4 USA disc image (.iso, SLUS-20328)",
+      "help": "Keep the ISO in place after setup. The game reads it while you play.",
+      "formats": [{"type": "file", "extensions": ["iso"]}],
+      "check": {"iso9660": "SLUS_203.28", "ids": ["SLUS-20328"]}
+    }
+  ],
+  "prepare": {
+    "program": ["python/python.exe"],
+    "args": ["-I", "{install}/launcher/t4_cli.py", "prepare", "--iso={input:game}"],
+    "label": "Build Tekken 4 from your disc",
+    "done": [
+      "{install}/game/disc/SLUS_203.28",
+      "{install}/game/disc/TEKKEN/DATA.BIN",
+      "{install}/deps/ps2recomp/out/runtime/ps2xRuntime/ps2EntryRunner.exe",
+      "{install}/deps/ps2recomp/out/runtime/ps2xRuntime/ps2_game.dll"
+    ]
+  },
+  "start": {
+    "program": ["python/pythonw.exe"],
+    "args": ["-I", "{install}/launcher/t4_launcher.pyw"],
+    "env": {"TEKKEN4_ISO": "{input:game}"},
+    "opens": "launcher"
+  },
+  "saves": ["{install}/save", "{install}/launcher/settings.json"],
+  "config": [{"id": "main", "format": "json", "file": [{"path": "{install}/launcher/settings.json"}], "game_path": "iso"}],
+  "settings": [
+    {
+      "id": "resolution",
+      "label": "Internal resolution",
+      "defaults": {"resolution": "auto"},
+      "choices": [
+        {"label": "Auto", "set": {"resolution": "auto"}},
+        {"label": "Low (480p, no smoothing)", "set": {"resolution": "low"}},
+        {"label": "Lowest (half size)", "set": {"resolution": "lowest"}},
+        {"label": "Native (640x448)", "set": {"resolution": "native"}},
+        {"label": "1080p", "set": {"resolution": "1080p"}},
+        {"label": "1440p", "set": {"resolution": "1440p"}},
+        {"label": "4K", "set": {"resolution": "4k"}}
+      ]
+    },
+    {
+      "id": "fullscreen",
+      "label": "Fullscreen",
+      "defaults": {"fullscreen": "false"},
+      "choices": [{"label": "Off", "set": {"fullscreen": "false"}},{"label": "On", "set": {"fullscreen": "true"}}]
+    },
+    {
+      "id": "widescreen",
+      "label": "Widescreen",
+      "defaults": {"widescreen": "false"},
+      "choices": [{"label": "4:3", "set": {"widescreen": "false"}},{"label": "16:9", "set": {"widescreen": "true"}}]
+    },
+    {
+      "id": "sound",
+      "label": "Offline sound",
+      "defaults": {"sound": "true"},
+      "choices": [{"label": "On", "set": {"sound": "true"}},{"label": "Off", "set": {"sound": "false"}}]
+    }
+  ],
+  "folders": {"logs": [{"path": "{install}/logs"}], "saves": [{"path": "{install}/save"}]},
+  "actions": [{"id": "logs", "label": "Open logs", "open": "logs"},{"id": "saves", "label": "Open saves", "open": "saves"}],
+  "exit_codes": {
+    "1": "Tekken 4 could not start. Check the logs and extract the complete release again.",
+    "2": "Check the launch options for Tekken 4.",
+    "4": "Tekken 4 needs OpenGL 3.3 or newer. Check your graphics driver.",
+    "20": "Choose your Tekken 4 USA ISO (SLUS-20328) again.",
+    "21": "The build failed. Check logs/build_game.log and run setup again.",
+    "22": "Game files are missing. Run setup again.",
+    "23": "Check the game folder and make sure you can write to it.",
+    "24": "Close the other Tekken 4 game first."
+  },
+  "system": {
+    "windows": {"version": "10", "graphics": {"opengl": "4.3"}},
+    "minimum": {
+      "os": "Windows 10 or 11 (64-bit)",
+      "cpu": "64-bit x86",
+      "gpu": "OpenGL 4.3 with glBufferStorage and texture barrier",
+      "ram": "4 GB"
+    },
+    "recommended": {
+      "cpu": "6 cores from around 2018 or 4 fast cores from around 2016",
+      "gpu": "Same as minimum at 480p (Low)",
+      "ram": "4 GB"
+    },
+    "notes": "The CPU recommendation for 60 fps in fights is an estimate."
+  }
+}
