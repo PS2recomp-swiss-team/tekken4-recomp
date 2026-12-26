@@ -1,9 +1,10 @@
-TEKKEN 4 (USA) fuer den PC - Tekken 4 0.1.6-beta
+TEKKEN 4 (USA) fuer den PC - Tekken 4 0.1.7
 ================================================
 
 Keine Spieldaten enthalten. Du brauchst dein eigenes Tekken-4-Abbild: USA, SLUS-20328, als .iso.
 
-Zwei Wege zu starten:
+Ohne OpenRecomp-FGC: Tekken4.cmd oder RecompLauncher verwenden. Die ISO nicht verschieben.
+Mit dem Paket inklusive OpenRecomp-FGC hast du zwei Moeglichkeiten:
   A. Mit OpenRecomp-FGC (der Haupt-Launcher, mit Lobby; im Zip: "Start OpenRecomp-FGC.cmd" ganz oben,
      oder OpenRecomp-FGC-Setup installieren): Tekken 4 > Bauen, deine .iso waehlen, Bauen. Dann Spielen oder Online.
   B. Mit dem kleinen Launcher in diesem Ordner: Tekken4.cmd doppelklicken.
@@ -14,7 +15,7 @@ Zwei Wege zu starten:
   Nach jedem Update einmal neu bauen. Ein Update von Hand: das neue Zip in einen neuen, leeren Ordner
   entpacken, nie ueber eine alte Version. Immer nur ein Spiel gleichzeitig.
 
-Online direkt: beide Spieler brauchen dieselbe Version (0.1.6-beta) und dasselbe Haekchen
+Online direkt: beide Spieler brauchen dieselbe Version (0.1.7) und dasselbe Haekchen
 "Start at VS character select". Nur der Host gibt UDP-Port 7400 im Router an seinen PC frei (mit einem
 gemeinsamen VPN wie Tailscale, ZeroTier oder Radmin VPN nicht noetig). Die Windows-Firewall fragt zweimal
 (Python, dann das Spiel): beide erlauben. Neu: mit zwei Spielen auf einem PC getestet, zwischen zwei PCs
@@ -37,7 +38,8 @@ das Zip schicken. Das Kampftempo steht darin.
 Hilfe: README.md und docs\ in diesem Ordner, oder im Launcher Tekken 4 > Logs sammeln und uns das Zip schicken.
 Nicht mit Bandai Namco verbunden.
 
-English: Tekken 4 0.1.6-beta. Two ways to start: OpenRecomp-FGC (Tekken 4 > Build, choose your own USA .iso,
+English: Tekken 4 0.1.7. Standalone: use Tekken4.cmd or RecompLauncher. Keep your ISO in place.
+Bundle: OpenRecomp-FGC (Tekken 4 > Build, choose your own USA .iso,
 SLUS-20328, then Play or Online), or Tekken4.cmd in this folder: the small launcher with offline play, build and
 direct online Host / Join (no server needed). The first build takes a few minutes (about 3 on a fast PC, longer on a 4-core PC) and
 downloads nothing. Updating by hand: unpack the new zip into a new, empty folder, never over an older version.

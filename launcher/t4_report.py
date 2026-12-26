@@ -66,6 +66,7 @@ def create_report(output, root=None):
     spec = importlib.util.spec_from_file_location("_t4_report_core", Path(__file__).with_name("t4core.py"))
     core = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(core)
+    core.check_output_path(output)
     performance = core.fight_performance(entries.get("logs/launcher/last_run.log", "").splitlines())
     entries["report.txt"] = scrub_text("Tekken 4 problem report\n" + core.fight_performance_sentence(performance) +
                                      "\nSelected text logs only; paths and addresses are redacted.\n" + "\n".join(notes))

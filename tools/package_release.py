@@ -1,4 +1,4 @@
-"""Stage the T4 player zip from reviewed local inputs (0.1.4: prebuilt game program, nothing to download).
+"""Stage T4 from reviewed local inputs and make its standalone and OpenRecomp-FGC release archives.
 
 The zip's T4 folder carries the game program compiled here (bin\\runtime: ps2EntryRunner.exe and its SSE2 twin, no
 game code, tools/build_release_runtime.py), the recompiler (bin\\tools\\ps2_recomp.exe), the bundled clang-cl +
@@ -44,7 +44,7 @@ TOOLS = (
     "prepare_portable_tree.py", "release_payload.py", "package_release.py", "release_toolchain.json",
     "net_play.ps1", "net_preflight.ps1", "collect_test_logs.ps1",
 )
-BAD_PARTS = {"game", "generated", "logs", "save", "saves", "bios", "keys", "screenshots", ".git", "__pycache__", "out", "sysroot-cache", "sysroot-work"}
+BAD_PARTS = {"recompdata", "game", "generated", "logs", "save", "saves", "bios", "keys", "screenshots", ".git", "__pycache__", "out", "sysroot-cache", "sysroot-work"}
 BAD_NAMES = {"data.bin", "system.cnf", "ioprp243.img", "slus_203.28", "sces_508.78", "ps2entryrunner.exe",
              "register_functions.cpp", "ps2_recompiled_functions.h", "ps2_recompiled_stubs.h", "settings.json"}
 BAD_SUFFIXES = {".iso", ".elf", ".irx", ".cso", ".chd", ".mcd", ".ps2", ".sav", ".log", ".gpr", ".rep", ".obj", ".o", ".pdb", ".ilk", ".key", ".keys", ".pem",
@@ -65,7 +65,20 @@ NOTES_NAME = re.compile(r"RELEASE_NOTES_[^/\\]+\.md")
 # config\: the two files the recompile step reads (build_game.py: ps2_recomp.exe config/ghidra_export.toml, which
 # names config/function_map.csv). The Ghidra tables and the analyzer seed are maintainer inputs only.
 CONFIG_FILES = ("ghidra_export.toml", "function_map.csv")
-LAUNCHER_FILES = ("t4core.py", "t4_launcher.pyw", "t4_report.py")
+LAUNCHER_FILES = ("t4core.py", "t4_launcher.pyw", "t4_report.py", "t4_cli.py")
+REQUIRED_NOTICES = {"ffmpeg-bundle", "zlib", "libjxl", "highway", "brotli", "libwebp", "libvpx", "openexr",
+                    "freetype", "harfbuzz", "fribidi", "libass"}
+REQUIRED_LICENSES = {"project", "python", "llvm", "ps2recomp", "ffmpeg", "microsoft-build-tools", "microsoft-windows-sdk", *FETCH}
+# Reviewed 0.1.6-beta bundle. Only reuse its launcher (0.1.9) and start files. No code from it is executed.
+BUNDLE_SHA256 = "f7d55034ce3a1e911a0b9a89d0399d79b8f73fcefcf51ea679a748b3e121e5e7"
+STANDALONE_README = b"""Tekken 4 Online for Windows x64
+
+Extract the whole folder somewhere you can write to, then run Tekken4.cmd.
+Choose your own US Tekken 4 ISO (SLUS-20328) and build once.
+Keep the ISO where it is. The game needs it every time you play.
+Also works with RecompLauncher (a launcher by another team).
+See README.md for controls, settings and support.
+"""
 # Paths left out of copied folders (globs on the path inside that folder, any case; a folder takes its files along).
 VU_SKIP = ("test_vu_lift.py", "build_fuzz.cmd", "vulift_fuzz*.cpp")             # developer tests of the VU lifter
 PS2RECOMP_SKIP = ("ps2xAnalyzer",)          # maintainer tool, never built (PS2X_BUILD_ANALYZER=OFF); SDK symbol data
@@ -100,6 +113,8 @@ def scan_name(name, size):
     prebuilt_program = len(parts) == 3 and parts[:2] == ["bin", "runtime"] and parts[2] in ("ps2entryrunner.exe", "ps2entryrunner-sse2.exe")
     if any(part in BAD_PARTS for part in checked_parts) or (parts[-1] in BAD_NAMES and not placeholder and not prebuilt_program) or p.suffix.lower() in BAD_SUFFIXES:
         raise ValueError("forbidden release path: " + name)
+    if parts[0] in PLAYER_NAMES or "openrecomp-fgc" in parts or p.suffix.lower() in {".pfx", ".p12", ".kdbx"}:
+        raise ValueError("private or non-T4 release path: " + name)
     if re.search(r"(?:slus|sces|scus|sles)[_.-]?\d{3}[_.-]?\d{2}", parts[-1]):
         raise ValueError("disc executable name: " + name)
     if re.search(r"(?:scph|ps2bios|biosdump|vu1_)[\w.-]*\.(?:bin|rom|dat)", parts[-1]):
@@ -142,6 +157,8 @@ def scan_stream(name, size, stream, reference_hashes, depth=0):
             first += block[:0x9000 - len(first)]
         if len(symbols) < 64:
             symbols.update(GAME_SYMBOL.findall(tail + block))
+        if re.search(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", tail + block):
+            raise ValueError("private key material: " + name)
         tail = block[-256:]
         if archive is not None:
             archive.write(block)
@@ -162,13 +179,18 @@ def scan_stream(name, size, stream, reference_hashes, depth=0):
         archive.seek(0)
         with zipfile.ZipFile(archive) as z:
             scan_zip(z, reference_hashes, prefix=name + "!", depth=depth + 1)
+    return h.hexdigest()
 
 
-def scan_zip(z, reference_hashes, prefix="", depth=0):
+def scan_zip(z, reference_hashes, prefix="", depth=0, wrapper=""):
     seen = set()
+    hashes = {}
     total = 0
     for member in z.infolist():
         safe_name(member.filename)
+        if not member.filename.startswith(wrapper):
+            raise ValueError("unexpected file outside the release folder: " + member.filename)
+        name = member.filename[len(wrapper):]
         key = member.filename.replace("\\", "/").casefold()
         if key in seen:
             raise ValueError("duplicate/case-colliding zip member: " + key)
@@ -181,7 +203,8 @@ def scan_zip(z, reference_hashes, prefix="", depth=0):
                 raise ValueError("archive exceeds 4 GiB scan budget")
             with z.open(member) as stream:
                 # Prefix is diagnostic only; nested members still obey the same path rules.
-                scan_stream(prefix + member.filename, member.file_size, stream, reference_hashes, depth)
+                hashes[name] = scan_stream(prefix + name, member.file_size, stream, reference_hashes, depth)
+    return hashes
 
 
 def scan_layout(names):
@@ -212,8 +235,12 @@ def scan(path):
     path = Path(path)
     if path.is_file():
         with zipfile.ZipFile(path) as z:
-            scan_layout([m.filename for m in z.infolist() if not m.is_dir()])
-            scan_zip(z, references)
+            names = [m.filename for m in z.infolist() if not m.is_dir()]
+            wrapper = next((n.partition("/")[0] + "/" for n in names if n.startswith("Tekken4-Online-v") and "/" in n), "")
+            scan_layout([n.removeprefix(wrapper) for n in names])
+            hashes = scan_zip(z, references, wrapper=wrapper)
+            if wrapper:
+                verify_sums(hashes, z.read(wrapper + "SHA256SUMS"))
     else:
         if not path.is_dir():
             raise ValueError("scan input must be an existing directory or zip: " + str(path))
@@ -367,6 +394,97 @@ def own_files(root, version):
     return result
 
 
+def verify_sums(hashes, data):
+    """Accept either CRLF or LF. Require one entry per payload file, including the two standalone additions."""
+    expected = sorted(value + "  " + name for name, value in hashes.items() if name != "SHA256SUMS")
+    if sorted(data.decode("utf-8").splitlines()) != expected:
+        raise ValueError("SHA256SUMS does not match the payload")
+
+
+def checksum_bytes(hashes):
+    return "".join(value + "  " + name + "\n" for name, value in sorted(hashes.items())).encode("utf-8")
+
+
+def write_bundle(archive, stage, payload, template, version):
+    """Use the exact reviewed launcher bytes, never any of the old T4 payload."""
+    with template.open("rb") as source:
+        if hashlib.file_digest(source, "sha256").hexdigest() != BUNDLE_SHA256:
+            raise ValueError("expected the reviewed 0.1.6-beta bundle with OpenRecomp-FGC 0.1.9")
+        with zipfile.ZipFile(source) as old, zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as out:
+            for name in old.namelist():
+                if name.startswith("OpenRecomp-FGC/") or name in ("START_HERE.txt", "START_HIER.txt", "Start OpenRecomp-FGC.cmd"):
+                    out.writestr(name, old.read(name))
+            note = old.read("BUNDLE.txt").split(b"T4 source ", 1)[0]
+            out.writestr("BUNDLE.txt", note + f"T4 release tag: v{version} (USA SLUS-20328)\n".encode("ascii"))
+            for name, path in payload.items():
+                out.write(path, "T4/" + name)
+            out.write(stage / "SHA256SUMS", "T4/SHA256SUMS")
+    # The launcher bytes are pinned separately. Check that every T4 byte is the one we scanned.
+    with zipfile.ZipFile(archive) as z:
+        hashes = {}
+        for entry in z.infolist():
+            if entry.filename.startswith("T4/"):
+                with z.open(entry) as stream:
+                    hashes[entry.filename[3:]] = hashlib.file_digest(stream, "sha256").hexdigest()
+        verify_sums(hashes, z.read("T4/SHA256SUMS"))
+
+
+def release_archives(stage, destination, template=None):
+    """Package an already reviewed and scanned T4 stage without changing it or its input lock."""
+    stage, destination = stage.resolve(), destination.resolve()
+    if destination.is_relative_to(stage):
+        raise ValueError("release output must be outside the T4 stage")
+    info = json.loads((stage / "release.json").read_text(encoding="utf-8"))
+    version = info["version"]
+    if info.get("package") != "bundle" or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[a-zA-Z0-9.]+)?", version):
+        raise ValueError("expected release.json for a versioned T4 bundle stage")
+    wrapper = f"Tekken4-Online-v{version}/"
+    standalone = destination / (wrapper[:-1] + "-Windows-x64.zip")
+    bundle = destination / f"OpenRecomp-Tekken4-v{version}.zip"
+    outputs = [bundle, standalone] if template else [standalone]
+    sums = destination / "SHA256SUMS"
+    if any(p.exists() for p in [*outputs, sums, destination / "SHA256SUMS.sig"]):
+        raise ValueError("release files must be new, before signing")
+    payload = {p.relative_to(stage).as_posix(): p for p in files(stage)}
+    receipt = payload.pop("SHA256SUMS")
+    required = {"LICENSES/" + n + ".txt" for n in REQUIRED_NOTICES | REQUIRED_LICENSES}
+    required.update("launcher/" + name for name in LAUNCHER_FILES)
+    required.update((*TOP_FILES, "README.md", "python/python.exe", "python/pythonw.exe", "tools/build_game.py",
+                     "tools/build_game.ps1", "docs/THIRD_PARTY.md", f"docs/RELEASE_NOTES_{version}.md"))
+    if missing := required - payload.keys():
+        raise ValueError("missing release files: " + ", ".join(sorted(missing)))
+    prebuilt_check(stage / "bin")
+    hashes = {name: digest(path) for name, path in payload.items()}
+    # A copied stage can otherwise pass its own checksums and fail the player's fork step.
+    marker = json.loads((stage / "source/ps2recomp/.t4-vendored.json").read_bytes())
+    patches = [{"name": p.name, "sha256": hashes["patches/" + p.name]}
+               for p in sorted((stage / "patches").glob("*.patch"))]
+    if not patches or marker.get("head") != PS2_HEAD or marker.get("patches") != patches:
+        raise ValueError("vendored source does not match the release patches")
+    verify_sums(hashes, receipt.read_bytes())
+    info["package"] = "standalone"
+    additions = {"release.json": (json.dumps(info, indent=2) + "\n").encode("utf-8"),
+                 "recomplauncher.json": (ROOT / "recomplauncher.json").read_bytes(), "README.txt": STANDALONE_README}
+    if "recomplauncher.json" in payload or "README.txt" in payload:
+        raise ValueError("standalone additions must not already exist in the T4 stage")
+    for name, data in additions.items():
+        hashes[name] = hashlib.sha256(data).hexdigest()
+    destination.mkdir(parents=True, exist_ok=True)
+    if template:
+        write_bundle(bundle, stage, payload, template, version)
+    with zipfile.ZipFile(standalone, "x", zipfile.ZIP_DEFLATED) as z:
+        for name, path in payload.items():
+            if name not in additions:
+                z.write(path, wrapper + name)
+        for name, data in additions.items():
+            z.writestr(wrapper + name, data)
+        z.writestr(wrapper + "SHA256SUMS", checksum_bytes(hashes))
+    scan(standalone)
+    with sums.open("xb") as stream:
+        stream.write(checksum_bytes({p.name: digest(p) for p in outputs}))
+    print("Release files:", *outputs, sums, sep="\n", flush=True)
+
+
 def package(a):
     lock = json.loads(a.inputs.read_text(encoding="utf-8"))
     stage = a.stage.resolve()
@@ -391,12 +509,10 @@ def package(a):
     # The notices of the libraries inside the FFmpeg bundle are ours to keep right: tools/release_notices (they replace
     # a lock entry of the same name; SDL2 is no longer shipped).
     notices = {p.stem: p for p in sorted((ROOT / "tools" / "release_notices").glob("*.txt"))}
-    required_notices = {"ffmpeg-bundle", "zlib", "libjxl", "highway", "brotli", "libwebp", "libvpx", "openexr", "freetype", "harfbuzz", "fribidi", "libass"}
-    if not required_notices.issubset(notices):
-        raise ValueError("missing tools/release_notices texts: " + ", ".join(sorted(required_notices - notices.keys())))
-    required_licenses = {"project", "python", "llvm", "ps2recomp", "ffmpeg", "microsoft-build-tools", "microsoft-windows-sdk", *FETCH}
-    if not required_licenses.issubset(licenses):
-        raise ValueError("missing licence texts: " + ", ".join(sorted(required_licenses - licenses.keys())))
+    if not REQUIRED_NOTICES.issubset(notices):
+        raise ValueError("missing tools/release_notices texts: " + ", ".join(sorted(REQUIRED_NOTICES - notices.keys())))
+    if not REQUIRED_LICENSES.issubset(licenses):
+        raise ValueError("missing licence texts: " + ", ".join(sorted(REQUIRED_LICENSES - licenses.keys())))
     pins = json.loads((ROOT / "tools" / "release_toolchain.json").read_text(encoding="utf-8"))
     for name in ("llvm", "cmake", "ninja"):
         receipt = json.loads((dirs[name] / ".t4-payload.json").read_text(encoding="utf-8"))
@@ -468,7 +584,7 @@ def package(a):
         if isinstance(value, dict):
             return {k: public(v) for k, v in value.items() if k != "path"}
         return value
-    (stage / "release.json").write_text(json.dumps({"version": a.version, "path": "C", "runtime": "prebuilt",
+    (stage / "release.json").write_text(json.dumps({"version": a.version, "package": "bundle", "path": "C", "runtime": "prebuilt",
                                                     "min_launcher": a.min_launcher, "inputs": public(lock)}, indent=2) + "\n", encoding="utf-8")
     python_self_test(stage)
     scan(stage)
@@ -483,11 +599,15 @@ def package(a):
     with checksum.open("x", encoding="ascii") as f:
         f.write(digest(archive) + "  " + archive.name + "\n")
     print("Staged, private-Python-tested, scanned folder and zip:", archive)
+    release_archives(stage, a.standalone_dir or archive.parent, a.bundle_template)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--scan-only", type=Path, help="scan a folder or zip, write nothing")
+    p.add_argument("--standalone-from", type=Path, help="reuse a checked T4 bundle stage with its SHA256SUMS")
+    p.add_argument("--standalone-dir", type=Path, help="destination for release files, defaults to the --zip folder")
+    p.add_argument("--bundle-template", type=Path, help="also make the bundle using the reviewed 0.1.6-beta zip's launcher")
     p.add_argument("--hash-tree", type=Path, help="print a local input directory digest, write nothing")
     p.add_argument("--inputs", type=Path, help="reviewed local input lock JSON")
     p.add_argument("--stage", type=Path)
@@ -502,6 +622,11 @@ def main():
         if a.scan_only:
             scan(a.scan_only)
             print("Release scan passed:", a.scan_only)
+        elif a.standalone_from:
+            if not a.standalone_dir:
+                p.error("--standalone-from requires --standalone-dir")
+            scan(a.standalone_from)
+            release_archives(a.standalone_from, a.standalone_dir, a.bundle_template)
         elif a.hash_tree:
             print(tree_digest(a.hash_tree))
         else:

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Prepare the path-B player zip from reviewed local inputs. No Git or game build.
+  Prepare T4 and Tekken4-Online-v<Version>-Windows-x64.zip from reviewed local inputs.
 .DESCRIPTION
   Uses package_release.py, including its input locks, private Python/Tk check,
   folder/zip scans and checksums. It does not fetch missing inputs or replace a
@@ -19,12 +19,20 @@
 .PARAMETER Stage
   New staging folder. Defaults to release-output/T4-<Version> in this tree.
 .PARAMETER Zip
-  New archive path. Defaults to release-output/T4-<Version>.zip in this tree.
+  Flat T4 payload path. Defaults to release-output/T4-<Version>.zip in this tree.
+.PARAMETER Sysroot
+  Reviewed Microsoft headers and libraries for the program build.
+.PARAMETER Work
+  New or empty program build folder.
+.PARAMETER ReleaseDir
+  Destination for the player zips and SHA256SUMS. Defaults to the folder containing Zip.
+.PARAMETER BundleTemplate
+  Reviewed 0.1.6-beta bundle. Include it to also make OpenRecomp-Tekken4-v<Version>.zip.
 .PARAMETER ScanOnly
   Scan an existing staged folder or zip without packaging. Cannot be combined
   with Inputs, Version, Stage or Zip.
 .EXAMPLE
-  .\tools\make_player_zip.ps1 -Inputs release-inputs\inputs.json -Version 0.1.0-beta.1
+  .\tools\make_player_zip.ps1 -Inputs release-inputs\inputs.json -Version 0.1.7 -Sysroot release-inputs\sysroot -Work build\release
 .EXAMPLE
   .\tools\make_player_zip.ps1 -ScanOnly release-output\T4-0.1.0-beta.1.zip
 #>
@@ -33,6 +41,10 @@ param(
     [string]$Version = '',
     [string]$Stage = '',
     [string]$Zip = '',
+    [string]$Sysroot = '',
+    [string]$Work = '',
+    [string]$ReleaseDir = '',
+    [string]$BundleTemplate = '',
     [string]$ScanOnly = ''
 )
 
@@ -41,16 +53,16 @@ Set-StrictMode -Version 2
 $Root = Split-Path -Parent $PSScriptRoot
 
 if ($ScanOnly) {
-    if ($Inputs -or $Version -or $Stage -or $Zip) {
+    if ($Inputs -or $Version -or $Stage -or $Zip -or $Sysroot -or $Work -or $ReleaseDir -or $BundleTemplate) {
         throw '-ScanOnly cannot be combined with packaging arguments.'
     }
     if (-not (Test-Path -LiteralPath $ScanOnly)) {
         throw "Scan target does not exist: $ScanOnly. Supply an existing staged folder or zip."
     }
 } else {
-    if (-not $Inputs -or -not $Version) {
+    if (-not $Inputs -or -not $Version -or -not $Sysroot -or -not $Work) {
         throw @'
-Path B needs -Inputs <reviewed inputs.json> and -Version <unique beta version>.
+Packaging needs -Inputs <reviewed inputs.json>, -Version <unique version>, -Sysroot <sysroot> and -Work <empty folder>.
 Prepare the payloads, hashes and licence texts in docs/RELEASE_DOWNLOADS.md first.
 No portable zip has been made. No automatic fallback or download was attempted.
 For a source test zip only: tools\make_test_zip.ps1
@@ -95,7 +107,10 @@ $Arguments = @($Prefix) + @('-I', '-B', $PackageScript)
 if ($ScanOnly) {
     $Arguments += @('--scan-only', $ScanOnly)
 } else {
-    $Arguments += @('--inputs', $Inputs, '--version', $Version, '--stage', $Stage, '--zip', $Zip)
+    $Arguments += @('--inputs', $Inputs, '--version', $Version, '--stage', $Stage, '--zip', $Zip,
+                    '--sysroot', $Sysroot, '--work', $Work)
+    if ($ReleaseDir) { $Arguments += @('--standalone-dir', $ReleaseDir) }
+    if ($BundleTemplate) { $Arguments += @('--bundle-template', $BundleTemplate) }
 }
 & $Python @Arguments
 if ($LASTEXITCODE -ne 0) {
