@@ -119,12 +119,65 @@ def desync_line(frame=None):
     return f"net_desync: The two games went out of sync{where}. Close both games and send us the logs of both PCs."
 
 
+class FightLogTail:
+    """Incremental fight-only forwarding, driven by the existing net follower thread."""
+
+    def __init__(self, run_dir, emit, skip_existing=False):
+        self.emit = emit
+        self.streams = {}
+        for name in ("stdout.txt", "stderr.txt"):
+            path = Path(run_dir) / name
+            stale = None
+            if skip_existing:
+                try:
+                    info = path.stat()
+                    stale = (info.st_size, info.st_mtime_ns)
+                except OSError:
+                    pass
+            self.streams[path] = {"offset": 0, "pending": b"", "stale": stale}
+
+    def feed(self, raw):
+        if len(raw) <= 16384 and b"[fight-perf] " in raw:
+            line = raw.decode("utf-8", errors="replace")
+            self.emit(line[line.index("[fight-perf] "):].rstrip())
+
+    def poll(self, final=False):
+        for path, state in self.streams.items():
+            try:
+                info = path.stat()
+                if state["stale"] is not None:
+                    if (info.st_size, info.st_mtime_ns) == state["stale"]:
+                        continue
+                    state.update(stale=None, offset=0, pending=b"")
+                if info.st_size < state["offset"]:
+                    state.update(offset=0, pending=b"")
+                if info.st_size == state["offset"]:
+                    if final and state["pending"]:
+                        self.feed(state["pending"])
+                        state["pending"] = b""
+                    continue
+                with path.open("rb") as stream:
+                    stream.seek(state["offset"])
+                    data = stream.read(info.st_size - state["offset"])
+            except OSError:
+                continue
+            state["offset"] += len(data)
+            parts = (state["pending"] + data).split(b"\n")
+            state["pending"] = parts.pop()
+            for raw in parts:
+                self.feed(raw)
+            if final and state["pending"]:
+                self.feed(state["pending"])
+                state["pending"] = b""
+
+
 class NetLogFollower:
     """Follows <run dir>/net.log in a daemon thread. A missing or late file never blocks; finish() stops it."""
 
     def __init__(self, path, emit=None, interval=0.25):
         self.path, self.interval = Path(path), interval
         self.emit = emit or (lambda text: print(text, flush=True))
+        self.fights = FightLogTail(self.path.parent, self.emit, skip_existing=True)
         self.printed = set()
         self.offset, self.pending = 0, b""
         self.lock = threading.Lock()
@@ -147,6 +200,9 @@ class NetLogFollower:
 
     def poll(self):
         with self.lock:
+            # Also run without net.log or a new session event. Already-written
+            # fight intervals then survive Stop killing the helper process.
+            self.fights.poll()
             try:
                 info = self.path.stat()
             except OSError:
@@ -184,6 +240,7 @@ class NetLogFollower:
             self.thread.join(timeout)
         self.poll()
         with self.lock:
+            self.fights.poll(final=True)
             if self.pending and self.stale is None:
                 self.feed(self.pending.decode("utf-8", errors="replace"))
             self.pending = b""
@@ -319,6 +376,11 @@ def run(a, root=ROOT):
     print(verdict, flush=True)
     print(f"Game exit code: {code}. Logs: {run_dir}", flush=True)
     return code
+
+
+def forward_fight_performance(run_dir, emit=print):
+    """Read a closed run once; live runs reuse NetLogFollower's per-file offsets."""
+    FightLogTail(run_dir, lambda line: emit(line, flush=True)).poll(final=True)
 
 
 def main(argv=None):

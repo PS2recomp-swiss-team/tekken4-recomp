@@ -8,6 +8,7 @@ import ctypes
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -23,6 +24,7 @@ SETTINGS_PATH = os.path.join(HERE, "settings.json")
 LOG_DIR = os.path.join(ROOT, "logs")
 LAUNCHER_LOG_DIR = os.path.join(LOG_DIR, "launcher")
 LAST_RUN_LOG = os.path.join(LAUNCHER_LOG_DIR, "last_run.log")
+PREVIOUS_RUN_LOG = os.path.join(LAUNCHER_LOG_DIR, "previous_run.log")
 BUILD_LOG = os.path.join(LOG_DIR, "build_game.log")
 BUILD_STATE = os.path.join(LOG_DIR, "build_game_state.json")
 RUN_LOCK = os.path.join(LOG_DIR, "run.lock")
@@ -894,6 +896,89 @@ def tail_lines(path, n=25):
         return []
 
 
+def fight_performance(lines):
+    """Summarize disjoint [fight-perf] windows, never boot/menu or net session averages.
+
+    An end record covers only the tail after the last interval. Incomplete or older logs
+    without these records return None rather than claiming a speed from startup timing.
+    """
+    seconds, frames = 0.0, 0
+    limits = {}
+    windows, slow_seconds = 0, 0.0
+    for line in lines:
+        if len(line) > 16384 or "[fight-perf] " not in line:
+            continue
+        fields = dict(re.findall(r"\b([a-z][a-z0-9_]*)=([^\s|]+)", line.split("[fight-perf] ", 1)[1]))
+        try:
+            if fields.get("event") not in ("interval", "end"):
+                continue
+            elapsed = float(fields["seconds"])
+            count = int(fields["frames"])
+            values = {key: float(fields[key]) for key in
+                      ("game_fps", "game_speed", "present_fps", "over20_pct", "over33_pct", "max_ms")}
+            if not math.isfinite(elapsed) or elapsed < 0.000001 or count <= 0 or count > 1000000000:
+                continue
+            if any(not math.isfinite(value) or value < 0 for value in values.values()):
+                continue
+            if values["over33_pct"] > values["over20_pct"] or values["over20_pct"] > 100:
+                continue
+            rate = count / elapsed
+            if not math.isfinite(rate) or rate <= 0 or rate > 1000 or not math.isfinite(seconds + elapsed):
+                continue
+        except (KeyError, ValueError, OverflowError):
+            continue
+        seconds += elapsed
+        frames += count
+        windows += 1
+        limit = fields.get("limit", "unknown")
+        if rate < 59.94 * 0.97:
+            slow_seconds += elapsed
+            if limit in ("EE", "VU1", "GS", "GL"):
+                limits[limit] = limits.get(limit, 0.0) + elapsed
+    if not windows:
+        return None
+    speed = frames / seconds / 59.94 * 100
+    limit = "none" if speed >= 97 else "unknown"
+    if limit == "unknown" and slow_seconds:
+        cpu_seconds = sum(limits.get(part, 0.0) for part in ("EE", "VU1", "GS"))
+        if cpu_seconds >= slow_seconds * 0.6:
+            limit = max(("EE", "VU1", "GS"), key=lambda part: limits.get(part, 0.0))
+        elif limits.get("GL", 0.0) >= slow_seconds * 0.6:
+            limit = "GL"
+    return {"seconds": seconds, "frames": frames, "game_speed": round(speed), "windows": windows, "limit": limit}
+
+
+def fight_performance_log(path=None):
+    """Read the last run's fight windows; missing/unreadable logs have no measurement."""
+    try:
+        with open(path or LAST_RUN_LOG, "r", encoding="utf-8", errors="replace") as source:
+            return fight_performance(source)
+    except OSError:
+        return None
+
+
+def fight_performance_sentence(performance):
+    """One plain sentence, keeping unmeasured runs and unclear limits honest."""
+    if not performance:
+        return "Fight speed was not recorded in this run."
+    speed = performance["game_speed"]
+    limit = performance.get("limit")
+    if limit in ("EE", "VU1", "GS"):
+        return "Fights ran at %d %% speed; processor work was the likely limit." % speed
+    if limit == "GL":
+        return "Fights ran at %d %% speed; graphics rendering was the likely limit." % speed
+    if limit == "unknown":
+        return "Fights ran at %d %% speed; no local performance limit was clear." % speed
+    return "Fights ran at %d %% speed." % speed
+
+
+def open_run_log():
+    """Keep one previous normal run, for a report made after trying again."""
+    if os.path.isfile(LAST_RUN_LOG):
+        os.replace(LAST_RUN_LOG, os.path.join(os.path.dirname(LAST_RUN_LOG), "previous_run.log"))
+    return open(LAST_RUN_LOG, "wb")
+
+
 class GameRun:
     """One start of the game: process, log file, exit handling. wait() runs in a thread of the caller."""
 
@@ -908,7 +993,7 @@ class GameRun:
         os.makedirs(SAVE_DIR, exist_ok=True)
         os.makedirs(LAUNCHER_LOG_DIR, exist_ok=True)
         env = game_env(self.s, self.exe)
-        self.log = open(LAST_RUN_LOG, "wb")
+        self.log = open_run_log()
         head = ("T4 launcher start %s\nexe: %s (%s)\ncwd: %s\nargs: %s\nres %s sound %s debug %s iso %s\n----\n"
                 % (time.strftime("%Y-%m-%d %H:%M:%S"), self.exe, self.exe_why, SAVE_DIR, GAME_ELF,
                    env["TEKKEN4_INTERNAL_RES"], env["TEKKEN4_SOUND"], env["PS2X_DEBUG_PANEL"],
@@ -940,8 +1025,10 @@ class GameRun:
             note = "closed normally"
         else:
             note = "ended with error code 0x%08X" % code32
+        performance = fight_performance_log(LAST_RUN_LOG)
         return {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": round(secs, 1), "exit": code32,
-                "ok": not crashed, "log": LAST_RUN_LOG, "note": note}
+                "ok": not crashed, "log": LAST_RUN_LOG, "note": note,
+                "fight_performance": performance, "fight_summary": fight_performance_sentence(performance)}
 
 
 DEFAULT_ONLINE_PORT = 7400
@@ -1162,7 +1249,7 @@ class OnlineRun(GameRun):
 
     def start(self):
         os.makedirs(LAUNCHER_LOG_DIR, exist_ok=True)
-        self.log = open(LAST_RUN_LOG, "wb")
+        self.log = open_run_log()
         self.started = time.time()
         try:
             self.proc = subprocess.Popen(self.command, cwd=ROOT, env=game_env(self.s, self.exe),

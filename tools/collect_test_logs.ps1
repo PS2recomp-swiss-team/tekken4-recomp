@@ -1,5 +1,5 @@
 # Collect diagnostic text only. Never copy a run directory: it can contain memory cards and pictures.
-# Run after closing the game: powershell -File tools\collect_test_logs.ps1
+# Run after closing the game: powershell -ExecutionPolicy Bypass -File tools\collect_test_logs.ps1
 param([string]$RunDir = "", [string]$OutputDirectory = "")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -13,17 +13,18 @@ function Assert-NoLinks([string]$Path) {
         $item = $item.Parent
     }
 }
-function Convert-SafeLogLine([string]$Line, [bool]$TransportLog = $false) {
+function Convert-SafeLogLine([string]$Line, [bool]$TransportLog = $false, [bool]$LauncherLog = $false) {
     # Only netplay records, even when stdout/stderr also contain game or filesystem messages.
     if ($Line.Length -gt 16384 -or $Line -match '[\x00-\x08\x0B\x0C\x0E-\x1F]') { return $null }
-    if ($Line -notmatch '^\s*(?:NET[A-Z]*\b|\[t4net\]\s)' -and
+    if (-not $LauncherLog -and $Line -notmatch '^\s*(?:NET[A-Z]*\b|\[t4net\]\s|\[fight-perf\]\s)' -and
         -not ($TransportLog -and $Line -match '^\[\s*\d+\.\d+\]\s')) { return $null }
     if ($Line -match '(?i)PRIVATE KEY|\b(?:password|secret|token|api[_-]?key|access[_-]?token|authorization)\b\s*[:=]') { return '[diagnostic record omitted: credential-like content]' }
-    $Line = $Line -replace '(?i)(?:\b[a-z]:[\\/]|\\\\)[^\s"<>|]*', '[path]'
-    $Line = $Line -replace '(?i)/(?:home|users)/[^\s"<>|]*', '[path]'
+    $Line = $Line -replace '(?i)(?:\b[a-z]:[\\/]|\\\\)[^"<>|]*', '[path]'
+    $Line = $Line -replace '(?i)/(?:home|users)/[^"<>|]*', '[path]'
     $Line = $Line -replace '(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?![\w.])', '[address]'
     $Line = $Line -replace '(?i)\b(?:https?|wss?|udp|tcp)://[^\s"<>]*', '[endpoint]'
     $Line = $Line -replace '(?i)(?<![\w:])(?:[0-9a-f]{0,4}:){2,}[0-9a-f:.%]+', '[address]'
+    $Line = $Line -replace '(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b', '[email]'
     return $Line
 }
 function Get-SafeIdentity($Value) {
@@ -45,8 +46,7 @@ function Read-SmallJson([string]$Path) {
     return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json)
 }
 
-Assert-NoLinks $RunDir
-if (-not (Test-Path -LiteralPath $RunDir -PathType Container)) { throw "No netplay run directory. Run the online test first, or use -RunDir <run folder>." }
+if (Test-Path -LiteralPath $RunDir) { Assert-NoLinks $RunDir }
 $entries = [ordered]@{}
 $notes = New-Object 'System.Collections.Generic.List[string]'
 $encoding = New-Object System.Text.UTF8Encoding($false, $true)
@@ -64,7 +64,7 @@ function Add-JsonEntry([string]$Name, $Value) { Add-TextEntry $Name ($Value | Co
 
 # Walk explicitly so directory junctions cannot hide game folders outside the selected log tree.
 $pending = New-Object 'System.Collections.Generic.Queue[string]'
-$pending.Enqueue([IO.Path]::GetFullPath($RunDir))
+if (Test-Path -LiteralPath $RunDir -PathType Container) { $pending.Enqueue([IO.Path]::GetFullPath($RunDir)) }
 while ($pending.Count -gt 0) {
     $dir = $pending.Dequeue()
     Assert-NoLinks $dir
@@ -131,8 +131,28 @@ while ($pending.Count -gt 0) {
         finally { if ($reader) { $reader.Dispose() } }
     }
 }
-if ($sourceCount -eq 0) { throw "No netplay records or valid build identity found. Select the test's run directory with -RunDir." }
-if ($summaryCount -eq 0) { $notes.Add('No NETSUMMARY found. The game may have failed before play or not closed cleanly; send this zip anyway.') }
+# Offline runs have no logs/net tree. Retain their normal logs with exactly the
+# same path/address/credential scrubbing as the online diagnostic files.
+foreach ($name in @('last_run.log', 'previous_run.log')) {
+    $path = Join-Path $root "logs\launcher\$name"
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+    Assert-NoLinks $path
+    if ((Get-Item -LiteralPath $path).Length -gt 64MB) { $notes.Add("logs/launcher/$name omitted: exceeds 64 MiB."); continue }
+    $reader = $null
+    try {
+        $reader = New-Object IO.StreamReader($path, $encoding, $true)
+        $text = New-Object Text.StringBuilder
+        while ($null -ne ($line = $reader.ReadLine())) {
+            $safeLine = Convert-SafeLogLine $line $false $true
+            if ($null -ne $safeLine) { [void]$text.AppendLine($safeLine) }
+        }
+        Add-TextEntry "logs/launcher/$name" $text.ToString()
+        $sourceCount++
+    } catch { $notes.Add("logs/launcher/$name omitted: unreadable diagnostic text.") }
+    finally { if ($reader) { $reader.Dispose() } }
+}
+if ($sourceCount -eq 0) { throw "No launcher logs, netplay records or valid build identity found. Run a game first, or select its run directory with -RunDir." }
+if ($runCount -gt 0 -and $summaryCount -eq 0) { $notes.Add('No NETSUMMARY found. The game may have failed before play or not closed cleanly; send this zip anyway.') }
 
 # No machine name, user name, network adapters, addresses, serial numbers or environment dump.
 $facts = [ordered]@{ collected_utc = [DateTime]::UtcNow.ToString('o'); powershell = $PSVersionTable.PSVersion.ToString();
@@ -144,7 +164,7 @@ try {
     $facts.memory_kib = (Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize
 } catch { $notes.Add('Some hardware facts unavailable; remaining facts and logs are included.') }
 Add-JsonEntry 'pc_facts.json' $facts
-Add-TextEntry 'collection.txt' (@("Tekken 4 online test diagnostics", "Source groups: $runCount", "NETSUMMARY records: $summaryCount",
+Add-TextEntry 'collection.txt' (@("Tekken 4 game diagnostics", "Source groups: $runCount", "NETSUMMARY records: $summaryCount",
     'Only selected diagnostic records and validated metadata included. Paths and network addresses are redacted.',
     'Raw stdout/stderr, memory cards, game data and pictures are never copied.') + @($notes) -join "`r`n")
 

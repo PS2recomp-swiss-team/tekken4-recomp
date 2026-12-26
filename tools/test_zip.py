@@ -21,6 +21,7 @@ SOURCE_DIRS = ("config", "runtime", "patches")
 ROOT_FILES = (
     "LICENSE", "TEST_ONLINE_DE.txt", "docs/THIRD_PARTY.md", "Tekken4.cmd",
     "launcher/t4_launcher.pyw", "launcher/t4core.py", "launcher/COPIED_FROM_T5DR.txt",
+    "launcher/t4_report.py",
     "docs/PYTHON_PLAYER_PATHS.md",
 )
 # Folders inside SOURCE_DIRS that the US build never reads, left out by exact path (nothing else is filtered).

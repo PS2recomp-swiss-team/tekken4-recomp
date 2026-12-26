@@ -42,8 +42,10 @@ page can use a Tekken 4 lobby server where one is set up).
   `TEKKEN4_WS_CULL=0` switches that off). Online both PCs keep the game's 4:3 culling, so a 16:9 and a 4:3 player
   can play together, and objects at the sides can still appear late.
 * **Glass and reflections flickering** was reported; we could not reproduce it yet.
-* **No minimum PC for 60 fps online yet.** Which processor holds 60 fps online has not been measured. A stand-in
-  for a 2-core PC from 2012 ran fights at about 50-55 fps.
+* **No measured minimum PC for 60 fps in fights.** Only stand-ins on a fast PC were measured, not real old PCs.
+  A 2-core stand-in ran fights at about 50-55 fps online. A 4-core processor from about 2012-2014 can drop below
+  60 fps on heavy stages (Mall, Arena, Building). **Estimate for a safer choice:** 6 cores from about 2018, or
+  4 cores from about 2016 with a high clock.
 * **2-core processors:** the game now places its two busiest threads on their own cores
   (`TEKKEN4_THREAD_PLACE=0` switches it off). Smoother on a 2-core test setup; not yet tried on a real old PC.
 * **OpenGL 3.3 on old graphics chips:** new, not yet run on a real old graphics chip: please report. Its speed there

@@ -201,7 +201,7 @@ def fake_repo(root, version=VERSION, leave_out=()):
 SHIPPED_OWN = sorted([
     "LICENSE", "START_HIER.txt", "Tekken4.cmd", "README.md",
     "docs/KNOWN_ISSUES.md", "docs/THIRD_PARTY.md", "docs/LINUX_STEAM_DECK.md", f"docs/RELEASE_NOTES_{VERSION}.md",
-    "config/ghidra_export.toml", "config/function_map.csv", "launcher/t4core.py", "launcher/t4_launcher.pyw",
+    "config/ghidra_export.toml", "config/function_map.csv", "launcher/t4core.py", "launcher/t4_launcher.pyw", "launcher/t4_report.py",
     *("tools/" + n for n in pr.TOOLS), "patches/01-first.patch", "patches/99l-gl33.patch",
     "runtime/tekken4_net.cpp", "runtime/tekken4_net.h", "tools/vu/vu_lift.py", "tools/vu/vu_isa.py",
     "tools/gamedll/ps2_runtime_exports.def", "tools/gamedll/include/t4_game_dll.h"])
@@ -215,7 +215,7 @@ class StageLists(unittest.TestCase):
         self.assertEqual(pr.PLAYER_README, "docs/PLAYER_README.md")
         self.assertEqual(pr.DOCS_FILES, ("KNOWN_ISSUES.md", "THIRD_PARTY.md", "LINUX_STEAM_DECK.md"))
         self.assertEqual(pr.CONFIG_FILES, ("ghidra_export.toml", "function_map.csv"))
-        self.assertEqual(pr.LAUNCHER_FILES, ("t4core.py", "t4_launcher.pyw"))
+        self.assertEqual(pr.LAUNCHER_FILES, ("t4core.py", "t4_launcher.pyw", "t4_report.py"))
         self.assertEqual(pr.VU_SKIP, ("test_vu_lift.py", "build_fuzz.cmd", "vulift_fuzz*.cpp"))
         self.assertEqual(pr.PS2RECOMP_SKIP, ("ps2xAnalyzer",))
         self.assertEqual(pr.PYTHON_SKIP, ("Lib/turtledemo", "Lib/pydoc_data", "Lib/lib2to3", "tcl/tk8.6/demos",

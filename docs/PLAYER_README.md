@@ -13,8 +13,9 @@ This is a beta: for players who want the new things early and tell us what break
 - Windows 10 or 11, 64-bit, 4 GB of memory. The first build needs about 3.5 GB of free space on the drive of this
   folder.
 - A graphics card with OpenGL 3.3 or newer.
-- For a steady 60 fps in fights: a 4-core processor from about 2012 or newer. 2 cores run the game but can drop
-  below 60.
+- Speed was measured with stand-ins on a fast PC. A 4-core processor from about 2012-2014 can drop below 60 fps
+  on heavy stages (Mall, Arena, Building). **Estimate for a safer choice:** 6 cores from about 2018, or 4 cores
+  from about 2016 with a high clock. This is not a measured minimum for real old PCs.
 
 Everything else is in this folder: Python and the compiler (clang-cl, lld-link). You install nothing, and the
 build downloads nothing.
@@ -98,10 +99,17 @@ OpenGL 3.3 (Intel HD 2000 / 3000) the game says it cannot draw on this PC and en
 
 - `logs\launcher\last_run.log`: the last game or online session started from the small launcher (the Open last log
   and Open session log buttons).
+- `logs\launcher\previous_run.log`: the run before that, kept when you start again.
 - `logs\net\play_host_...` and `logs\net\play_join_...`: one folder per online game (`net.log`, `rb_frames.log`).
 - `logs\build_game.log`: the last build.
-- `powershell -File tools\collect_test_logs.ps1` (after closing the game) collects the online logs as plain text into
-  `test-results\`. In OpenRecomp-FGC: Tekken 4 > Collect logs.
+- `powershell -ExecutionPolicy Bypass -File tools\collect_test_logs.ps1` (in this folder, after closing the game)
+  collects the logs as plain text into `test-results\`. In OpenRecomp-FGC: Tekken 4 > Collect logs.
+
+Fight speed is recorded automatically about every 30 seconds and at fight end. After the game closes, the small
+launcher gives a short result: 87 % speed means the fight ran slower than full speed (59.94 game frames a second).
+The likely limit is a hint from CPU thread counters; it is not a measurement of GPU use. To report a problem,
+press **Save problem report** in **Play offline**. Its zip includes both launcher logs where present, with common
+private paths and addresses removed.
 
 Send them with a line on what you were doing. Never send your disc image, the `game` folder or save files.
 

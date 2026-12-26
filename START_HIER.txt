@@ -28,6 +28,12 @@ Was in diesem Ordner liegt:
   source\     der Quellcode von PS2Recomp, tools\ runtime\ patches\ config\ unser Quellcode (GPL-3)
   game\, generated\, deps\, build\, logs\  entstehen beim Bauen auf deinem PC (nie im Zip)
 
+Tempo: gemessen wurde nur mit nachgestellten schwachen PCs auf einem schnellen PC, nicht auf echten alten PCs.
+Ein 4-Kern-Prozessor von etwa 2012-2014 kann auf schweren Stages (Mall, Arena, Building) unter 60 fps fallen.
+Sicherer (geschaetzt, kein gemessenes Minimum): 6 Kerne ab etwa 2018 oder 4 Kerne ab etwa 2016 mit hohem Takt.
+Laeuft ein Kampf zu langsam: im kleinen Launcher unter "Play offline" auf "Save problem report" klicken und uns
+das Zip schicken. Das Kampftempo steht darin.
+
 Hilfe: README.md und docs\ in diesem Ordner, oder im Launcher Tekken 4 > Logs sammeln und uns das Zip schicken.
 Nicht mit Bandai Namco verbunden.
 
@@ -38,4 +44,7 @@ downloads nothing. Updating by hand: unpack the new zip into a new, empty folder
 Direct online: same version and the same "Start at VS character select" box on both PCs; only the host forwards
 UDP port 7400 (not needed with a shared VPN); allow Python and the game in Windows Firewall. New: tested with two
 games on one PC. Between two PCs it is not proven yet: tell us how it goes. Step by step: README.md.
+PC speed: only stand-ins on a fast PC were measured, not real old PCs. A 4-core processor from about 2012-2014
+can drop below 60 fps on heavy stages (Mall, Arena, Building). Estimate for a safer choice: 6 cores from about 2018,
+or 4 cores from about 2016 with a high clock. This is not a measured minimum.
 Not affiliated with Bandai Namco.

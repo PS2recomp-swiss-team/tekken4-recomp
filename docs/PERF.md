@@ -3,6 +3,36 @@
 Status 2026-10-29. Goal: every fight on every stage at a stable 60 fps with headroom, because rollback re-simulates
 frames on top of the live frame (docs/ROLLBACK_PHASE2.md, docs/ROLLBACK_PHASE3.md).
 
+These are measurements on development PCs and slower-PC stand-ins, not a measured minimum for real old PCs.
+A 4-core processor from about 2012-2014 can drop below 60 fps on heavy stages (Mall, Arena, Building).
+Estimate for a safer choice: 6 cores from about 2018, or 4 cores from about 2016 with a high clock.
+
+## Normal fight logs (0.1.7)
+
+`[fight-perf]` needs no environment variable. It writes separate windows about every 30 seconds and an end record
+for the remainder, with live game fps, speed against 59.94 fps, presented pictures per second (including repeats),
+the share of frame intervals over 20/33 ms, and the longest interval. Rollback replays are not extra live frames.
+The last fight snapshot excludes later loading/cleanup time. An empty remainder is only an `empty_tail=1` marker.
+The old main-loop rate is labelled "since startup" and includes menus/loading.
+
+The game thread only snapshots counters and pushes a fixed-size record to a bounded queue. A background writer
+formats the text and calls stdout/file output and flush; the game thread never waits for that I/O. If the queue
+fills, it drops records and the writer reports the loss. This bounds queue memory, not file output latency.
+Normal shutdown drains the queue after the game thread has joined.
+
+`limit_source=thread_cycles` means a coarse comparison of CPU thread cycles for EE, VU1, GS and GL. It identifies
+a likely busy local component, not GPU hardware use or a proven cause. Near full speed (at least 97 %) is `none`;
+similar costs are `mixed`. Slow online windows are `unknown`, because a peer/network wait cannot be diagnosed by
+local cycles. Existing session statistics are kept separately. The stage is known only for the VS selection;
+other modes use an unknown stage. Combat object/rule checks and a movie guard exclude Story prologues; Story also
+waits for an advancing round timer. Other modes can use an infinite timer.
+
+The small launcher summarizes recorded fight windows after play and keeps `last_run.log` plus one `previous_run.log`.
+Its **Save problem report** includes these logs with the same privacy scrubbing as the other report text.
+Field meanings and reporting steps: [FIGHT_SPEED_LOG.md](FIGHT_SPEED_LOG.md).
+
+## Historical measurements
+
 **Result: 9 of 10 stages at a steady 60 fps (were 2 of 10); the worst, Arena, 30 -> 60 fps; Building 49 -> 57.**
 The GL thread went from 10-28 ms to 7-11 ms per frame, the game (EE) thread from 13.5-32 ms to 11-17.6 ms. Game
 results unchanged: rollback self-test 0 mismatches (sound off and on), live-frame state hashes identical with the
@@ -67,7 +97,7 @@ and registers, scheduler, device and GS privileged registers): 6,005 / 6,071 / 6
 | AVX / AVX2 / FMA / BMI | **none required**: the exe's AVX/AVX2/BMI/POPCNT code is all MSVC runtime-dispatched (STL vector algorithms, auto-vectorized loops behind `__isa_available` checks); the few "AVX" hits inside recompiled functions are jump tables read as code | `/arch:AVX2` exists only in `ReleaseMode.cmake` for CMAKE_BUILD_TYPE=Release, which no T4 build uses (RelWithDebInfo) | checked by disassembling both exes with their PDBs (D:\t4perf\isa_count.py) |
 | GPU API | an **OpenGL 4.6** core context was requested; the renderer uses GL 4.3-4.5 functions (glBufferStorage, glClearBufferData, glTextureBarrier; a compute shader only for a frame-hash diagnostic); shaders `#version 430` with GLSL 3.30-level features | | asks 4.6, 4.5, 4.4, then 4.3 (`[gs-gl]` logs the version); minimum now **OpenGL 4.3 + ARB_buffer_storage + texture barrier**: NVIDIA GeForce GTX 400 (2010)+, AMD Radeon HD 5000/6000 with their last drivers (GL 4.4) or HD 7000 (2012)+, Intel HD 4600 (Haswell, 2013, GL 4.3) maybe, Intel HD 2000-4000 (2nd/3rd gen Core iGPU, GL 3.1-4.0) **no** |
 | RAM | see "Pairs" (working set of one game) | | |
-| cores | 2 run, 4 needed for 60 in fights today (above) | | |
+| cores | stand-ins only; core count alone does not establish a minimum for 60 fps in fights | | |
 
 SSE2 baseline cost: EE Mcycles +0.5 % (all LPs) / +5 % (2c/4t), VU1 worker +8-9 % (`blab_*`): small, so it is used
 only where it is needed. Same game state: measure-mode full state hash 6,115 of 6,115 frames identical to the

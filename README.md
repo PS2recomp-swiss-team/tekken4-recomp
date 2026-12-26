@@ -35,15 +35,21 @@ What today's build needs (checked in the code and the built program, 2026-11-04;
 stand-ins for slower ones, not yet on real old hardware -- [docs/PERF.md](docs/PERF.md) "Old PCs";
 the 2-core / 4 GB "toaster" stand-in of 2026-11-10: [docs/TOASTER.md](docs/TOASTER.md)):
 
-| | minimum | for a steady 60 fps in fights |
+| | minimum | safer choice for 60 fps in fights (estimate) |
 |---|---|---|
-| Processor | any 64-bit x86 CPU. BUILD GAME makes an SSE2-only program on a CPU without SSSE3/SSE4.1 (AMD Phenom II / Athlon II, first Core 2), same results online | 4 cores / 4 threads of about 2012 or newer; 2 cores run the game but drop below 60 in fights |
+| Processor | any 64-bit x86 CPU. BUILD GAME makes an SSE2-only program on a CPU without SSSE3/SSE4.1 (AMD Phenom II / Athlon II, first Core 2), same results online | **Estimate, not a measured minimum:** 6 cores from about 2018, or 4 cores from about 2016 with a high clock |
 | Graphics | OpenGL 4.3 with glBufferStorage and texture barrier: GeForce GTX 400 (2010) or newer, Radeon HD 5000/6000 (last drivers) or HD 7000 (2012) or newer, Intel HD 4600 (2013) probably; Intel HD 2000-4000 (2nd/3rd gen Core) cannot run it (the game says so and ends) | at 480p (Settings: "Low") any of these |
 | Memory | 4 GB | 4 GB |
 | System | Windows 10/11 64-bit | |
 
+Only stand-ins on a fast PC were measured. A 4-core processor from about 2012-2014 can drop below 60 fps on
+heavy stages (Mall, Arena, Building). The safer CPU choice above is an estimate; real old PCs still need testing.
+
 No AVX, AVX2 or FMA is needed. On a weak PC choose Internal resolution "Low: 480p native, no smoothing" (Tekken 4's
 own launcher picks it on PCs with at most 4 logical processors; in OpenRecomp-FGC choose Low yourself).
+
+Normal logs now record fight speed every 30 seconds and at fight end. The small launcher shows a short result
+after play and can save a problem report. See [fight speed logs](docs/FIGHT_SPEED_LOG.md).
 
 Recorded developer-build results for SLUS-20328, 2026-10-29/30. These are
 historical reports; their logs and game data are absent from this review copy:

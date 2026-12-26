@@ -65,7 +65,7 @@ NOTES_NAME = re.compile(r"RELEASE_NOTES_[^/\\]+\.md")
 # config\: the two files the recompile step reads (build_game.py: ps2_recomp.exe config/ghidra_export.toml, which
 # names config/function_map.csv). The Ghidra tables and the analyzer seed are maintainer inputs only.
 CONFIG_FILES = ("ghidra_export.toml", "function_map.csv")
-LAUNCHER_FILES = ("t4core.py", "t4_launcher.pyw")
+LAUNCHER_FILES = ("t4core.py", "t4_launcher.pyw", "t4_report.py")
 # Paths left out of copied folders (globs on the path inside that folder, any case; a folder takes its files along).
 VU_SKIP = ("test_vu_lift.py", "build_fuzz.cmd", "vulift_fuzz*.cpp")             # developer tests of the VU lifter
 PS2RECOMP_SKIP = ("ps2xAnalyzer",)          # maintainer tool, never built (PS2X_BUILD_ANALYZER=OFF); SDK symbol data

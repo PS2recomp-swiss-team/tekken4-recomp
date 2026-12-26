@@ -1,0 +1,229 @@
+From: t5dr <t5dr@local>
+Subject: [PATCH] Quiet fight speed in every normal log
+
+Host diagnostics only. Reuse thread cycle counters at live fight frame boundaries;
+no per-draw timers and no optional detailed statistics enabled.
+
+diff --git a/ps2xRuntime/include/runtime/ps2_perf_stats.h b/ps2xRuntime/include/runtime/ps2_perf_stats.h
+--- a/ps2xRuntime/include/runtime/ps2_perf_stats.h
++++ b/ps2xRuntime/include/runtime/ps2_perf_stats.h
+@@ -29,6 +29,13 @@
+         return 0;
+ #endif
+     }
++
++
++    // Quiet, always-on fight diagnostics. Only frame boundaries and cold thread registration;
++    // optional PS2X_PERF_STATS per-draw instrumentation remains off by default.
++    enum FightThread { FightEe, FightVu1, FightGs, FightGl };
++    void registerFightThread(FightThread kind) noexcept;
++    void noteFightFrame(bool fighting, int stage, const char *mode) noexcept;
+ 
+     bool enabled() noexcept;
+     bool frameTrace() noexcept;
+diff --git a/ps2xRuntime/src/lib/ps2_perf_stats.cpp b/ps2xRuntime/src/lib/ps2_perf_stats.cpp
+--- a/ps2xRuntime/src/lib/ps2_perf_stats.cpp
++++ b/ps2xRuntime/src/lib/ps2_perf_stats.cpp
+@@ -11,10 +11,136 @@
+ #include <string>
+ #include <thread>
+ #include <vector>
++#include "../runner/tekken4_fight_perf.h"
++
++#ifdef _WIN32
++#define NOMINMAX
++#define WIN32_LEAN_AND_MEAN
++#define NOGDI
++#define NOUSER
++#include <windows.h>
++#endif
+ 
+ namespace ps2_perf_stats
+ {
+     Counters g_counters;
++
++    namespace
++    {
++        tekken4_fight_perf::Tracker g_fight;
++        std::atomic<uint64_t> g_fightPresents{0};
++        std::mutex g_fightRegistrationMutex; // cold registration/cleanup only; never the live sampler
++        std::array<std::atomic<void *>, 4> g_fightThreads{};
++        std::array<void *, 64> g_fightOwnedThreads{};
++        size_t g_fightOwnedCount = 0;
++        tekken4_fight_perf::ReportQueue<> g_fightReports;
++        std::thread g_fightWriter;
++        std::once_flag g_fightWriterStart, g_fightWriterStop;
++
++        tekken4_fight_perf::Counters takeFightCounters()
++        {
++            tekken4_fight_perf::Counters result;
++            result.presents = g_fightPresents.load(std::memory_order_relaxed);
++#ifdef _WIN32
++            for (size_t i = 0; i < 4; ++i)
++            {
++                unsigned long long cycles = 0;
++                void *handle = g_fightThreads[i].load(std::memory_order_acquire);
++                if (handle && QueryThreadCycleTime(handle, &cycles))
++                    result.cycles[i] = cycles;
++            }
++#endif
++            return result;
++        }
++        const char *fightStage(int stage)
++        {
++            constexpr const char *names[] = {"Airport", "Building", "Mall", "Jungle", "Shinjuku", "Beach",
++                "Laboratory", "Parking_Area", "Underground", "Arena"};
++            if (stage >= 0 && stage < 10) return names[stage];
++            return stage == 16 ? "Hon-Maru" : "unknown";
++        }
++        void emitFight(const char *event, const tekken4_fight_perf::Window &w,
++                       const tekken4_fight_perf::Counters &end)
++        {
++            if (!w.frames)
++            {
++                std::printf("[fight-perf] event=%s fight=%llu seconds=0 frames=0 stage=%s mode=%s empty_tail=1\n",
++                    event, static_cast<unsigned long long>(w.fight), fightStage(w.stage), w.mode);
++                std::fflush(stdout);
++                return;
++            }
++            const double n = static_cast<double>(w.frames);
++            double cycles[4]{};
++            for (size_t i = 0; i < 4; ++i)
++                cycles[i] = n && end.cycles[i] >= w.begin.cycles[i] ?
++                    (end.cycles[i] - w.begin.cycles[i]) / (n * 1e6) : 0;
++            // CPU cycles identify the busiest component, not GPU usage; similar costs stay "mixed".
++            std::printf("[fight-perf] event=%s fight=%llu seconds=%.3f frames=%llu game_fps=%.2f game_speed=%.0f "
++                "present_fps=%.2f over20_pct=%.2f over33_pct=%.2f max_ms=%.2f stage=%s mode=%s limit=%s "
++                "ee_mcyc=%.3f vu1_mcyc=%.3f gs_mcyc=%.3f gl_mcyc=%.3f limit_source=thread_cycles | game speed %.0f %%\n",
++                event, static_cast<unsigned long long>(w.fight), w.seconds(), static_cast<unsigned long long>(w.frames),
++                w.fps(), w.speed(), w.presentFps(end), n ? 100.0 * w.over20 / n : 0,
++                n ? 100.0 * w.over33 / n : 0, w.maxNs / 1e6, fightStage(w.stage), w.mode, w.limit(end),
++                cycles[0], cycles[1], cycles[2], cycles[3], w.speed());
++            std::fflush(stdout);
++        }
++        void enqueueFight(const char *event, const tekken4_fight_perf::Window &window,
++                          const tekken4_fight_perf::Counters &end) noexcept
++        {
++            g_fightReports.tryPush(event, window, end);
++        }
++        void startFightWriter()
++        {
++            std::call_once(g_fightWriterStart, []
++            {
++                g_fightWriter = std::thread([]
++                {
++                    tekken4_fight_perf::ReportRecord record;
++                    while (g_fightReports.waitPop(record))
++                        emitFight(record.ending ? "end" : "interval", record.window, record.end);
++                    const auto lost = g_fightReports.dropped();
++                    if (lost)
++                        std::fprintf(stderr, "[fight-perf] DROPPED records=%llu (log writer was blocked; fight statistics incomplete)\n",
++                            static_cast<unsigned long long>(lost));
++                });
++            });
++        }
++    }
++
++    void registerFightThread(FightThread kind) noexcept
++    {
++#ifdef _WIN32
++        void *handle = nullptr;
++        if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &handle,
++                            0, FALSE, DUPLICATE_SAME_ACCESS))
++        {
++            std::lock_guard lock(g_fightRegistrationMutex);
++            if (g_fightOwnedCount < g_fightOwnedThreads.size())
++            {
++                // Keep replaced handles alive until EE shutdown: a lock-free sampler may still hold one.
++                g_fightOwnedThreads[g_fightOwnedCount++] = handle;
++                g_fightThreads[kind].store(handle, std::memory_order_release);
++            }
++            else CloseHandle(handle); // retain the previous valid counter if a backend restarted 64 times
++        }
++#else
++        (void)kind;
++#endif
++    }
++
++    void noteFightFrame(bool fighting, int stage, const char *mode) noexcept
++    {
++        static thread_local bool registered = false;
++        if (!registered)
++        {
++            registerFightThread(FightEe);
++            registered = true;
++        }
++        // One clock read plus existing thread-cycle queries per live fight frame; no per-draw probes.
++        if (!fighting && !g_fight.active()) return;
++        g_fight.sample(fighting, stage, mode, nowNs(), takeFightCounters, enqueueFight);
++    }
++
+     static std::atomic<uint64_t> g_logic[17]{};
+     void noteGameLogic(uint32_t scene) noexcept
+     {
+@@ -133,6 +259,7 @@
+ 
+     void notePresent(uint64_t shownTick, PresentWork work) noexcept
+     {
++        g_fightPresents.fetch_add(1, std::memory_order_relaxed);
+         if (!enabled()) return;
+         const uint64_t t = nowNs();
+         const HitchSnap snap = takeHitchSnap();
+@@ -189,6 +316,19 @@
+ 
+     void stop()
+     {
++        // PS2Runtime calls this after joining EE. That makes the main thread the sole final producer.
++        std::call_once(g_fightWriterStop, []
++        {
++            g_fight.finish(takeFightCounters, enqueueFight);
++            g_fightReports.close();
++            if (g_fightWriter.joinable()) g_fightWriter.join();
++#ifdef _WIN32
++            std::lock_guard lock(g_fightRegistrationMutex);
++            for (size_t i = 0; i < g_fightOwnedCount; ++i) CloseHandle(g_fightOwnedThreads[i]);
++            g_fightOwnedCount = 0;
++            for (auto &handle : g_fightThreads) handle.store(nullptr, std::memory_order_release);
++#endif
++        });
+         g_stop.store(true, std::memory_order_release);
+         g_reporterCv.notify_all();
+         if (g_reporter.joinable()) g_reporter.join();
+@@ -196,6 +336,7 @@
+ 
+     void start(PS2Runtime &runtime)
+     {
++        startFightWriter(); // quiet fight log writer runs even when optional detailed stats are disabled
+         static std::atomic<bool> started{false};
+         if (!enabled() || started.exchange(true))
+             return;
+diff --git a/ps2xRuntime/src/lib/ps2_vu1_async.cpp b/ps2xRuntime/src/lib/ps2_vu1_async.cpp
+--- a/ps2xRuntime/src/lib/ps2_vu1_async.cpp
++++ b/ps2xRuntime/src/lib/ps2_vu1_async.cpp
+@@ -259,6 +259,7 @@
+         {
+             t_vu1Worker = true;
+             ThreadNaming::SetCurrentThreadName("VU1Worker");
++            ps2_perf_stats::registerFightThread(ps2_perf_stats::FightVu1);
+             ps2_thread_placement::applyToCurrentThread(ps2_thread_placement::kVu1Worker);
+             uint32_t mxcsr = _mm_getcsr();
+             State &s = *g_s;
+@@ -323,6 +324,7 @@
+         {
+             t_gsWorker = true;
+             ThreadNaming::SetCurrentThreadName("GSFrontWorker");
++            ps2_perf_stats::registerFightThread(ps2_perf_stats::FightGs);
+             ps2_thread_placement::applyToCurrentThread(ps2_thread_placement::kGsFrontWorker);
+             uint32_t mxcsr = _mm_getcsr();
+             State &s = *g_s;
+diff --git a/ps2xRuntime/src/lib/gs/gs_threaded_backend.cpp b/ps2xRuntime/src/lib/gs/gs_threaded_backend.cpp
+--- a/ps2xRuntime/src/lib/gs/gs_threaded_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_threaded_backend.cpp
+@@ -207,6 +207,7 @@
+ void GSThreadedBackend::WorkerLoop()
+ {
+     ThreadNaming::SetCurrentThreadName("GSThread");
++    ps2_perf_stats::registerFightThread(ps2_perf_stats::FightGl);
+     ThreadPriority::RaiseCurrentThread(ThreadPriority::Level::AboveNormal);
+     ps2_thread_placement::applyToCurrentThread(ps2_thread_placement::kGsThread);
+     GSPrimitiveBatch draw;

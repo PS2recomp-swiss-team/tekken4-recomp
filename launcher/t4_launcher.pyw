@@ -24,6 +24,7 @@ sys.dont_write_bytecode = True      # never write __pycache__ into the game fold
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ["PYTHONUTF8"] = "1"
 import t4core as core  # noqa: E402
+import t4_report  # noqa: E402
 
 TITLE = "TEKKEN 4 (US) - Easy Launcher"
 COL = {"ok": "#1a7f37", "warn": "#9a6700", "bad": "#cf222e", "muted": "#57606a", "accent": "#b3261e",
@@ -300,7 +301,8 @@ class App(tk.Tk):
         self.btn_log = ttk.Button(row, text="Open last log", command=lambda: self.open_path(core.LAST_RUN_LOG))
         self.btn_save = ttk.Button(row, text="Open save folder", command=lambda: self.open_path(core.SAVE_DIR, True))
         self.btn_set = ttk.Button(row, text="Settings...", command=lambda: self.nb.select(self.tab_set))
-        for b in (self.btn_set, self.btn_log, self.btn_save):
+        self.btn_report = ttk.Button(row, text="Save problem report", command=self.save_report)
+        for b in (self.btn_set, self.btn_log, self.btn_save, self.btn_report):
             b.pack(side="left", padx=(0, 8))
         ttk.Separator(f).pack(fill="x", pady=8)
         ttk.Label(f, text="Last run", font=("Segoe UI", 10, "bold")).pack(anchor="w")
@@ -341,9 +343,10 @@ class App(tk.Tk):
                                    "on" if s["debug_panel"] else "off", ("   |   " + ", ".join(extra)) if extra else ""))
         lr = s.get("last_run")
         if lr:
-            self.lbl_last.config(text="%s - ran %s, %s (exit code %d)\nLog: %s"
+            self.lbl_last.config(text="%s - ran %s, %s (exit code %d)\nLog: %s\n%s"
                                  % (lr.get("time", "?"), self.fmt_secs(lr.get("seconds", 0)), lr.get("note", ""),
-                                    lr.get("exit", 0), lr.get("log", core.LAST_RUN_LOG)),
+                                    lr.get("exit", 0), lr.get("log", core.LAST_RUN_LOG),
+                                    lr.get("fight_summary", "Fight speed was not recorded in this run.")),
                                  foreground=COL["ok"] if lr.get("ok") else COL["bad"])
         else:
             self.lbl_last.config(text="The game has not been started from this launcher yet.", foreground=COL["muted"])
@@ -405,6 +408,18 @@ class App(tk.Tk):
         self.game = run
         self.refresh_play()
         threading.Thread(target=lambda: self.post("game_done", run.wait()), daemon=True).start()
+
+    def save_report(self):
+        path = filedialog.asksaveasfilename(title="Save problem report", defaultextension=".zip",
+                                          initialfile="T4-problem-report.zip", filetypes=[("ZIP report", "*.zip")])
+        if not path:
+            return
+        try:
+            t4_report.create_report(path)
+        except (OSError, ValueError) as error:
+            messagebox.showerror(TITLE, "Could not save the problem report:\n%s" % error)
+            return
+        messagebox.showinfo(TITLE, "Problem report saved:\n%s" % path)
 
     def on_stop(self):
         if self.game:

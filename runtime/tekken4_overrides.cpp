@@ -14,6 +14,7 @@
 #include "Stubs/CD.h"
 #include "Stubs/MPEG.h"
 #include "tekken4_generated_calls.h"
+#include "tekken4_fight_perf.h"
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -41,6 +42,11 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+
+namespace tekken4_rollback
+{
+    bool frameIsResimulating();
+}
 
 namespace tekken4
 {
@@ -769,6 +775,21 @@ namespace tekken4
     std::chrono::steady_clock::time_point g_firstFrame;
     uint64_t g_gsDumpFrame = 0u; // TEKKEN4_GS_DUMP=<frame>, 0 = off
 
+    void noteFightPerformance(PS2Runtime *runtime)
+    {
+        // Replayed game passes consume host time but are never extra live game frames.
+        if (tekken4_rollback::frameIsResimulating()) return;
+        const uint8_t *ram = runtime->memory().getRDRAM();
+        const auto state = tekken4_match::read(0, ram);
+        const uint32_t type = tekken4_match::rd32(ram, tekken4_match::kGameState);
+        static tekken4_fight_perf::FightGate gate;
+        const bool fight = gate.sample(state, type, g_movieSize != 0);
+        static const bool online = [] { const char *v = std::getenv("TEKKEN4_NET"); return v && *v; }();
+        const char *mode = online ? "online" : (type == 3 ? "VS" : (type == 2 ? "Story" : "offline"));
+        // readSelection's stage card is proven for VS; Story/Arcade can leave an older VS card in RAM.
+        ps2_perf_stats::noteFightFrame(fight, type == 3 ? state.stage : -1, mode);
+    }
+
     // While the GS history records, every GIF packet the arbiter hands to the GS is also written out raw
     // (quadwords as "hi lo", the GIFtag first) to gif_packets_frame<N>.txt.
     std::mutex g_gifLogMutex;
@@ -1040,6 +1061,7 @@ namespace tekken4
             if (function == kSoundFrameCall)
                 captureGameThread();
 #endif
+            if (function == kSoundFrameCall) noteFightPerformance(runtime);
             if (function == kSoundFrameCall && ps2_perf_stats::enabled())
             {
                 uint32_t scene = 0;
@@ -1053,10 +1075,10 @@ namespace tekken4
                     g_firstFrame = now;
                 const double seconds = std::chrono::duration<double>(now - g_firstFrame).count();
                 if (g_frames == 1u)
-                    RUNTIME_LOG("[tekken4] main loop frame 1\n");
+                    RUNTIME_LOG("[tekken4] main loop since startup frame 1\n");
                 else
-                    RUNTIME_LOG("[tekken4] main loop frame " << g_frames << " after " << seconds << " s ("
-                                                             << (g_frames - 1u) / seconds << " fps)\n");
+                    RUNTIME_LOG("[tekken4] main loop since startup frame " << g_frames << " after " << seconds << " s ("
+                                                             << (g_frames - 1u) / seconds << " fps; includes menus/loading, not fight speed)\n");
                 g_nextFrameLog *= 10u;
             }
             if (function == kSoundFrameCall && g_gsDumpFrame != 0u && g_frames + 2u == g_gsDumpFrame)
@@ -1116,6 +1138,7 @@ namespace tekken4
         if (function == kSoundFrameCall)
             captureGameThread();
 #endif
+        if (function == kSoundFrameCall) noteFightPerformance(runtime);
         if (function == kSoundFrameCall && ps2_perf_stats::enabled())
         {
             uint32_t scene = 0;
@@ -1129,10 +1152,10 @@ namespace tekken4
                 g_firstFrame = now;
             const double seconds = std::chrono::duration<double>(now - g_firstFrame).count();
             if (g_frames == 1u)
-                RUNTIME_LOG("[tekken4] main loop frame 1\n");
+                RUNTIME_LOG("[tekken4] main loop since startup frame 1\n");
             else
-                RUNTIME_LOG("[tekken4] main loop frame " << g_frames << " after " << seconds << " s ("
-                                                         << (g_frames - 1u) / seconds << " fps)\n");
+                RUNTIME_LOG("[tekken4] main loop since startup frame " << g_frames << " after " << seconds << " s ("
+                                                         << (g_frames - 1u) / seconds << " fps; includes menus/loading, not fight speed)\n");
             g_nextFrameLog *= 10u;
         }
         // The GS history is paused by default (the debug panel turns it on): record two frames, then dump.

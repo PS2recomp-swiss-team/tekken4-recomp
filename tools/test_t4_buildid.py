@@ -106,6 +106,24 @@ class CompilerMetadataTests(unittest.TestCase):
 
 
 class NativeNameIdentityTests(unittest.TestCase):
+    def test_fight_sampler_header_changes_source_build_identity(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "source"
+            runner = source / "ps2xRuntime/src/runner"
+            runner.mkdir(parents=True)
+            (source / ".t4-vendored.json").write_text('{"head":"synthetic"}\n')
+            header = runner / "tekken4_fight_perf.h"
+            with patch.object(t4_buildid, "ROOT", str(root)):
+                before = t4_buildid.code_id(str(source), ["CXX_ID=MSVC"])
+                header.write_text("synthetic fight-window implementation v1\n")
+                first = t4_buildid.code_id(str(source), ["CXX_ID=MSVC"])
+                header.write_text("synthetic fight-window implementation v2\n")
+                second = t4_buildid.code_id(str(source), ["CXX_ID=MSVC"])
+            self.assertNotEqual(before, first)
+            self.assertNotEqual(first, second)
+
     def test_staged_native_name_header_changes_code_identity(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as temp:
