@@ -10,8 +10,7 @@ Studio, no Windows SDK, no Git, no CMake, no Ninja, no network.
 
 Microsoft's headers and libraries are now a **maintainer** input only: `tools/build_release_runtime.py` compiles the
 game program against a sysroot fetched with `tools/fetch_msvc_sysroot.py`, and the programs contain Microsoft's
-static C/C++ runtime. Both Microsoft licence texts stay in `LICENSES\` for that reason. Open questions about those
-terms: `docs/LICENCE_AUDIT.md`, section 5. A build with no Microsoft file at all: `docs/NO_SDK_PLAN.md`.
+static C/C++ runtime. Both Microsoft licence texts stay in `LICENSES\` for that reason.
 
 Also since this clean-up: `docs\img` and `docs\ai` are not release inputs, the PS Vita modules of the PS2Recomp tree
 are not copied, only the 14 DLLs the program loads are shipped (`RUNTIME_DLLS`), and the notices of the libraries in

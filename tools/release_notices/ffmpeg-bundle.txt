@@ -11,8 +11,7 @@ Where the files come from
     --enable-libass --enable-sdl --enable-libjxl --enable-libvpx --enable-libwebp
   The DLLs are used unchanged. FFmpeg is a separate, replaceable set of DLLs: the game program loads
   avcodec-61.dll, avutil-59.dll and swscale-8.dll by name.
-  This file states facts. Whether more is needed to meet the LGPL (a written source offer, a copy of the
-  source) is an open question in docs/LICENCE_AUDIT.md, section 5.
+  This file states facts, it is not legal advice.
 
 Shipped (14 DLLs: everything the game program loads, directly or through another DLL)
   avcodec-61.dll, avutil-59.dll, swscale-8.dll, swresample-5.dll   FFmpeg, LGPL-2.1 or later    ffmpeg.txt
