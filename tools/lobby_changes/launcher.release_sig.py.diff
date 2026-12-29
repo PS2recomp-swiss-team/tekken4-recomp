@@ -1,0 +1,56 @@
+--- a/launcher/release_sig.py
++++ b/launcher/release_sig.py
+@@ -1,37 +1,27 @@
+ """Release signatures: Ed25519 (RFC 8032) over a release's SHA256SUMS, standard library only.
+ 
+-Why: SHA256SUMS and the zip come from the same GitHub release, so the checksum only proves that the
+-download is what that release holds -- not who made the release. A stolen PUBLIC_RELEASE_TOKEN (it may
+-write the public repository's releases), a hijacked GitHub login or a tampered release workflow could
+-publish a zip and a matching SHA256SUMS, and every launcher would offer it. The private key of the
+-release signature never reaches the build job or the public repository: it is a secret of the Dev
+-repository's `release` environment (docs/RELEASING.md "Release signature"). The public key ships in
+-launcher/updater.py (RELEASE_PUBLIC_KEYS); a launcher that has one refuses an update without a valid
+-signature by it.
+-
+ What is signed (the "statement", UTF-8, one item per line):
+ 
+-    T5DR-Online-release-signature-v1
+-    version=<the release version, e.g. 1.1.2>
++    Tekken4Recomp-release-signature-v1
++    version=<the release version, e.g. 0.1.7-beta>
+     sums-sha256=<SHA-256 of the SHA256SUMS file, lower-case hex>
+ 
+-SHA256SUMS names T5DR-Online-<version>.zip with its SHA-256, so the signature covers the zip, and the
++SHA256SUMS names Tekken4-Online-v<version>-Windows-x64.zip with its SHA-256, so the signature covers the zip, and the
+ version line binds it to that version: an old, genuinely signed release cannot be passed off as a
+ newer one. The signature file (release asset `SHA256SUMS.sig`) is JSON:
+ 
+-    {"format": "t5dr-release-sig/1", "version": "1.1.2", "key": "<key id>", "signature": "<128 hex>"}
++    {"format": "tekken4-release-sig/1", "version": "0.1.7-beta", "key": "<key id>", "signature": "<128 hex>"}
+ 
+ key id = the first 16 hex digits of SHA-256(public key). Ed25519 here is the pure-Python reference
+ arithmetic of RFC 8032 (section 6) in extended coordinates: a verification takes a few milliseconds.
+-Signing (tools/release_sign.py, the release workflow) uses the same code; it is not constant-time,
+-which does not matter on a one-off CI runner, but do not use it as a general-purpose signer.
++Signing helpers are only used in tests with ephemeral keys.
+ """
+ import hashlib
+ import json
+ import re
+ 
+-FORMAT = "t5dr-release-sig/1"
+-STATEMENT_HEAD = "T5DR-Online-release-signature-v1"
++FORMAT = "tekken4-release-sig/1"
++STATEMENT_HEAD = "Tekken4Recomp-release-signature-v1"
+ SIG_ASSET = "SHA256SUMS.sig"
+ MAX_SIG_FILE = 4096
+ 
+@@ -221,7 +211,7 @@
+     if doc.get("version") != version:
+         raise SignatureError(f"the signature is for version {doc.get('version')!r}, not {version}")
+     kid = doc.get("key")
+-    if kid not in keys:
++    if not isinstance(kid, str) or kid not in keys:
+         raise SignatureError("the release is signed by a key this launcher does not know")
+     sig = str(doc.get("signature") or "")
+     if not re.fullmatch(r"[0-9a-f]{128}", sig):

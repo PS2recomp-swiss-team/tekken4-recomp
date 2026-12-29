@@ -5,7 +5,7 @@
     python  launcher\\t4_launcher.pyw --selftest                    (no window, read-only: settings, paths, env
                                                                      switches and checks; exit 1 when one is wrong)
 
-Tabs: Play offline, Build game (from your own ISO, no BIOS), Settings, Controls, Online (direct IP).
+Tabs: Build, Play offline, Settings, Play online.
 Python 3 standard library only (tkinter). Logic is in t4core.py.
 """
 import argparse
@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
@@ -26,7 +27,15 @@ os.environ["PYTHONUTF8"] = "1"
 import t4core as core  # noqa: E402
 import t4_report  # noqa: E402
 
-TITLE = "TEKKEN 4 (US) - Easy Launcher"
+sys.path.insert(0, os.path.join(core.ROOT, "online"))
+from t4_i18n import N_, t, init, i18n
+from t4lobby import theme
+from scroll_area import VScroll
+import updater
+import first_start
+import tab_look
+
+TITLE = "Tekken 4 Online"
 COL = {"ok": "#1a7f37", "warn": "#9a6700", "bad": "#cf222e", "muted": "#57606a", "accent": "#b3261e",
        "accent_hover": "#8f1d17", "log_bg": "#0d1117", "log_fg": "#c9d1d9"}
 GLYPH = {"pending": "○", "running": "◔", "done": "✔", "skip": "✔", "failed": "✖",
@@ -39,7 +48,7 @@ PAIR_CHECK_PASSED = True
 BANNER_PAIR_PASSED = ("New: tested with two games on one PC. Between two PCs it is not proven yet: tell us how it "
                       "goes.")
 BANNER_NOT_PROVEN = "Direct play is not proven yet: tell us how it goes."
-BANNER_NO_LOBBY = "No lobby, no ranked."
+
 ADDRESS_NOTE = ("This is this PC's address in your home network (LAN): a player in the same network uses it as it "
                 "is. With a shared VPN give your VPN address instead (Tailscale 100.x, Radmin VPN 26.x; ZeroTier shows "
                 "it in its app). Over the internet the other player needs your public IPv4 address: your router's "
@@ -112,7 +121,7 @@ def online_banner():
 def online_text(kind, port="", secs=None, code=0):
     """(text, colour name) of an Online tab state."""
     text, colour = ONLINE_TEXT.get(kind, ONLINE_TEXT["starting"])
-    return text.format(port=port or core.DEFAULT_ONLINE_PORT, secs=secs or core.PREFLIGHT_TIMEOUT_S,
+    return t(text).format(port=port or core.DEFAULT_ONLINE_PORT, secs=secs or core.PREFLIGHT_TIMEOUT_S,
                        code="0x%08X" % ((code or 0) & 0xFFFFFFFF)), colour
 
 
@@ -138,7 +147,7 @@ def iso_scan_fill(current, saved, tekken4, others, isfile=os.path.isfile):
         return None
     path, msg, colour = auto_iso_choice(tekken4, others)
     if stale:
-        msg = "Your saved image is not there any more: %s. %s" % (current, msg)
+        msg = t("Your saved image is not there any more: {path}. {hint}", path=current, hint=msg)
         colour = colour if path else "warn"
     return path, msg, colour
 
@@ -146,44 +155,34 @@ def iso_scan_fill(current, saved, tekken4, others, isfile=os.path.isfile):
 def version_line(info):
     """'Both players need: Tekken 4 <version>, build id <id>.' from core.version_info()."""
     build = info.get("build_id") or "(build the game first)"
-    return "Both players need: Tekken 4 %s, build id %s." % (info.get("version") or "source checkout", build)
+    return t("Both players need: Tekken 4 {version}, build id {build}.", version=info.get("version") or "dev", build=t(build) if not info.get("build_id") else build)
 
 
 def window_title(info):
-    version = info.get("version") or "source checkout"
-    return "%s %s" % (TITLE, version) if version != "source checkout" else "%s (source checkout)" % TITLE
+    return TITLE
 
 
 def auto_iso_choice(tekken4, others):
     """(path to fill in or '', message, colour name) for the Build tab's own image search: only a proven Tekken 4
     image is ever filled in."""
     if tekken4:
-        return (tekken4[0], "Found your Tekken 4 (USA) image: %s. Press BUILD GAME, or 'Check ISO' to check it fully."
-                % tekken4[0], "ok")
+        return tekken4[0], t("Found Tekken 4 (USA) at {path}. Build the game or check the ISO.", path=tekken4[0]), "ok"
     if others:
-        return ("", "Found %d disc image(s), none is Tekken 4 (USA, SLUS-20328). Choose yours with Browse."
-                % len(others), "warn")
-    return "", "Choose your Tekken 4 (USA) disc image (.iso) with Browse.", "muted"
+        return ("", t("Found {count} disc image(s), none is Tekken 4 (USA, SLUS-20328). Choose yours with Browse.",
+                      count=len(others)), "warn")
+    return "", t("Choose your Tekken 4 (USA) disc image (.iso) with Browse."), "muted"
 
-# Keyboard / gamepad table: from dist\T4-Offline-Test-*\LIESMICH.txt and patch 29 (ps2xRuntime-keyboard-layout) and
-# the gamepad code in ps2xRuntime/src/lib/ps2_pad.cpp (raylib's standard layout: an Xbox pad is the reference).
-CONTROLS = [
-    ("Move / menus (D-pad)", "W A S D", "D-pad or left stick"),
-    ("Left punch (Square)", "Left arrow  (or Z)", "X"),
-    ("Right punch (Triangle)", "Up arrow  (or V)", "Y"),
-    ("Left kick (Cross)", "Down arrow  (or X)", "A"),
-    ("Right kick (Circle)", "Right arrow  (or C)", "B"),
-    ("L1 / R1", "Q / E", "LB / RB"),
-    ("L2 / R2", "Left Shift / Right Shift", "LT / RT"),
-    ("Start", "Enter", "Menu"),
-    ("Select", "Tab", "View"),
-    ("L3 / R3 (stick click)", "Left Ctrl / Right Ctrl", "Stick clicks"),
-    ("Debug panel on/off", "F1", "-"),
-    ("Fullscreen", "Alt+Enter or F11 (may work)", "-"),
-    ("Quit the game", "Close the window (Esc does NOT quit)", "-"),
-]
-CONTROLS_NOTE = ("The keyboard always works, also while a gamepad is plugged in. One gamepad is player 1. "
-                 "VS Battle needs a second controller. Changing the keys comes in a later version.")
+def _disc_message(ok, message):
+    if i18n.language() == "en":
+        return message
+    if ok:
+        return t("ISO verified. Tekken 4 (USA), SLUS-20328.")
+    hint = t("Could not verify the ISO. Choose Tekken 4 (USA), SLUS-20328.")
+    if message.startswith("This image is "):
+        return hint + " " + message[len("This image is "):].split(". Only Tekken 4")[0]
+    if message.startswith("ERROR") or "iso_extract.py" in message:
+        return hint + "\n" + message
+    return hint
 
 
 def enable_dpi_awareness():
@@ -197,19 +196,30 @@ def enable_dpi_awareness():
 
 
 class App(tk.Tk):
-    def __init__(self):
+    def __init__(self, scale=None):
         super().__init__()
+        self.settings = core.load_settings()
+        init(self.settings.get("language", "auto"))
         self.title(TITLE)
         self._online_stopped = False
-        self._online_port = None         # the port of the last online run (Join: the one typed after the address)
+        self._online_port = None
         self._online_code = 0
-        # The window grows with the display scaling (the fonts do), but never past the screen.
-        scale = max(1.0, float(self.tk.call("tk", "scaling")) * 72.0 / 96.0)
-        width = min(int(940 * scale), max(820, self.winfo_screenwidth() - 40))
-        height = min(int(780 * scale), max(620, self.winfo_screenheight() - 90))
-        self.geometry("%dx%d" % (width, height))
-        self.minsize(820, 620)
-        self.settings = core.load_settings()
+        scale = scale or max(1.0, float(self.tk.call("tk", "scaling")) * 72 / 96)
+        # Keep a usable logical viewport on small high-DPI displays.
+        available = max(800, self.winfo_screenwidth() - 40)
+        scale = min(scale, available / 900)
+        self.tk.call("tk", "scaling", scale * 96 / 72)
+        self.theme = theme
+        self.th = theme.apply(self)
+        theme.bind_return_on_buttons(self)
+        self.px = px = self.th.px
+        self.geometry("%dx%d" % (min(px(1080), available), min(px(840), self.winfo_screenheight() - 80)))
+        self.minsize(min(px(900), available), min(px(680), self.winfo_screenheight() - 80))
+        self.wrap = px(795)
+        self.configure(background=theme.C["bg"])
+        for key in ("ok", "warn", "bad", "muted", "accent"):
+            COL[key] = theme.C[key]
+        COL["accent_hover"] = theme.C["accent_hi"]
         self.q = queue.Queue()
         self.game = None              # core.GameRun while the game runs
         self.build_proc = None
@@ -224,43 +234,169 @@ class App(tk.Tk):
         self.build_total_steps = len(core.STEPS)
         self.tail = None
         self.style = ttk.Style(self)
-        if "vista" in self.style.theme_names():
-            self.style.theme_use("vista")
-        self.style.configure("TNotebook.Tab", padding=(14, 6))
-        self.style.configure("Head.TLabel", font=("Segoe UI", 16, "bold"))
-        self.style.configure("Muted.TLabel", foreground=COL["muted"])
-
-        head = ttk.Frame(self, padding=(16, 10, 16, 0))
+        st, f, C = self.style, self.th.fonts, theme.C
+        self.option_add("*Text.Font", f["mono"])
+        # (5 px apart: the nine steps are the Build tab's widest row, in Spanish)
+        st.configure("Step.TLabel", font=f["body"], foreground=C["faint"], padding=(px(5), px(2)))
+        st.configure("StepRun.TLabel", font=f["bold"], foreground=C["accent_hi"], padding=(px(5), px(2)))
+        st.configure("StepDone.TLabel", font=f["body"], foreground=C["ok"], padding=(px(5), px(2)))
+        st.configure("StepFail.TLabel", font=f["bold"], foreground=C["bad"], padding=(px(5), px(2)))
+        name = TITLE
+        version = core.version_info(self.settings).get("version")
+        sub = t("native Windows build  ·  launcher {version}", version=version if core.IS_RELEASE else "dev")
+        px, th = self.px, self.theme.apply(self)
+        head = self.theme.Band(self, height=52)
         head.pack(fill="x")
-        ttk.Label(head, text="TEKKEN 4", style="Head.TLabel").pack(side="left")
-        ttk.Label(head, text="   native PC port of the US version (SLUS-20328)  -  bring your own ISO, no BIOS needed",
-                  style="Muted.TLabel").pack(side="left")
-        self.nb = ttk.Notebook(self)
-        self.nb.pack(fill="both", expand=True, padx=12, pady=10)
-        self.tab_play = ttk.Frame(self.nb, padding=16)
-        self.tab_build = ttk.Frame(self.nb, padding=12)
-        self.tab_set = ttk.Frame(self.nb, padding=16)
-        self.tab_ctl = ttk.Frame(self.nb, padding=16)
-        self.tab_online = ttk.Frame(self.nb, padding=16)
-        for f, t in ((self.tab_play, "  Play offline  "), (self.tab_build, "  Build game  "), (self.tab_set, "  Settings  "),
-                     (self.tab_ctl, "  Controls  "), (self.tab_online, "  Online (direct IP)  ")):
-            self.nb.add(f, text=t)
-        self._build_play()
+        head.pack_propagate(False)
+        first, last = name.rsplit(" ", 1)
+        h, x, m = px(52), px(18), px(26)
+        self.theme.draw_mark(head, x, (h - m) / 2.0, m)
+        x += m + px(10)
+        for text, font, col in ((first + " ", th.fonts["brand"], self.theme.C["text"]),
+                                (last, th.fonts["brand"], self.theme.C["accent_hi"]),
+                                (sub.upper(), th.fonts["caps"], self.theme.C["muted"])):
+            if font is th.fonts["caps"]:
+                x += px(16)
+            head.create_text(x, h / 2.0 + (px(2) if font is th.fonts["caps"] else 0), text=text, anchor="w",
+                             fill=col, font=font)
+            x += font.measure(text)
+        head.configure(width=x + px(24))
+        self.status = tk.StringVar(value="")
+        self.updater = updater.attach(self, head, t, busy=self.busy)
+        self.updater.pack(side="right", padx=(0, px(16)))
+        self.discord_btn = ttk.Button(head, text=t("OpenRecomp-FGC Discord"), command=self.open_discord, cursor="hand2")
+        self.discord_btn.pack(side="right", padx=(0, self.px(8)))
+        self.nb = ttk.Notebook(self, style="Main.TNotebook")
+        self.nb.pack(fill="both", expand=True, padx=12, pady=(4, 0))
+        self.tabs = {}
+        for key, label in (("build", t("Build")), ("play", t("Play offline")), ("settings", t("Settings")),
+                           ("online", t("Play online"))):
+            f = ttk.Frame(self.nb)
+            self.nb.add(f, text=f"  {label}  ")
+            self.tabs[key] = f
+        self.tab_build, self.tab_play, self.tab_set, self.tab_online = self.tabs.values()
+        self.tab_lobby = self.tab_online
+        self.online = None
+        self.scrolls = {}
         self._build_build()
+        self._build_play()
         self._build_settings()
-        self._build_controls()
+        self.tab_ip = tk.Toplevel(self)
+        self.tab_ip.withdraw()
+        self.tab_ip.title(t("Play by IP"))
+        self.tab_ip.protocol("WM_DELETE_WINDOW", self.tab_ip.withdraw)
         self._build_online()
+        self.scrolls[self.tab_ip].adopt()
+        tab_look.apply(self)
+        self.tab_lobby.bind("<Map>", self._show_lobby, add="+")
+        self.nb.bind("<<NotebookTabChanged>>", self._tab_changed, add="+")
+        bar = ttk.Frame(self, padding=(16, 4))
+        bar.pack(fill="x", side="bottom", before=self.nb)
+        self.output_folder = tk.StringVar()
+        ttk.Label(bar, style="Muted.TLabel", textvariable=self.output_folder).pack(
+            side="right", padx=(12, 0))
+        self.status_shown = tk.StringVar(value=self.status.get())
+        self.status_label = ttk.Label(bar, textvariable=self.status_shown, style="Muted.TLabel")
+        self.status_label.pack(side="left", fill="x", expand=True)
+        self.status.trace_add("write", lambda *_: self._fit_status())
+        self.status_label.bind("<Configure>", lambda _e: self._fit_status(), add="+")
+
+        import controls_ui
+        controls_ui.install(self)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         warn = self.settings.pop("_warning", None)
         if warn:
-            self.after(300, lambda: messagebox.showwarning(TITLE, warn))
+            self.after(300, lambda: messagebox.showwarning(TITLE, warn if i18n.language() == "en" else
+                t("Settings were damaged. Defaults are active. The old file is settings.json.bad.")))
         self.refresh_play()
-        self.after(100, self.pump)
+        self.pump_timer = self.after(100, self.pump)
         # first start: no game yet -> show the Build tab
-        if core.play_problems(self.settings) and not self.settings.get("last_build"):
-            self.nb.select(self.tab_build)
+        self.nb.select(self.tab_build if core.play_problems(self.settings) else self.tab_play)
         threading.Thread(target=self._auto_iso, daemon=True).start()
         threading.Thread(target=self._prereq_check, daemon=True).start()
+
+    def _show_lobby(self, event):
+        if self.online is None:
+            from t4_online import OnlineTab
+            self.online = OnlineTab(self.tab_lobby, self)
+        self.online.on_show()
+
+    def _tab_changed(self, event):
+        if event.widget == self.nb and self.nb.select() == str(self.tab_set):
+            self.update_settings_notes()
+        elif event.widget == self.nb and self.nb.select() == str(self.tab_play):
+            self.refresh_play()
+
+    def set_status(self, text):
+        self.status.set(text)
+
+    def _fit_status(self):
+        text = self.status.get()
+        try:
+            avail = self.status_label.winfo_width()
+            if avail <= 1:
+                self.status_shown.set(text)
+                return
+            name = ttk.Style(self).lookup("Muted.TLabel", "font") or "TkDefaultFont"
+            font = tkfont.Font(root=self, font=name)
+            if font.measure(text) <= avail:
+                self.status_shown.set(text)
+                return
+            lo, hi = 0, len(text)
+            while lo < hi:                         # the longest start that fits with the "..."
+                mid = (lo + hi + 1) // 2
+                if font.measure(text[:mid].rstrip() + "…") <= avail:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            self.status_shown.set(text[:lo].rstrip() + "…")
+        except tk.TclError:
+            pass
+
+    def open_discord(self):
+        import webbrowser
+        webbrowser.open("https://discord.gg/4DwDHAkk2x")
+
+    def open_ip(self):
+        if self._online_addrs is None:
+            threading.Thread(target=self._lookup_addresses, daemon=True).start()
+        self.tab_ip.geometry(f"{self.px(880)}x{min(self.px(730), self.winfo_screenheight() - 80)}")
+        self.tab_ip.deiconify()
+        self.tab_ip.lift()
+        theme.dark_title_bar(self.tab_ip)
+        return self.tab_ip
+
+    def open_controls(self):
+        import controls_ui
+        return controls_ui.open_controls(self)
+
+    def check_problem(self):
+        import problem_check_ui
+        return problem_check_ui.check_problem(self)
+
+    def report_problem(self):
+        import problem_report_ui
+        return problem_report_ui.report_problem(self)
+
+    def first_start_hint(self):
+        first_start.show_controls_hint(self.settings, lambda text: messagebox.showinfo(TITLE, text, parent=self),
+                                       self.save)
+
+    def busy(self):
+        online = getattr(self, "online", None)
+        return bool(self.game or self.build_busy or (online and online.busy()))
+
+    def _leave_idle_lobby(self):
+        if self.online and self.online.client:
+            self.online.do_logout(prompt=False)
+
+    def report(self):
+        return self.report_problem()
+
+    def _scrolled(self, parent):
+        scroll = self.scrolls[parent] = VScroll(parent, self.px)
+        scroll.inner.configure(padding=(self.px(10), self.px(6), self.px(14), self.px(12)))
+        return scroll.inner
 
     # ------------------------------------------------------------ helpers
     def post(self, kind, *a):
@@ -270,7 +406,7 @@ class App(tk.Tk):
         try:
             core.save_settings(self.settings)
         except OSError as e:
-            messagebox.showerror(TITLE, "Could not save settings.json:\n%s" % e)
+            messagebox.showerror(TITLE, t("Could not save settings.json.") + "\n" + str(e))
 
     def pump(self):
         try:
@@ -279,86 +415,126 @@ class App(tk.Tk):
                 getattr(self, "ev_" + kind)(*a)
         except queue.Empty:
             pass
-        self.after(100, self.pump)
+        self.pump_timer = self.after(100, self.pump)
 
     # ============================================================ Play tab
     def _build_play(self):
-        f = self.tab_play
-        ttk.Label(f, text="Play offline", font=("Segoe UI", 14, "bold")).pack(anchor="w")
-        ttk.Label(f, text="Fight on this PC against the computer (or a friend with a second controller).",
-                  style="Muted.TLabel").pack(anchor="w", pady=(0, 18))
-        self.btn_play = tk.Button(f, text="PLAY", font=("Segoe UI", 28, "bold"), bg=COL["accent"], fg="white",
-                                  activebackground=COL["accent_hover"], activeforeground="white", relief="flat",
-                                  cursor="hand2", command=self.on_play, height=2)
-        self.btn_play.pack(fill="x", pady=(0, 6))
-        self.lbl_ready = ttk.Label(f, text="", wraplength=820, justify="left")
-        self.lbl_ready.pack(anchor="w", pady=(4, 2))
-        self.lbl_summary = ttk.Label(f, text="", style="Muted.TLabel")
-        self.lbl_summary.pack(anchor="w")
-        row = ttk.Frame(f)
-        row.pack(anchor="w", pady=10)
-        self.btn_stop = ttk.Button(row, text="Stop game", command=self.on_stop)
-        self.btn_log = ttk.Button(row, text="Open last log", command=lambda: self.open_path(core.LAST_RUN_LOG))
-        self.btn_save = ttk.Button(row, text="Open save folder", command=lambda: self.open_path(core.SAVE_DIR, True))
-        self.btn_set = ttk.Button(row, text="Settings...", command=lambda: self.nb.select(self.tab_set))
-        self.btn_report = ttk.Button(row, text="Save problem report", command=self.save_report)
-        for b in (self.btn_set, self.btn_log, self.btn_save, self.btn_report):
-            b.pack(side="left", padx=(0, 8))
-        ttk.Separator(f).pack(fill="x", pady=8)
-        ttk.Label(f, text="Last run", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        self.lbl_last = ttk.Label(f, text="", wraplength=820, justify="left")
-        self.lbl_last.pack(anchor="w", pady=(2, 4))
-        self.txt_crash = tk.Text(f, height=9, wrap="none", bg=COL["log_bg"], fg=COL["log_fg"], font=("Consolas", 9),
-                                 relief="flat")
-        # (shown only after a crash: the end of the game's log)
+        tab = self.tab_play
+        box = ttk.Frame(tab, padding=24)
+        box.pack(fill="both", expand=True)
+        ttk.Label(box, text=t("Play offline"), style="H1.TLabel").pack(anchor="w")
+        # what "offline" means, and the way to the Online tab (internet play)
+        what = ttk.Frame(box)
+        what.pack(anchor="w", pady=(2, 0))
+        ttk.Label(what, style="Muted.TLabel", wraplength=self.px(620), text=t(
+            "Arcade, Versus, Practice and the other modes on this PC. To play against people over the "
+            "internet, use the")).pack(side="left")
+        self.to_online_btn = ttk.Button(what, text=t("Online tab"), style="Link.TButton", cursor="hand2",
+                                        command=lambda: self.nb.select(self.tabs["online"]))
+        self.to_online_btn.pack(side="left")
+        self.lbl_ready = ttk.Label(box, wraplength=self.wrap, justify="left")
+        self.lbl_ready.pack(anchor="w", pady=(6, 14))
+        row = ttk.Frame(box)
+        row.pack(anchor="w")
+        self.btn_play = ttk.Button(row, style="Hero.TButton", command=self.on_play)
+        self.btn_play.pack(side="left")
+        self.btn_stop = ttk.Button(row, text=t("Stop game"), command=self.on_stop)
+        self.btn_stop.pack(side="left", padx=10)
+        self.btn_set = ttk.Button(row, text=t("Settings"), command=lambda: self.nb.select(self.tab_set))
+        self.btn_set.pack(side="left")
+        ttk.Button(row, text=t("Set up controllers…"), command=self.open_controls).pack(side="left", padx=8)
+        self.lbl_last = ttk.Label(box, wraplength=self.wrap, justify="left", style="H2.TLabel")
+        self.lbl_last.pack(anchor="w", pady=(14, 4))
+        self.lbl_summary = ttk.Label(box, style="Muted.TLabel", wraplength=self.wrap)
+        self.lbl_summary.pack(anchor="w", pady=(0, 4))
+        links = ttk.Frame(box)
+        links.pack(anchor="w", pady=(4, 0))
+        self.btn_log = ttk.Button(links, text=t("Open newest game log"), command=lambda: self.open_path(core.LAST_RUN_LOG))
+        self.btn_log.pack(side="left")
+        self.btn_save = ttk.Button(links, text=t("Open saves folder"), command=lambda: self.open_path(core.SAVE_DIR, True))
+        self.btn_save.pack(side="left", padx=8)
+        self.btn_report = ttk.Button(links, text=t("Report a problem..."), command=self.report_problem)
+        self.btn_report.pack(side="left")
+        ttk.Button(links, text=t("Check my problem..."), command=self.check_problem).pack(side="left", padx=8)
+        self.txt_crash = tk.Text(box, height=7, wrap="char", bg=COL["log_bg"], fg=COL["log_fg"],
+                                 font=("Consolas", 9), relief="flat")
 
     def refresh_play(self):
         s = self.settings
         problems = core.play_problems(s)
+        if getattr(self, "online", None):
+            self.online._set_actions()
         running = self.game is not None
-        ok = not problems and not running and not self.build_busy
+        ok = not problems and not self.busy()
         self.btn_play.config(state="normal" if ok else "disabled",
-                             text="RUNNING..." if running else "PLAY",
-                             bg=COL["accent"] if ok else "#9a9a9a")
+                             text=t("Running…") if running else t("PLAY OFFLINE"))
         if running:
-            self.btn_stop.pack(side="left", padx=(0, 8), before=self.btn_set)
-            self.lbl_ready.config(text="The game is running in its own window. Close that window to quit.",
+            self.btn_stop.config(state="normal")
+            self.lbl_ready.config(text=t("Close the game window to quit."),
                                   foreground=COL["muted"])
         else:
-            self.btn_stop.pack_forget()
+            self.btn_stop.config(state="disabled")
             if problems:
-                self.lbl_ready.config(text="\n".join(problems), foreground=COL["bad"])
+                self.lbl_ready.config(text=t("Open Build and choose your Tekken 4 USA disc image."), foreground=COL["bad"])
             elif self.build_busy:
-                self.lbl_ready.config(text="A build is running (Build game tab).", foreground=COL["warn"])
+                self.lbl_ready.config(text=t("Building the game…"), foreground=COL["warn"])
             else:
                 exe, why = core.find_runtime(s)
-                self.lbl_ready.config(text="Ready. Game build: %s (%s)" % (exe, why), foreground=COL["ok"])
+                self.lbl_ready.config(text=t("Ready to play"), foreground=COL["ok"])
         sup = core.graphics_support(core.find_runtime(s)[0])
         extra = []
         if sup["fullscreen"] and s["fullscreen"]:
             extra.append("fullscreen")
         self._refresh_version()
-        self.lbl_summary.config(text="Resolution: %s   |   Sound: %s   |   Debug panel: %s%s"
-                                % (core.RES_LABEL[s["resolution"]], "on" if s["sound"] else "off",
-                                   "on" if s["debug_panel"] else "off", ("   |   " + ", ".join(extra)) if extra else ""))
+        if hasattr(self, "output_folder"):
+            exe = core.find_runtime(s)[0]
+            folder = os.path.dirname(exe) if exe else os.path.join(core.ROOT, "deps", "ps2recomp", "out",
+                                                                   "runtime", "ps2xRuntime")
+            if len(folder) > 46:
+                folder = "…" + folder[-45:]
+            self.output_folder.set(t("Output: {folder}", folder=folder))
+        self.lbl_summary.config(text=t("Resolution {res}   •   Sound {sound}   •   Debug panel {debug}",
+                                       res=App._resolution(self, s["resolution"]),
+                                       sound=t("on") if s["sound"] else t("off"),
+                                       debug=t("on") if s["debug_panel"] else t("off"))
+                                + ("   •   " + t("Fullscreen") if extra else ""))
         lr = s.get("last_run")
         if lr:
-            self.lbl_last.config(text="%s - ran %s, %s (exit code %d)\nLog: %s\n%s"
-                                 % (lr.get("time", "?"), self.fmt_secs(lr.get("seconds", 0)), lr.get("note", ""),
-                                    lr.get("exit", 0), lr.get("log", core.LAST_RUN_LOG),
-                                    lr.get("fight_summary", "Fight speed was not recorded in this run.")),
+            note = lr.get("note", "")
+            if note == "stopped from the launcher":
+                note = t("stopped from the launcher")
+            elif lr.get("crash") or note.startswith("ended with error code"):
+                note = t("stopped unexpectedly ({code})", code="0x%08X" % (lr.get("exit", 0) & 0xFFFFFFFF))
+            elif "online_state" in lr:
+                note = t("Online session ended. See the log for details.")
+            elif note == "closed normally":
+                note = t("closed normally")
+            perf = lr.get("fight_performance") or {}
+            summary = t("Fight speed was not recorded in this run.")
+            if "game_speed" in perf:
+                summary = t("Fight speed {speed}%", speed=perf["game_speed"])
+                limit = perf.get("limit")
+                if limit in ("EE", "VU1", "GS"):
+                    summary += " · " + t("The processor may be limiting performance.")
+                elif limit == "GL":
+                    summary += " · " + t("Graphics may be limiting performance.")
+                elif limit == "unknown":
+                    summary += " · " + t("No clear cause was found.")
+            status = t("{time} · {duration} · {note} (exit code {code})", time=lr.get("time", "?"),
+                       duration=self.fmt_secs(lr.get("seconds", 0)), note=note, code=lr.get("exit", 0))
+            self.lbl_last.config(text="\n".join((status, t("Log") + " · " + lr.get("log", core.LAST_RUN_LOG), summary)),
                                  foreground=COL["ok"] if lr.get("ok") else COL["bad"])
         else:
-            self.lbl_last.config(text="The game has not been started from this launcher yet.", foreground=COL["muted"])
+            self.lbl_last.config(text=t("No games played yet."), foreground=COL["muted"])
         if not (lr and not lr.get("ok")):
             self.txt_crash.pack_forget()
         self.btn_online.config(state="normal" if ok else "disabled")
         if not running and getattr(self, "_online_kind", "idle") in ("idle", "not_ready"):
             # Say why START ONLINE is greyed out; a finished run's state text stays until the next start.
             if problems:
-                self._set_online_state("not_ready", "Not ready: " + problems[0])
+                self._set_online_state("not_ready", "Not ready: " + problems[0] if i18n.language() == "en" else None)
             elif self.build_busy:
-                self._set_online_state("not_ready", "Not ready: a build is running (Build game tab).")
+                self._set_online_state("not_ready", t("Building the game…"))
             else:
                 self._set_online_state("idle")
 
@@ -368,7 +544,6 @@ class App(tk.Tk):
             info = core.version_info(self.settings)
         except Exception:
             info = {"version": "source checkout", "build_id": ""}
-        self.title(window_title(info))
         self.lbl_online_version.config(text=version_line(info))
 
     @staticmethod
@@ -381,28 +556,28 @@ class App(tk.Tk):
             if folder:
                 os.makedirs(path, exist_ok=True)
             if not os.path.exists(path):
-                messagebox.showinfo(TITLE, "Nothing there yet:\n%s" % path)
+                messagebox.showinfo(TITLE, t("Nothing there yet.") + "\n" + path)
                 return
             os.startfile(path)
         except OSError as e:
-            messagebox.showerror(TITLE, str(e))
+            messagebox.showerror(TITLE, t("Could not open the file or folder.") + "\n" + str(e))
 
     def on_play(self):
         s = self.settings
         problems = core.play_problems(s)
-        if problems or self.game:
+        if problems or self.busy():
             self.refresh_play()
             return
         holder = core.run_lock_holder()
         if holder:
-            messagebox.showwarning(TITLE, "Another game run holds logs\\run.lock (%s).\nClose it first, then press PLAY."
-                                   % holder)
+            messagebox.showwarning(TITLE, t("Close the other game first ({holder}).", holder=holder))
             return
+        self._leave_idle_lobby()
         run = core.GameRun(s)
         try:
             run.start()
         except OSError as e:
-            messagebox.showerror(TITLE, "The game could not be started:\n%s\n\nProgram: %s" % (e, run.exe))
+            messagebox.showerror(TITLE, t("The game could not be started.") + "\n%s\n\n%s" % (e, run.exe))
             return
         core.take_run_lock()
         self.game = run
@@ -410,16 +585,16 @@ class App(tk.Tk):
         threading.Thread(target=lambda: self.post("game_done", run.wait()), daemon=True).start()
 
     def save_report(self):
-        path = filedialog.asksaveasfilename(title="Save problem report", defaultextension=".zip",
-                                          initialfile="T4-problem-report.zip", filetypes=[("ZIP report", "*.zip")])
+        path = filedialog.asksaveasfilename(title=t("Save report"), defaultextension=".zip",
+                                          initialfile="T4-problem-report.zip", filetypes=[(t("ZIP report"), "*.zip")])
         if not path:
             return
         try:
             t4_report.create_report(path)
         except (OSError, ValueError) as error:
-            messagebox.showerror(TITLE, "Could not save the problem report:\n%s" % error)
+            messagebox.showerror(TITLE, t("Could not save the problem report.") + "\n" + str(error))
             return
-        messagebox.showinfo(TITLE, "Problem report saved:\n%s" % path)
+        messagebox.showinfo(TITLE, t("Report saved") + "\n" + path)
 
     def on_stop(self):
         if self.game:
@@ -449,72 +624,111 @@ class App(tk.Tk):
         lines = core.tail_lines(rec["log"], 14)
         self.txt_crash.config(state="normal")
         self.txt_crash.delete("1.0", "end")
-        self.txt_crash.insert("end", "\n".join(lines) if lines else "(the log is empty)")
+        self.txt_crash.insert("end", "\n".join(lines) if lines else t("The log is empty."))
         self.txt_crash.config(state="disabled")
         self.txt_crash.pack(fill="both", expand=True, pady=(4, 0))
         self.nb.select(self.tab_play)
-        messagebox.showerror(TITLE, "The game stopped unexpectedly (%s) after %s.\n\nThe log is here:\n%s\n\n"
-                             "Please send this file when you report the problem."
-                             % (rec["note"], self.fmt_secs(rec["seconds"]), rec["log"]))
+        messagebox.showerror(TITLE, t("The game stopped unexpectedly after {duration} ({code}). "
+                                      "Include the log when reporting the problem.",
+                                      duration=self.fmt_secs(rec["seconds"]), code="0x%08X" % (rec["exit"] & 0xFFFFFFFF))
+                             + "\n\n" + rec["log"])
 
     # ============================================================ Build tab
     def _build_build(self):
-        f = self.tab_build
-        top = ttk.Frame(f)
-        top.pack(fill="x")
-        ttk.Label(top, text="1. Your Tekken 4 disc image (USA, SLUS-20328) - the game is built from it on this PC; "
-                  "nothing is downloaded from the game.", wraplength=840, justify="left").pack(anchor="w")
-        r = ttk.Frame(top)
-        r.pack(fill="x", pady=4)
+        tab = self.tab_build
+        tab.columnconfigure(0, weight=1)
+        # your files
+        files = ttk.LabelFrame(tab, text="  " + t("Your game") + "  ", padding=(12, 6))
+        files.grid(row=0, column=0, sticky="we", padx=8, pady=(8, 4))
+        files.columnconfigure(1, weight=1)
         self.var_iso = tk.StringVar(value=self.settings.get("iso", ""))
-        self.ent_iso = ttk.Entry(r, textvariable=self.var_iso)
-        self.ent_iso.pack(side="left", fill="x", expand=True)
-        ttk.Button(r, text="Browse...", command=self.on_browse).pack(side="left", padx=(6, 0))
-        self.btn_verify = ttk.Button(r, text="Check ISO", command=self.on_verify)
-        self.btn_verify.pack(side="left", padx=(6, 0))
-        self.lbl_iso = ttk.Label(top, text="", wraplength=840, justify="left")
-        self.lbl_iso.pack(anchor="w")
-        ttk.Label(top, text="2. Tools needed on this PC", wraplength=840).pack(anchor="w", pady=(8, 0))
-        self.frm_pre = ttk.Frame(top)
-        self.frm_pre.pack(fill="x", padx=14)
-        self.lbl_pre = ttk.Label(self.frm_pre, text="checking...", style="Muted.TLabel")
-        self.lbl_pre.pack(anchor="w")
-        mid = ttk.Frame(f)
-        mid.pack(fill="x", pady=(8, 2))
-        ttk.Label(mid, text="3. Build").pack(side="left")
-        self.btn_build = tk.Button(mid, text="BUILD GAME", font=("Segoe UI", 12, "bold"), bg=COL["accent"], fg="white",
-                                   activebackground=COL["accent_hover"], activeforeground="white", relief="flat",
-                                   padx=18, pady=4, cursor="hand2", command=lambda: self.on_build(False))
-        self.btn_build.pack(side="left", padx=12)
-        self.btn_dry = ttk.Button(mid, text="Dry run (change nothing)", command=lambda: self.on_build(True))
-        self.btn_dry.pack(side="left")
-        self.btn_cancel = ttk.Button(mid, text="Cancel", command=self.on_cancel, state="disabled")
-        self.btn_cancel.pack(side="left", padx=8)
-        self.lbl_build = ttk.Label(f, text="", style="Muted.TLabel", wraplength=880, justify="left")
-        self.lbl_build.pack(anchor="w")
-        body = ttk.Frame(f)
-        body.pack(fill="both", expand=True)
-        steps = ttk.Frame(body)
-        steps.pack(side="left", fill="y", padx=(0, 10))
-        for i, (name, label) in enumerate(core.STEPS):
-            g = tk.Label(steps, text=GLYPH["pending"], width=2, fg=COL["muted"], font=("Segoe UI", 11))
-            t = ttk.Label(steps, text="%d. %s" % (i + 1, label))
-            m = ttk.Label(steps, text="", style="Muted.TLabel")
-            g.grid(row=i, column=0, sticky="w")
-            t.grid(row=i, column=1, sticky="w")
-            m.grid(row=i, column=2, sticky="w", padx=(8, 0))
-            self.step_rows[name] = (g, t, m)
+        ttk.Label(files, text="Tekken 4 USA (.iso)").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.ent_iso = ttk.Entry(files, textvariable=self.var_iso)
+        self.ent_iso.grid(row=0, column=1, sticky="we")
+        ttk.Button(files, text=t("Browse…"), command=self.on_browse).grid(row=0, column=2, padx=(8, 0))
+        self.btn_verify = ttk.Button(files, text=t("Check ISO"), command=self.on_verify)
+        self.btn_verify.grid(row=0, column=3, padx=(8, 0))
+        self.lbl_iso = ttk.Label(files, style="Muted.TLabel", justify="left", wraplength=self.px(610))
+        self.lbl_iso.grid(row=1, column=1, columnspan=3, sticky="we", pady=(0, 4))
+        # build tools
+        tools = ttk.LabelFrame(tab, text="  " + t("Build tools on this PC") + "  ", padding=(12, 6))
+        tools.grid(row=1, column=0, sticky="we", padx=8, pady=4)
+        tools.columnconfigure(0, weight=1)
+        self.tools_tv = ttk.Treeview(tools, columns=("state", "detail"), show="tree headings", height=5,
+                                     selectmode="none")
+        self.tools_tv.heading("#0", text=t("Needed"))
+        self.tools_tv.heading("state", text="")
+        self.tools_tv.heading("detail", text=t("Found"))
+        self.tools_tv.column("#0", width=self.px(310), stretch=False)        # (wide enough for every language)
+        self.tools_tv.column("state", width=self.px(110), stretch=False, anchor="center")
+        self.tools_tv.column("detail", width=self.px(300))
+        self.tools_tv.tag_configure("bad", foreground=COL["bad"])
+        self.tools_tv.tag_configure("good", foreground=theme.C["text"])
+        self.tools_sum = tk.StringVar(value=t("Checking…"))
+        self.tools_sum_lbl = ttk.Label(tools, textvariable=self.tools_sum)
+        self.tools_sum_lbl.grid(row=0, column=0, sticky="w")
+        btns = ttk.Frame(tools)
+        btns.grid(row=0, column=1, sticky="e")
+        self.details_btn = ttk.Button(btns, text=t("Details"), command=self.toggle_tools)
+        self.details_btn.pack(side="left")
+        ttk.Button(btns, text=t("Check again"), command=self.refresh_prereqs).pack(side="left", padx=(8, 0))
+        self.tools_shown = False
+        self.tools_hint = ttk.Label(tools, style="warn.TLabel", wraplength=self.wrap)
+        # build
+        b = ttk.LabelFrame(tab, text="  " + t("Build") + "  ", padding=(12, 6))
+        b.grid(row=2, column=0, sticky="we", padx=8, pady=4)
+        b.columnconfigure(0, weight=1)
+        strip = ttk.Frame(b)
+        strip.grid(row=0, column=0, columnspan=3, sticky="w")
+        titles = (t("Tools"), t("Check ISO"), t("Unpack"), t("Source"),
+                  t("Recompiler"), t("Translate code"), "VU", t("Compile"))
+        for i, ((name, _), title) in enumerate(zip(core.STEPS, titles)):
+            lbl = ttk.Label(strip, text=f"{GLYPH['pending']} {title}", style="Step.TLabel")
+            lbl.grid(row=0, column=i)
+            self.step_rows[name] = (lbl, title)
             self.step_state[name] = "pending"
-        self.bar = ttk.Progressbar(steps, mode="determinate", maximum=1000, length=300)
-        self.bar.grid(row=len(core.STEPS), column=0, columnspan=3, sticky="we", pady=(10, 0))
-        self.lbl_prog = ttk.Label(steps, text="", style="Muted.TLabel")
-        self.lbl_prog.grid(row=len(core.STEPS) + 1, column=0, columnspan=3, sticky="w")
-        self.log = ScrolledText(body, height=10, wrap="none", bg=COL["log_bg"], fg=COL["log_fg"],
-                                font=("Consolas", 9), relief="flat", state="disabled")
-        self.log.pack(side="left", fill="both", expand=True)
-        self.log.tag_config("err", foreground="#ff7b72")
-        self.log.tag_config("step", foreground="#79c0ff")
-        self.log.tag_config("ok", foreground="#7ee787")
+
+        def arrange(event):
+            cols = 8 if sum(w.winfo_reqwidth() for w, _ in self.step_rows.values()) <= event.width - self.px(50) else 4
+            for i, (label, _) in enumerate(self.step_rows.values()):
+                label.grid_configure(row=i // cols, column=i % cols, sticky="w")
+        b.bind("<Configure>", arrange)
+        self.bar = ttk.Progressbar(b, maximum=1000)
+        self.bar.grid(row=1, column=0, columnspan=3, sticky="we", pady=(6, 2))
+        self.lbl_build = ttk.Label(b, text=t("Press BUILD GAME. It takes a few minutes; the game data stays in this folder."),
+                                   style="Muted.TLabel", wraplength=self.px(650), justify="left")
+        self.lbl_build.grid(row=2, column=0, columnspan=2, sticky="w")
+        self.lbl_prog = ttk.Label(b, style="Muted.TLabel")
+        self.lbl_prog.grid(row=2, column=2, sticky="e")
+        row = ttk.Frame(b)
+        row.grid(row=3, column=0, columnspan=3, sticky="we", pady=(8, 2))
+        self.btn_build = ttk.Button(row, text=t("BUILD GAME"), style="Hero.TButton", command=lambda: self.on_build(False))
+        self.btn_build.pack(side="left")
+        self.btn_cancel = ttk.Button(row, text=t("Cancel"), command=self.on_cancel, state="disabled")
+        self.btn_cancel.pack(side="left", padx=8)
+        self.btn_dry = ttk.Button(row, text=t("Dry run"), command=lambda: self.on_build(True))
+        self.btn_dry.pack(side="left")
+        ttk.Button(row, text=t("Open build.log"), command=lambda: self.open_path(core.BUILD_LOG)).pack(side="right")
+        ttk.Button(row, text=t("Report a problem..."), command=self.report_problem).pack(side="right", padx=8)
+        self.check_btn = ttk.Button(b, text=t("Check my problem..."), command=self.check_problem)
+        # log
+        tab.rowconfigure(3, weight=1)
+        self.log = ScrolledText(tab, height=8, font=("Consolas", 9), bg=theme.C["surface"], fg=theme.C["muted"],
+                                insertbackground=theme.C["muted"], relief="flat", state="disabled", wrap="none")
+        self.log.grid(row=3, column=0, sticky="nsew", padx=8, pady=(4, 8))
+        self.log.tag_configure("step", foreground=theme.C["info"])
+        self.log.tag_configure("err", foreground="#ff7b72")
+        if getattr(self, "theme", None) is not None:
+            # the dark theme's thin scroll bar instead of the light Windows one
+            self.log.configure(padx=8, pady=6, highlightthickness=0)
+            self.log.vbar.pack_forget()
+            sb = ttk.Scrollbar(self.log.frame, orient="vertical", command=self.log.yview)
+            sb.pack(side="right", fill="y", before=self.log._w)   # (str(self.log) is its frame)
+            self.log.configure(yscrollcommand=sb.set)
+            self.log.frame.configure(bg=theme.C["surface"], highlightthickness=1,      # (framed like the cards)
+                                     highlightbackground=self.theme.C["line"], highlightcolor=self.theme.C["line"])
+
+        self.log.tag_config("ok", foreground=COL["ok"])
 
     def _auto_iso(self):
         """Background thread. A saved image is kept (a proven other disc gets a hint); otherwise only a proven
@@ -529,7 +743,7 @@ class App(tk.Tk):
 
     def ev_iso_saved(self, path, ok, msg):
         if not ok and self.var_iso.get().strip().strip('"') == path and not self.lbl_iso.cget("text"):
-            self.lbl_iso.config(text="Your saved image: " + msg, foreground=COL["bad"])
+            self.lbl_iso.config(text=_disc_message(False, msg), foreground=COL["bad"])
 
     def ev_iso_scan(self, tekken4, others):
         # The player chose or typed one meanwhile: never overwrite it. A saved path whose file is gone is not a choice.
@@ -542,8 +756,8 @@ class App(tk.Tk):
         self.lbl_iso.config(text=msg, foreground=COL[colour])
 
     def on_browse(self):
-        p = filedialog.askopenfilename(title="Choose your Tekken 4 (USA) ISO",
-                                       filetypes=[("Disc image", "*.iso"), ("All files", "*.*")])
+        p = filedialog.askopenfilename(title=t("Choose your Tekken 4 (USA) ISO"),
+                                       filetypes=[(t("Disc image"), "*.iso"), (t("All files"), "*.*")])
         if p:
             self.var_iso.set(os.path.normpath(p))
             self.on_verify()            # saves the path only when it is Tekken 4 (USA)
@@ -551,9 +765,9 @@ class App(tk.Tk):
     def on_verify(self):
         path = self.var_iso.get().strip().strip('"')
         if not path:
-            self.lbl_iso.config(text="Choose your ISO first.", foreground=COL["bad"])
+            self.lbl_iso.config(text=t("Choose your ISO first."), foreground=COL["bad"])
             return
-        self.lbl_iso.config(text="Checking the disc image...", foreground=COL["muted"])
+        self.lbl_iso.config(text=t("Checking the disc image..."), foreground=COL["muted"])
         self.btn_verify.config(state="disabled")
 
         def work():
@@ -565,7 +779,7 @@ class App(tk.Tk):
 
     def ev_verified(self, path, ok, msg):
         self.btn_verify.config(state="normal")
-        self.lbl_iso.config(text=msg, foreground=COL["ok"] if ok else COL["bad"])
+        self.lbl_iso.config(text=_disc_message(ok, msg), foreground=COL["ok"] if ok else COL["bad"])
         if ok:
             self.settings["iso"] = path
             self.save()
@@ -574,27 +788,30 @@ class App(tk.Tk):
     def _prereq_check(self):
         self.post("prereqs", core.check_prereqs())
 
+    def refresh_prereqs(self):
+        threading.Thread(target=self._prereq_check, daemon=True).start()
+
+    def toggle_tools(self):
+        self.tools_shown = not self.tools_shown
+        if self.tools_shown:
+            self.tools_tv.grid(row=1, column=0, columnspan=2, sticky="we", pady=4)
+            self.tools_hint.grid(row=2, column=0, columnspan=2, sticky="w")
+        else:
+            self.tools_tv.grid_remove()
+            self.tools_hint.grid_remove()
+
     def ev_prereqs(self, items):
-        for w in self.frm_pre.winfo_children():
-            w.destroy()
         self.prereq_ok = all(i["ok"] for i in items)
-        for it in items:
-            row = ttk.Frame(self.frm_pre)
-            row.pack(fill="x", anchor="w")
-            tk.Label(row, text=GLYPH["done"] if it["ok"] else GLYPH["failed"], fg=COL["ok"] if it["ok"] else COL["bad"],
-                     width=2).pack(side="left")
-            det = it["detail"] if len(it["detail"]) <= 72 else "..." + it["detail"][-69:]
-            ttk.Label(row, text="%s  -  %s" % (it["name"], det), wraplength=800,
-                      foreground=COL["muted"] if it["ok"] else COL["bad"]).pack(side="left")
-            if not it["ok"] and it["fix"]:
-                ttk.Label(self.frm_pre, text="      How to get it: " + it["fix"], wraplength=800,
-                          style="Muted.TLabel").pack(anchor="w")
-        if not self.prereq_ok:
-            ttk.Label(self.frm_pre, text="Install what is marked, then press 'Recheck'. (You need an internet connection "
-                      "for the first build: it downloads open-source libraries.)", wraplength=800,
-                      foreground=COL["warn"]).pack(anchor="w", pady=2)
-        ttk.Button(self.frm_pre, text="Recheck", command=lambda: threading.Thread(
-            target=self._prereq_check, daemon=True).start()).pack(anchor="w", pady=2)
+        self.tools_tv.delete(*self.tools_tv.get_children())
+        for item in items:
+            ok = item["ok"]
+            self.tools_tv.insert("", "end", text=t(item["name"]), values=("✔" if ok else "✖", item["detail"]),
+                                 tags=("good" if ok else "bad",))
+        self.tools_sum.set(t("Ready") if self.prereq_ok else t("Install the missing tools, then check again."))
+        self.tools_sum_lbl.configure(foreground=COL["ok"] if self.prereq_ok else COL["warn"])
+        self.tools_hint.configure(text="\n".join(dict.fromkeys(it["fix"] for it in items if it["fix"])))
+        if not self.prereq_ok and not self.tools_shown:
+            self.toggle_tools()
 
     def log_add(self, text, tag=None):
         self.log.config(state="normal")
@@ -607,12 +824,11 @@ class App(tk.Tk):
 
     def set_step(self, name, state, note=None):
         self.step_state[name] = state
-        g, t, m = self.step_rows[name]
-        color = {"pending": COL["muted"], "running": COL["warn"], "done": COL["ok"], "skip": COL["ok"],
-                 "failed": COL["bad"], "plan": COL["accent"]}[state]
-        g.config(text=GLYPH[state], fg=color)
-        if note is not None:
-            m.config(text=note)
+        label, title = self.step_rows[name]
+        style = {"failed": "StepFail", "done": "StepDone", "skip": "StepDone", "running": "StepRun"}
+        label.configure(text=f"{GLYPH[state]} {title}", style=style.get(state, "Step") + ".TLabel")
+        if note:
+            self.set_status(f"{title} · {note}")
 
     def update_bar(self):
         names = [n for n, _ in core.STEPS]
@@ -621,18 +837,18 @@ class App(tk.Tk):
         val = (done + (self.step_frac if self.cur_step else 0.0)) / total
         self.bar.config(value=int(1000 * min(1.0, val)))
         el = time.time() - self.build_started if self.build_started else 0
-        self.lbl_prog.config(text="%d%%   %s elapsed" % (int(val * 100), self.fmt_secs(el)))
+        self.lbl_prog.config(text="%d%%   %s" % (int(val * 100), self.fmt_secs(el)))
 
     def ask_microsoft_terms(self):
         try:
             terms = core.microsoft_license_terms()
         except (OSError, ValueError) as error:
-            messagebox.showerror(TITLE, str(error))
+            messagebox.showerror(TITLE, t("Could not open the file or folder.") + "\n" + str(error))
             return False
         window = tk.Toplevel(self)
-        window.title("Microsoft build libraries - licence terms")
+        window.title(t("Microsoft build libraries - licence terms"))
         window.transient(self)
-        ttk.Label(window, text="Read these terms before accepting. Acceptance downloads build libraries from Microsoft.",
+        ttk.Label(window, text=t("Read these terms before accepting. Acceptance downloads build libraries from Microsoft."),
                   wraplength=760).pack(padx=12, pady=10)
         text = ScrolledText(window, width=95, height=25, wrap="word")
         text.pack(fill="both", expand=True, padx=12)
@@ -644,8 +860,8 @@ class App(tk.Tk):
             window.destroy()
         row = ttk.Frame(window)
         row.pack(pady=12)
-        ttk.Button(row, text="I accept - download build libraries", command=accept).pack(side="left", padx=6)
-        ttk.Button(row, text="Cancel", command=window.destroy).pack(side="left", padx=6)
+        ttk.Button(row, text=t("I accept - download build libraries"), command=accept).pack(side="left", padx=6)
+        ttk.Button(row, text=t("Cancel"), command=window.destroy).pack(side="left", padx=6)
         window.grab_set()
         self.wait_window(window)
         return answer[0]
@@ -653,16 +869,17 @@ class App(tk.Tk):
     def on_build(self, dry):
         if self.build_busy:
             return
-        if self.game:
-            messagebox.showinfo(TITLE, "Close the game or stop the online session before building.")
+        if App.busy(self):
+            messagebox.showinfo(TITLE, t("Close the game or stop the online session before building."))
             return
         iso = self.var_iso.get().strip().strip('"')
         if not iso or not os.path.isfile(iso):
-            self.lbl_iso.config(text="Choose your Tekken 4 (USA) ISO first.", foreground=COL["bad"])
-            messagebox.showinfo(TITLE, "Please choose your Tekken 4 (USA) ISO first (Browse...).")
+            self.lbl_iso.config(text=t("Choose your Tekken 4 (USA) ISO first."), foreground=COL["bad"])
+            messagebox.showinfo(TITLE, t("Choose your Tekken 4 (USA) ISO first."))
             return
         ok, msg = core.accept_iso(iso)      # saved only when the disc id is Tekken 4 (USA)
         if not ok:
+            msg = _disc_message(False, msg)
             self.lbl_iso.config(text=msg, foreground=COL["bad"])
             messagebox.showinfo(TITLE, msg)
             return
@@ -670,7 +887,8 @@ class App(tk.Tk):
         self.save()
         ps = core.powershell_problem()     # Wine/Proton: build_game.ps1 cannot run there ('' on Windows)
         if ps:
-            messagebox.showerror(TITLE, ps)
+            messagebox.showerror(TITLE, ps if i18n.language() == "en" else
+                                 t("PowerShell is unavailable. Build the game on Windows. See docs/LINUX_STEAM_DECK.md."))
             return
         accept_microsoft = False
         if not dry and core.bundled_toolchain() and not core.sysroot_ready():
@@ -679,17 +897,18 @@ class App(tk.Tk):
             accept_microsoft = True
         script = core.build_script()
         if not os.path.isfile(script):
-            messagebox.showerror(TITLE, "Missing: %s\nThis folder is incomplete." % script)
+            messagebox.showerror(TITLE, t("This folder is incomplete. Missing file") + "\n" + script)
             return
         for n, _ in core.STEPS:
             self.set_step(n, "pending", "")
         self.cur_step, self.step_frac, self.build_failed = None, 0.0, False
+        self._leave_idle_lobby()
         self.build_busy, self.build_dry = True, dry
         self.build_started = time.time()
         self.btn_build.config(state="disabled")
         self.btn_dry.config(state="disabled")
         self.btn_cancel.config(state="normal")
-        self.lbl_build.config(text="Dry run..." if dry else "Building... (keep this window open)", foreground=COL["warn"])
+        self.lbl_build.config(text=t("Dry run") if dry else t("Building the game…"), foreground=COL["warn"])
         self.log.config(state="normal")
         self.log.delete("1.0", "end")
         self.log.config(state="disabled")
@@ -715,7 +934,7 @@ class App(tk.Tk):
                 self.post("bline", raw.decode("utf-8", "replace").rstrip("\r\n"))
             code = self.build_proc.wait()
         except OSError as e:
-            self.post("bline", "Could not start Python: %s" % e)
+            self.post("bline", t("Could not start Python.") + " " + str(e))
             code = 1
         self.post("bdone", code)
 
@@ -735,7 +954,7 @@ class App(tk.Tk):
             if r and self.cur_step and self.step_state.get(self.cur_step) == "running":
                 res = r.group(1)
                 st = "plan" if res in ("would run",) else ("skip" if res in ("up to date", "exists", "checked") else "done")
-                self.set_step(self.cur_step, st, "%s (%ss)" % (res, r.group(2)))
+                self.set_step(self.cur_step, st, "%s (%ss)" % (t(res), r.group(2)))
                 self.cur_step, self.step_frac = None, 0.0
                 tag = "ok"
             elif self.cur_step == "extract":
@@ -756,11 +975,11 @@ class App(tk.Tk):
     def ev_ninja(self, done, total):
         if self.cur_step == "runtime" or self.step_state.get("runtime") == "running":
             self.step_frac = done / float(total)
-            self.set_step("runtime", "running", "%d / %d files" % (done, total))
+            self.set_step("runtime", "running", t("{done} / {total} files", done=done, total=total))
             self.update_bar()
         elif self.cur_step in ("tools",):
             self.step_frac = done / float(total)
-            self.set_step("tools", "running", "%d / %d files" % (done, total))
+            self.set_step("tools", "running", t("{done} / {total} files", done=done, total=total))
             self.update_bar()
 
     def ev_bdone(self, code):
@@ -778,15 +997,19 @@ class App(tk.Tk):
         self.step_frac = 0.0
         self.update_bar()
         if cancelled:
-            msg, color = "Cancelled. Press BUILD GAME again to continue where it stopped.", COL["warn"]
+            msg, color = t("Cancelled. Press BUILD GAME again to continue where it stopped."), COL["warn"]
         elif ok and self.build_dry:
-            msg, color = "Dry run finished: nothing was changed. The steps marked with a triangle would run.", COL["ok"]
+            msg, color = t("Dry run finished. Nothing changed. Triangles show which steps would run."), COL["ok"]
         elif ok:
-            msg, color = "Build finished. Go to 'Play offline' and press PLAY.", COL["ok"]
+            msg, color = t("Build finished. You can play now."), COL["ok"]
         else:
-            msg, color = ("The build stopped (see the red lines in the log and the step marked with a cross). "
-                          "Full log: %s" % core.BUILD_LOG), COL["bad"]
+            msg = t("The build stopped.") + " " + t("Check the red lines in the log and the step marked with a cross.")
+            msg, color = msg + "\n" + t("Log") + " · " + core.BUILD_LOG, COL["bad"]
         self.lbl_build.config(text=msg, foreground=color)
+        if not ok and not cancelled:
+            self.check_btn.grid(row=4, column=0, sticky="w", pady=4)
+        else:
+            self.check_btn.grid_remove()
         self.settings["last_build"] = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "ok": ok, "dry_run": self.build_dry,
                                        "log": core.BUILD_LOG}
         self.save()
@@ -795,7 +1018,7 @@ class App(tk.Tk):
         if ok and not self.build_dry:
             self.nb.select(self.tab_play)
         elif not ok and not cancelled:
-            messagebox.showerror(TITLE, "The build stopped.\n\n%s\n\nFull log:\n%s" % (self.last_error_hint(), core.BUILD_LOG))
+            messagebox.showerror(TITLE, t("The build stopped.") + "\n\n" + self.last_error_hint() + "\n\n" + t("Log") + "\n" + core.BUILD_LOG)
 
     def last_error_hint(self):
         txt = self.log.get("1.0", "end").splitlines()
@@ -808,143 +1031,130 @@ class App(tk.Tk):
 
     def on_cancel(self):
         if self.build_proc and self.build_proc.poll() is None:
-            if messagebox.askyesno(TITLE, "Stop the build? The next BUILD GAME continues where it stopped."):
+            if messagebox.askyesno(TITLE, t("Stop the build? You can resume it later.")):
                 self._cancelled = True
                 core.kill_tree(self.build_proc)
 
     # ============================================================ Settings tab
+    def _resolution(self, key):
+        return {"auto": t("Auto"), "low": t("Low (480p)"), "lowest": t("Lowest (0.5×)"),
+                "native": t("Native (640×448)")}.get(key, core.RES_LABEL[key])
+
     def _build_settings(self):
-        f = self.tab_set
+        tab = self.tab_set
+        self.settings_scroll = VScroll(tab, self.px)
+        box = ttk.Frame(self.settings_scroll.inner, padding=(24, 16))
+        box.pack(fill="both", expand=True)
+        left = ttk.Frame(box)
+        left.grid(row=0, column=0, sticky="nwe", padx=(0, 12))
+        box.columnconfigure((0, 1), weight=1, uniform="sides")
+        right = ttk.Frame(box)
+        right.grid(row=0, column=1, sticky="nwe")
+
+        def group(parent, title):
+            frame = ttk.LabelFrame(parent, text="  " + title + "  ", padding=(12, 6))
+            frame.pack(fill="x", pady=(0, 6))
+            return frame
+
         s = self.settings
-        ttk.Label(f, text="Settings", font=("Segoe UI", 14, "bold")).grid(row=0, column=0, columnspan=3, sticky="w")
-        ttk.Label(f, text="Saved in launcher\\settings.json, used the next time you press PLAY.",
-                  style="Muted.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 12))
-        ttk.Label(f, text="Internal resolution").grid(row=2, column=0, sticky="w", pady=4)
-        self.var_res = tk.StringVar(value=core.RES_LABEL[s["resolution"]])
-        cb = ttk.Combobox(f, textvariable=self.var_res, values=[l for _, l, _ in core.RESOLUTIONS], state="readonly",
-                          width=38)
-        cb.grid(row=2, column=1, sticky="w", padx=10)
-        cb.bind("<<ComboboxSelected>>", lambda e: self.on_setting())
-        self.lbl_res = ttk.Label(f, text="", style="Muted.TLabel", wraplength=300)
-        self.lbl_res.grid(row=2, column=2, sticky="w")
-        ttk.Label(f, text="Higher than Native is experimental: thin vertical lines and small steps can show at 64x32 pixel "
-                  "borders.", style="Muted.TLabel", wraplength=700).grid(row=3, column=1, columnspan=2, sticky="w", padx=10)
-        self.var_sound = tk.BooleanVar(value=s["sound"])
-        self.var_debug = tk.BooleanVar(value=s["debug_panel"])
-        self.var_full = tk.BooleanVar(value=s["fullscreen"])
-        self.var_aa = tk.BooleanVar(value=s["aa"])
-        self.var_prog = tk.BooleanVar(value=s["progressive"])
-        self.var_excl = tk.BooleanVar(value=s["fullscreen_exclusive"])
-        self.var_unlock = tk.BooleanVar(value=s["unlock_all"])
-        self.var_wide = tk.BooleanVar(value=s.get("widescreen", False))
         self.chk = {}
-        rows = [("sound", "Sound (music, effects, voices)", self.var_sound, "TEKKEN4_SOUND"),
-                ("debug", "Show the debug panel at start (off for normal play; F1 toggles it in the game)",
-                 self.var_debug, "PS2X_DEBUG_PANEL"),
-                ("full", "Start in fullscreen", self.var_full, "fullscreen"),
-                ("aa", "Anti-aliasing", self.var_aa, "aa"),
-                ("prog", "Progressive scan (sharper picture, no interlace flicker)", self.var_prog, "progressive"),
-                ("excl", "Exclusive fullscreen (a little less input lag; F11 / Alt+Enter toggle)", self.var_excl,
-                 "TEKKEN4_FULLSCREEN"),
-                ("unlock", "All characters unlocked (your save is not changed)", self.var_unlock, "TEKKEN4_UNLOCK_ALL"),
-                ("wide", "Widescreen 16:9 (wider view in fights, HUD and menus stay 4:3; F9 in the game; plays online "
-                 "with 4:3 players)", self.var_wide, "widescreen")]
-        for i, (key, text, var, _) in enumerate(rows):
-            c = ttk.Checkbutton(f, text=text, variable=var, command=self.on_setting)
-            c.grid(row=4 + i, column=0, columnspan=2, sticky="w", pady=4)
-            n = ttk.Label(f, text="", style="Muted.TLabel", wraplength=300)
-            n.grid(row=4 + i, column=2, sticky="w")
-            self.chk[key] = (c, n)
-        r = 4 + len(rows)
-        ttk.Separator(f).grid(row=r, column=0, columnspan=3, sticky="we", pady=14)
-        ttk.Label(f, text="Game build:").grid(row=r + 1, column=0, sticky="w")
-        self.lbl_exe = ttk.Label(f, text="", style="Muted.TLabel", wraplength=700)
-        self.lbl_exe.grid(row=r + 1, column=1, columnspan=2, sticky="w", padx=10)
-        ttk.Label(f, text="Saves go to:").grid(row=r + 2, column=0, sticky="w", pady=4)
-        ttk.Label(f, text=core.SAVE_DIR, style="Muted.TLabel").grid(row=r + 2, column=1, columnspan=2, sticky="w", padx=10)
+        self.options = {}
+
+        def toggle(parent, key, label, flag=None):
+            value = self.options[key] = tk.BooleanVar(value=s[key])
+            button = ttk.Checkbutton(parent, text=label, variable=value, style=self.wrap_style("TCheckbutton", 330),
+                                     command=self.on_setting)
+            button.pack(anchor="w", pady=2)
+            if flag:
+                self.chk[flag] = button
+
+        display = group(left, t("Display"))
+        toggle(display, "fullscreen", t("Fullscreen"), "fullscreen")
+        toggle(display, "fullscreen_exclusive", t("Exclusive fullscreen (F11 / Alt+Enter)"))
+        picture = group(left, t("Picture format"))
+        toggle(picture, "widescreen", t("Widescreen fights (16:9, F9)"), "widescreen")
+        toggle(picture, "progressive", t("Progressive scan"), "progressive")
+        toggle(picture, "aa", t("Anti-aliasing"), "aa")
+        self.gfx_hint = ttk.Label(picture, style="Muted.TLabel", wraplength=self.px(340))
+        self.gfx_hint.pack(anchor="w")
+        panel = group(left, t("Language"))
+        languages = (t("Auto"), *i18n.LANGUAGES.values())
+        language = ttk.Combobox(panel, state="readonly", values=languages, width=24)
+        choice = self.settings.get("language")
+        language.current(i18n.CHOICES.index(choice) if choice in i18n.CHOICES else 0)
+        language.pack(anchor="w")
+
+        def save_language(event):
+            s["language"] = i18n.CHOICES[language.current()]
+            self.save()
+        language.bind("<<ComboboxSelected>>", save_language)
+        ttk.Label(panel, text=t("Restart to change language."), style="Muted.TLabel",
+                  wraplength=self.px(340)).pack(anchor="w", pady=4)
+        paths = group(left, t("Game settings"))
+        ttk.Label(paths, text=t("Game build:")).pack(anchor="w")
+        self.lbl_exe = ttk.Label(paths, style="Muted.TLabel", wraplength=self.px(340))
+        self.lbl_exe.pack(anchor="w")
+        ttk.Label(paths, text=t("Saves go to:")).pack(anchor="w", pady=(5, 0))
+        ttk.Label(paths, text=core.SAVE_DIR, wraplength=self.px(340), style="Muted.TLabel").pack(anchor="w")
+        sound = group(right, t("Sound and start"))
+        toggle(sound, "sound", t("Sound"))
+        toggle(sound, "debug_panel", t("Debug panel (F1)"))
+        gfx = group(right, t("Internal resolution"))
+        self.var_res = tk.StringVar(value=s["resolution"])
+        keys = list(core.RES_LABEL)
+        for part in (keys[:2], keys[2:4], keys[4:]):
+            row = ttk.Frame(gfx)
+            row.pack(anchor="w")
+            for key in part:
+                ttk.Radiobutton(row, text=self._resolution(key), value=key, variable=self.var_res,
+                                command=self.on_setting).pack(side="left", padx=(0, 14))
+        self.lbl_res = ttk.Label(gfx, style="Muted.TLabel", wraplength=self.px(340))
+        self.lbl_res.pack(anchor="w", pady=(4, 0))
+        net = group(right, t("Online input delay"))
+        self.input_delay = tk.StringVar(value=s["input_delay"])
+        row = ttk.Frame(net)
+        row.pack(anchor="w")
+        for key in ("auto", "0", "1", "2", "3", "4"):
+            ttk.Radiobutton(row, text=t("Auto") if key == "auto" else key, value=key, variable=self.input_delay,
+                            command=self.on_setting).pack(side="left", padx=(0, 10))
+        unlock = group(right, t("Unlocks"))
+        toggle(unlock, "unlock_all", t("Unlock all fighters without changing saves"))
+        ctl = ttk.LabelFrame(box, text="  " + t("Controls") + "  ", padding=(12, 6))
+        ctl.grid(row=1, column=0, columnspan=2, sticky="we")
+        self.controls_btn = ttk.Button(ctl, text=t("Set up controllers…"), command=self.open_controls)
+        self.controls_btn.pack(anchor="w")
+        self.settings_scroll.adopt()
         self.update_settings_notes()
 
     def update_settings_notes(self):
-        s = self.settings
-        exe, why = core.find_runtime(s)
+        exe, why = core.find_runtime(self.settings)
         sup = core.graphics_support(exe)
-        names = core.graphics_env_names()
-        self.lbl_res.config(text="-> TEKKEN4_INTERNAL_RES=%s" % core.internal_res(s) +
-                            (" (your screen: %dp)" % core.screen_height() if s["resolution"] == "auto" else ""))
-        names = dict(names, widescreen="TEKKEN4_WIDESCREEN")
-        for key, flag in (("full", "fullscreen"), ("aa", "aa"), ("prog", "progressive"), ("wide", "widescreen")):
-            c, n = self.chk[key]
-            if sup[flag]:
-                c.state(["!disabled"])
-                n.config(text="(%s)" % names[flag])
-            else:
-                c.state(["disabled"])
-                n.config(text="not in this build yet (%s)" % names[flag] if exe else "needs a built game")
-        if not sup["fullscreen"]:
-            self.chk["full"][1].config(text="Not in this build yet. In the game try Alt+Enter or F11.")
-        self.lbl_exe.config(text="%s (%s)" % (exe, why) if exe else why)
+        for flag, button in self.chk.items():
+            button.state(["!disabled"] if sup[flag] else ["disabled"])
+        self.gfx_hint.configure(text="" if exe else t("Build the game first."))
+        self.lbl_res.config(text=core.internal_res(self.settings) + " · " + t("Higher resolutions can show thin lines."))
+        self.lbl_exe.config(text=exe or t("Build the game first."))
 
     def on_setting(self):
-        s = self.settings
-        for k, l, _ in core.RESOLUTIONS:
-            if l == self.var_res.get():
-                s["resolution"] = k
-        s["sound"], s["debug_panel"] = bool(self.var_sound.get()), bool(self.var_debug.get())
-        s["fullscreen"], s["aa"], s["progressive"] = bool(self.var_full.get()), bool(self.var_aa.get()), bool(self.var_prog.get())
-        s["fullscreen_exclusive"], s["unlock_all"] = bool(self.var_excl.get()), bool(self.var_unlock.get())
-        s["widescreen"] = bool(self.var_wide.get())
+        self.settings.update({name: var.get() for name, var in self.options.items()})
+        self.settings.update(resolution=self.var_res.get(), input_delay=self.input_delay.get())
         self.save()
         self.update_settings_notes()
         self.refresh_play()
 
-    # ============================================================ Controls tab
-    def _build_controls(self):
-        f = self.tab_ctl
-        ttk.Label(f, text="Controls (player 1)", font=("Segoe UI", 14, "bold")).pack(anchor="w")
-        ttk.Label(f, text=CONTROLS_NOTE, style="Muted.TLabel", wraplength=820, justify="left").pack(anchor="w", pady=(0, 10))
-        tv = ttk.Treeview(f, columns=("kb", "pad"), show="tree headings", height=len(CONTROLS), selectmode="none")
-        tv.heading("#0", text="PS2 button / action")
-        tv.heading("kb", text="Keyboard")
-        tv.heading("pad", text="Gamepad (Xbox layout)")
-        tv.column("#0", width=260)
-        tv.column("kb", width=300)
-        tv.column("pad", width=220)
-        for a, k, g in CONTROLS:
-            tv.insert("", "end", text=a, values=(k, g))
-        tv.pack(fill="x")
-        ttk.Label(f, text="In Tekken 4: Square = left punch, Triangle = right punch, Cross = left kick, "
-                  "Circle = right kick.", style="Muted.TLabel").pack(anchor="w", pady=8)
-
-    # ============================================================ Online tab
-    def _scrolled(self, outer):
-        """A frame inside `outer` that scrolls vertically (mouse wheel too), so nothing is cut off at 125-200 %
-        display scaling."""
-        canvas = tk.Canvas(outer, highlightthickness=0, borderwidth=0)
-        bar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
-        inner = ttk.Frame(canvas)
-        item = canvas.create_window((0, 0), window=inner, anchor="nw")
-        canvas.configure(yscrollcommand=bar.set)
-        bar.pack(side="right", fill="y")
-        canvas.pack(side="left", fill="both", expand=True)
-        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(item, width=e.width))
-
-        def wheel(e):
-            if canvas.yview() != (0.0, 1.0):
-                canvas.yview_scroll(int(-e.delta / 120) or (-1 if e.delta > 0 else 1), "units")
-        canvas.bind("<Enter>", lambda e: canvas.bind_all("<MouseWheel>", wheel))
-        canvas.bind("<Leave>", lambda e: canvas.unbind_all("<MouseWheel>"))
-        self.online_canvas = canvas
-        return inner
+    def wrap_style(self, cls, width):
+        """A ttk style for check / radio buttons whose text wraps at `width` (pixels at 100 %): a long label in
+        another language takes two lines instead of pushing the window wider."""
+        name = f"W{width}.{cls}"
+        ttk.Style(self).configure(name, wraplength=self.px(width))
+        return name
 
     def _build_online(self):
-        f = self._scrolled(self.tab_online)
-        wrap = 840
-        ttk.Label(f, text="Online by direct IP or VPN", font=("Segoe UI", 14, "bold")).pack(anchor="w")
-        ttk.Label(f, text=online_banner() + " " + BANNER_NO_LOBBY, foreground=COL["warn"], wraplength=wrap,
-                  justify="left").pack(anchor="w", pady=(4, 6))
-        ttk.Label(f, text="One player hosts, the other joins with the host's address. Both press START ONLINE at "
-                  "about the same time; each PC first checks its own game files (this can take a few minutes).",
+        f = self._scrolled(self.tab_ip)
+        self.online_canvas = self.scrolls[self.tab_ip].canvas
+        wrap = self.wrap
+        ttk.Label(f, text=t("Play by IP"), style="H2.TLabel").pack(anchor="w")
+        ttk.Label(f, text=t("One player hosts. The other enters the host’s address. Both press Start online."),
                   wraplength=wrap, justify="left").pack(anchor="w")
         self.lbl_online_version = ttk.Label(f, text="", wraplength=wrap, justify="left")
         self.lbl_online_version.pack(anchor="w", pady=(2, 0))
@@ -953,53 +1163,51 @@ class App(tk.Tk):
         self.var_online_role.trace_add("write", lambda *a: self._refresh_online_role())
         row = ttk.Frame(f)
         row.pack(anchor="w", pady=(8, 4))
-        ttk.Radiobutton(row, text="Host (player 1)", variable=self.var_online_role, value="host").pack(side="left")
-        ttk.Radiobutton(row, text="Join (player 2)", variable=self.var_online_role, value="join").pack(side="left", padx=20)
+        ttk.Radiobutton(row, text=t("Host (player 1)"), variable=self.var_online_role, value="host").pack(side="left")
+        ttk.Radiobutton(row, text=t("Join (player 2)"), variable=self.var_online_role, value="join").pack(side="left", padx=20)
         self.var_online_peer = tk.StringVar()
         self.var_online_port = tk.StringVar(value=str(core.DEFAULT_ONLINE_PORT))
         self.var_online_port.trace_add("write", lambda *a: self._refresh_online_port())
-        self.var_online_addr = tk.StringVar(value="looking up...")
+        self.var_online_addr = tk.StringVar()
         row = ttk.Frame(f)
         row.pack(anchor="w", pady=2)
-        ttk.Label(row, text="Your address for the other player", width=31).pack(side="left")
+        ttk.Label(row, background=theme.C["bg"], text=t("Your address"), width=31).pack(side="left")
         ttk.Entry(row, textvariable=self.var_online_addr, width=30, state="readonly").pack(side="left")
-        self.btn_online_copy = ttk.Button(row, text="Copy", command=self.on_copy_online_addr, state="disabled")
+        self.btn_online_copy = ttk.Button(row, text=t("Copy"), command=self.on_copy_online_addr, state="disabled")
         self.btn_online_copy.pack(side="left", padx=8)
         self.lbl_online_addr = ttk.Label(f, text="", style="Muted.TLabel", wraplength=wrap, justify="left")
         self.lbl_online_addr.pack(anchor="w")
         row = ttk.Frame(f)
         row.pack(anchor="w", pady=(6, 0))
-        ttk.Label(row, text="Host address (Join only)", width=31).pack(side="left")
+        ttk.Label(row, background=theme.C["bg"], text=t("Host address"), width=31).pack(side="left")
         self.ent_online_peer = ttk.Entry(row, textvariable=self.var_online_peer, width=30)
         self.ent_online_peer.pack(side="left")
         row = ttk.Frame(f)
         row.pack(anchor="w", pady=(6, 0))
-        ttk.Label(row, text="UDP port (same on both PCs)", width=31).pack(side="left")
+        ttk.Label(row, background=theme.C["bg"], text=t("UDP port"), width=31).pack(side="left")
         ttk.Entry(row, textvariable=self.var_online_port, width=10).pack(side="left")
         self.var_auto_vs = tk.BooleanVar(value=self.settings.get("auto_vs", True))
-        ttk.Checkbutton(f, text="Start at VS character select (the game walks the menus itself; both players "
-                        "must use the same setting)", variable=self.var_auto_vs,
+        ttk.Checkbutton(f, text=t("Start at VS character select on both PCs"), variable=self.var_auto_vs,
                         command=self.on_auto_vs).pack(anchor="w", pady=(6, 0))
         row = ttk.Frame(f)
         row.pack(anchor="w", pady=8)
-        self.btn_online = ttk.Button(row, text="START ONLINE", command=self.on_online)
+        self.btn_online = ttk.Button(row, text=t("Start online"), style="Accent.TButton", command=self.on_online)
         self.btn_online.pack(side="left")
-        ttk.Button(row, text="Stop session", command=self.on_stop).pack(side="left", padx=8)
-        ttk.Button(row, text="Open session log", command=lambda: self.open_path(core.LAST_RUN_LOG)).pack(side="left")
+        ttk.Button(row, text=t("Stop session"), command=self.on_stop).pack(side="left", padx=8)
+        ttk.Button(row, text=t("Open session log"), command=lambda: self.open_path(core.LAST_RUN_LOG)).pack(side="left")
         self.lbl_online_state = ttk.Label(f, text="", font=("Segoe UI", 10, "bold"), wraplength=wrap, justify="left")
         self.lbl_online_state.pack(anchor="w", pady=(0, 2))
         self.lbl_online_status = ttk.Label(f, text="", wraplength=wrap, justify="left", style="Muted.TLabel")
         self.lbl_online_status.pack(anchor="w")
-        ttk.Label(f, text="Help", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(10, 0))
-        ttk.Label(f, text=JOIN_HELP, style="Muted.TLabel", wraplength=wrap, justify="left").pack(anchor="w")
+        ttk.Label(f, text=t("Help"), font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(10, 0))
+        ttk.Label(f, text=t(JOIN_HELP), style="Muted.TLabel", wraplength=wrap, justify="left").pack(anchor="w")
         self.lbl_online_port = ttk.Label(f, text="", style="Muted.TLabel", wraplength=wrap, justify="left")
         self.lbl_online_port.pack(anchor="w", pady=(4, 0))
-        ttk.Label(f, text=LEAVE_NOTE, wraplength=wrap, style="Muted.TLabel", justify="left").pack(anchor="w",
+        ttk.Label(f, text=t(LEAVE_NOTE), wraplength=wrap, style="Muted.TLabel", justify="left").pack(anchor="w",
                                                                                                  pady=(4, 0))
         self._set_online_state("idle")
         self._refresh_online_port()
         self._refresh_online_role()
-        threading.Thread(target=self._lookup_addresses, daemon=True).start()
 
     def _lookup_addresses(self):
         try:
@@ -1023,20 +1231,20 @@ class App(tk.Tk):
             port = str(core.parse_port(port))
         except ValueError:
             port = str(core.DEFAULT_ONLINE_PORT) if not port else port
-        self.lbl_online_port.config(text=PORT_HELP.format(port=port))
+        self.lbl_online_port.config(text=t(PORT_HELP).format(port=port))
 
     def _refresh_online_address(self):
         addrs = self._online_addrs
         if addrs is None:
-            text, note = "looking up...", "Looking up this PC's network address."
+            text, note = "", t("Checking…")
         elif not addrs:
-            text, note = "", "No IPv4 address found on this PC. Check the network or VPN connection."
+            text, note = "", t("Check your network or VPN connection.")
         else:
-            text, note = addrs[0], ADDRESS_NOTE
+            text, note = addrs[0], t(ADDRESS_NOTE)
             if len(addrs) > 1:
-                note += " Other addresses of this PC: " + ", ".join(address_label(a) for a in addrs[1:]) + "."
+                note += "  " + ", ".join(address_label(a) for a in addrs[1:]) + "."
         if self.var_online_role.get() == "join":
-            note = "Join: you do not need your own address. Enter the host's address below."
+            note = t("Enter the host’s address below.")
         self.var_online_addr.set(text)
         self.lbl_online_addr.config(text=note)
         self.btn_online_copy.state(["!disabled"] if addrs else ["disabled"])
@@ -1048,7 +1256,7 @@ class App(tk.Tk):
         text = self._online_addrs[0]
         self.clipboard_clear()
         self.clipboard_append(text)
-        self.lbl_online_addr.config(text="Copied: " + text)
+        self.lbl_online_addr.config(text=t("Copied {address}", address=text))
 
     def _set_online_state(self, kind, text=None):
         """The bold state line. `text` overrides the state's own text (a refusal before the start). The port named is
@@ -1068,21 +1276,26 @@ class App(tk.Tk):
     def on_online(self):
         if self.game or self.build_busy:
             return
+        if getattr(self, "online", None) and self.online.busy():
+            self._set_online_state("config", t("Leave matchmaking first."))
+            return
         self.nb.select(self.tab_online)
         holder = core.run_lock_holder()
         if holder:
-            self._set_online_state("config", "Another game holds logs\\run.lock (%s). Close it first." % holder)
+            self._set_online_state("config", t("Close the other game first ({holder}).", holder=holder))
             return
         role = self.var_online_role.get()
         self._online_port = None
         self._online_code = 0
         try:
+            if getattr(self, "online", None):
+                self._leave_idle_lobby()
             run = core.OnlineRun(self.settings, role, self.var_online_peer.get() if role == "join" else "",
                                  self.var_online_port.get())
             run.start()
         except (OSError, ValueError) as e:
             # A refusal (address, port, no build) stays on this tab as plain text: no dialog.
-            self._set_online_state("config", "Not started: %s" % e)
+            self._set_online_state("config", t("Not started: {error}", error=t(str(e))))
             return
         core.take_run_lock()
         self.game = run
@@ -1101,19 +1314,33 @@ class App(tk.Tk):
         self.after(1000, self._refresh_online_log)
 
     # ============================================================ closing
+    def confirm_controls(self):
+        controls = getattr(self, "_controls_dlg", None)
+        if controls and controls.dirty:
+            controls.close()
+            return not controls.dirty
+        return True
+
     def on_close(self):
+        if not App.confirm_controls(self):
+            return
         if self.build_busy:
-            if not messagebox.askyesno(TITLE, "A build is running. Stop it and close the launcher?\n"
-                                       "(The next BUILD GAME continues where it stopped.)"):
+            if not messagebox.askyesno(TITLE, t("Stop the build and close the launcher? You can resume the build later.")):
                 return
             self._cancelled = True
             core.kill_tree(self.build_proc)
         if self.game:
-            if isinstance(self.game, core.OnlineRun) and not messagebox.askyesno(
-                    TITLE, "Closing the launcher ends your online game now. Close it?"):
+            lobby = getattr(getattr(self, "online", None), "_lobby_game", None)
+            if (isinstance(self.game, core.OnlineRun) or self.game is lobby) and not messagebox.askyesno(
+                    TITLE, t("Closing the launcher ends your online game now. Close it?")):
                 return
             self.game.stop()
-            core.release_run_lock()
+            if self.game is not getattr(getattr(self, "online", None), "_lobby_game", None):
+                core.release_run_lock()
+        if getattr(self, "online", None):
+            self.online.on_close()
+        if getattr(self, "pump_timer", None):
+            self.after_cancel(self.pump_timer)
         self.destroy()
 
 
@@ -1260,19 +1487,45 @@ def selftest(c=None):
     return 1 if wrong else 0
 
 
+def writable_install(root):
+    # Windows access checks do not reliably reflect ACLs. Use the same directories as Build and Save.
+    try:
+        for folder in (root, os.path.join(root, "launcher")):
+            # tempfile retries PermissionError on Windows when os.access is misleading.
+            path = os.path.join(folder, ".t4-write-" + os.urandom(16).hex())
+            delete_on_close = getattr(os, "O_TEMPORARY", 0)
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | delete_on_close, 0o600)
+            os.close(fd)
+            if not delete_on_close:
+                os.unlink(path)
+    except OSError:
+        return False
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--screenshot", metavar="PNG")
-    ap.add_argument("--tab", type=int, default=0)
+    ap.add_argument("--tab", type=int, default=None)
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--auto-dry-run", action="store_true", help="test: press 'Dry run' after start")
     ap.add_argument("--auto-play", type=float, metavar="SECONDS", help="test: press PLAY, stop the game after SECONDS")
     a = ap.parse_args()
     if a.selftest:
         sys.exit(selftest())
+    if not a.screenshot and not updater.startup():
+        return 0
     enable_dpi_awareness()
+    if core.IS_RELEASE and not a.screenshot and not writable_install(core.ROOT):
+        init(read_settings_readonly(core).get("language", "auto"))
+        messagebox.showerror(TITLE, t("Extract the whole zip to a folder you can write to, then start the launcher there."))
+        return 1
     app = App()
-    if a.tab:
+    if not a.screenshot:
+        updater.register_window(app)
+        if not a.auto_play and not a.auto_dry_run:
+            app.after(800, app.first_start_hint)
+    if a.tab is not None:
         app.nb.select(a.tab)
     if a.auto_dry_run:
         app.nb.select(app.tab_build)
@@ -1292,4 +1545,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

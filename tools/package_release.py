@@ -65,20 +65,34 @@ NOTES_NAME = re.compile(r"RELEASE_NOTES_[^/\\]+\.md")
 # config\: the two files the recompile step reads (build_game.py: ps2_recomp.exe config/ghidra_export.toml, which
 # names config/function_map.csv). The Ghidra tables and the analyzer seed are maintainer inputs only.
 CONFIG_FILES = ("ghidra_export.toml", "function_map.csv")
-LAUNCHER_FILES = ("t4core.py", "t4_launcher.pyw", "t4_report.py", "t4_cli.py")
+LAUNCHER_FILES = (
+    "control_languages.json", "controls_ui.py", "dialog_languages.json", "first_start.py", "languages.json",
+    "problem_check.py", "problem_check_ui.py", "problem_report_ui.py", "release_sig.py", "scroll_area.py",
+    "t4_cli.py", "t4_controls.py", "t4_controls_ini.py", "t4_help.py", "t4_i18n.py", "t4_launcher.pyw",
+    "t4_online.py", "t4_pads.py", "t4_report.py", "t4core.py", "tab_look.py", "update_languages.json",
+    "updater.py",
+)
+ONLINE_FILES = (
+    "servers.json", "t4lobby/LICENSE", "t4lobby/SOURCE.json", "t4lobby/__init__.py",
+    "t4lobby/auto_spectate.py", "t4lobby/buildid.py", "t4lobby/chat.py", "t4lobby/client.py",
+    "t4lobby/compatibility.py", "t4lobby/dialogs.py", "t4lobby/fighters.py", "t4lobby/fwcheck.py",
+    "t4lobby/handover.py", "t4lobby/i18n.py", "t4lobby/i18n_de.py", "t4lobby/i18n_es.py",
+    "t4lobby/i18n_fr.py", "t4lobby/i18n_ja.py", "t4lobby/i18n_known.py", "t4lobby/i18n_ko.py",
+    "t4lobby/i18n_pt_br.py", "t4lobby/lag.py", "t4lobby/match_driver.py", "t4lobby/nat.py",
+    "t4lobby/netinfo.py", "t4lobby/notify.py", "t4lobby/padmap.py", "t4lobby/padnav.py", "t4lobby/portmap.py",
+    "t4lobby/private_chat.py", "t4lobby/proto.py", "t4lobby/ranks.py", "t4lobby/report_upload.py",
+    "t4lobby/servers.py", "t4lobby/sets.py", "t4lobby/spectate.py", "t4lobby/t4game.py", "t4lobby/theme.py",
+    "t4lobby/tk_challenges.py", "t4lobby/tk_private_chat.py", "t4lobby/tk_ranked_chars.py",
+    "t4lobby/tk_rooms.py", "t4lobby/tk_search.py", "t4lobby/tk_spectate.py", "t4lobby/tk_stats.py",
+    "t4lobby/tk_tab.py", "t4lobby/tk_tour.py", "t4lobby/tk_views.py", "t4lobby/tklist.py",
+    "t4lobby/tour_client.py", "t4lobby/tour_text.py", "t4lobby/winfront.py",
+)
+STARTER = "Tekken 4 Online.exe"
 REQUIRED_NOTICES = {"ffmpeg-bundle", "zlib", "libjxl", "highway", "brotli", "libwebp", "libvpx", "openexr",
                     "freetype", "harfbuzz", "fribidi", "libass"}
 REQUIRED_LICENSES = {"project", "python", "llvm", "ps2recomp", "ffmpeg", "microsoft-build-tools", "microsoft-windows-sdk", *FETCH}
 # Reviewed 0.1.6-beta bundle. Only reuse its launcher (0.1.9) and start files. No code from it is executed.
 BUNDLE_SHA256 = "f7d55034ce3a1e911a0b9a89d0399d79b8f73fcefcf51ea679a748b3e121e5e7"
-STANDALONE_README = b"""Tekken 4 Online for Windows x64
-
-Extract the whole folder somewhere you can write to, then run Tekken4.cmd.
-Choose your own US Tekken 4 ISO (SLUS-20328) and build once.
-Keep the ISO where it is. The game needs it every time you play.
-Also works with RecompLauncher (a launcher by another team).
-See README.md for controls, settings and support.
-"""
 # Paths left out of copied folders (globs on the path inside that folder, any case; a folder takes its files along).
 VU_SKIP = ("test_vu_lift.py", "build_fuzz.cmd", "vulift_fuzz*.cpp")             # developer tests of the VU lifter
 PS2RECOMP_SKIP = ("ps2xAnalyzer",)          # maintainer tool, never built (PS2X_BUILD_ANALYZER=OFF); SDK symbol data
@@ -134,7 +148,7 @@ def scan_name(name, size):
         raise ValueError("unapproved binary data: " + name)
     # All compiled files need a narrow tool/dependency location, regardless of size.
     if p.suffix.lower() in {".exe", ".dll", ".pyd", ".lib", ".a"}:
-        if not approved_binary_prefix:
+        if not approved_binary_prefix and name != STARTER:
             raise ValueError("unapproved compiled file: " + name)
     if p.suffix.lower() == ".exe" and size > 20 * 1024 * 1024 and not "/".join(parts).startswith("toolchain/llvm/"):
         raise ValueError("large executable outside LLVM: " + name)
@@ -214,6 +228,10 @@ def scan_layout(names):
     for name in names:
         parts = name.replace("\\", "/").split("/")
         top = parts[0].casefold()
+        if top in ("launcher", "online"):
+            allowed = LAUNCHER_FILES if top == "launcher" else ONLINE_FILES
+            if name not in {top + "/" + item for item in allowed}:
+                raise ValueError("unlisted launcher or lobby file: " + name)
         if top == "config" and (len(parts) != 2 or parts[1] not in CONFIG_FILES):
             raise ValueError("config file not on the release list: " + name)
         if top == "docs":
@@ -370,6 +388,8 @@ def own_files(root, version):
     listed += [("docs/" + name, "docs/" + name) for name in (*DOCS_FILES, f"RELEASE_NOTES_{version}.md")]
     listed += [("config/" + name, "config/" + name) for name in CONFIG_FILES]
     listed += [("launcher/" + name, "launcher/" + name) for name in LAUNCHER_FILES]
+    listed += [("online/" + name, "online/" + name) for name in ONLINE_FILES]
+    listed.append(("launcher/NOTICE.txt", "LICENSES/t4-launcher.txt"))
     listed += [("tools/" + name, "tools/" + name) for name in TOOLS]
     missing = [src for src, _ in listed if not (root / src).is_file()]
     if missing:
@@ -438,9 +458,12 @@ def release_archives(stage, destination, template=None):
     version = info["version"]
     if info.get("package") != "bundle" or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[a-zA-Z0-9.]+)?", version):
         raise ValueError("expected release.json for a versioned T4 bundle stage")
-    wrapper = f"Tekken4-Online-v{version}/"
+    # FGC selects its exact asset by tag. GitHub carries the beta status
+    # in the prerelease flag, while the installed version includes the suffix.
+    tag = version.removesuffix("-beta")
+    wrapper = f"Tekken4-Online-v{tag}/"
     standalone = destination / (wrapper[:-1] + "-Windows-x64.zip")
-    bundle = destination / f"OpenRecomp-Tekken4-v{version}.zip"
+    bundle = destination / f"OpenRecomp-Tekken4-v{tag}.zip"
     outputs = [bundle, standalone] if template else [standalone]
     sums = destination / "SHA256SUMS"
     if any(p.exists() for p in [*outputs, sums, destination / "SHA256SUMS.sig"]):
@@ -449,7 +472,9 @@ def release_archives(stage, destination, template=None):
     receipt = payload.pop("SHA256SUMS")
     required = {"LICENSES/" + n + ".txt" for n in REQUIRED_NOTICES | REQUIRED_LICENSES}
     required.update("launcher/" + name for name in LAUNCHER_FILES)
-    required.update((*TOP_FILES, "README.md", "python/python.exe", "python/pythonw.exe", "tools/build_game.py",
+    required.update("online/" + name for name in ONLINE_FILES)
+    scan_layout(payload)
+    required.update((*TOP_FILES, STARTER, "LICENSES/t4-launcher.txt", "README.md", "python/python.exe", "python/pythonw.exe", "tools/build_game.py",
                      "tools/build_game.ps1", "docs/THIRD_PARTY.md", f"docs/RELEASE_NOTES_{version}.md"))
     if missing := required - payload.keys():
         raise ValueError("missing release files: " + ", ".join(sorted(missing)))
@@ -464,14 +489,14 @@ def release_archives(stage, destination, template=None):
     verify_sums(hashes, receipt.read_bytes())
     info["package"] = "standalone"
     additions = {"release.json": (json.dumps(info, indent=2) + "\n").encode("utf-8"),
-                 "recomplauncher.json": (ROOT / "recomplauncher.json").read_bytes(), "README.txt": STANDALONE_README}
+                 "recomplauncher.json": (ROOT / "recomplauncher.json").read_bytes(), "README.txt": (ROOT / "README.txt").read_bytes()}
     if "recomplauncher.json" in payload or "README.txt" in payload:
         raise ValueError("standalone additions must not already exist in the T4 stage")
     for name, data in additions.items():
         hashes[name] = hashlib.sha256(data).hexdigest()
     destination.mkdir(parents=True, exist_ok=True)
     if template:
-        write_bundle(bundle, stage, payload, template, version)
+        write_bundle(bundle, stage, payload, template, tag)
     with zipfile.ZipFile(standalone, "x", zipfile.ZIP_DEFLATED) as z:
         for name, path in payload.items():
             if name not in additions:
@@ -528,8 +553,7 @@ def package(a):
     if work.exists() and any(work.iterdir()):
         raise ValueError("--work must be a new or empty folder")
     stage.mkdir(parents=True)
-    # 0.1.6: Tekken4.cmd at the top again (the small launcher with offline play, build and direct Host/Join; every
-    # launcher uses launcher\t4core.py). Lists: own_files(); tools\release_notices is packaging input (LICENSES).
+    # Include only reviewed source files. Build the native starter separately.
     for source, name in ours:
         target = stage / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -544,7 +568,7 @@ def package(a):
               PS2RECOMP_SKIP)
     for name, path in sources.items():
         copy_tree(path, stage / "source" / "fetch" / name, {".git", "out", "build", "__pycache__"})
-    (stage / "LICENSES").mkdir()
+    (stage / "LICENSES").mkdir(exist_ok=True)
     for name, path in licenses.items():
         if not re.fullmatch(r"[a-z0-9_-]+", name):
             raise ValueError("invalid licence component name: " + name)
@@ -586,6 +610,8 @@ def package(a):
         return value
     (stage / "release.json").write_text(json.dumps({"version": a.version, "package": "bundle", "path": "C", "runtime": "prebuilt",
                                                     "min_launcher": a.min_launcher, "inputs": public(lock)}, indent=2) + "\n", encoding="utf-8")
+    import build_launcher_stub
+    build_launcher_stub.build(a.version, stage / STARTER)
     python_self_test(stage)
     scan(stage)
     sums = "".join(digest(p) + "  " + p.relative_to(stage).as_posix() + "\n" for p in files(stage))

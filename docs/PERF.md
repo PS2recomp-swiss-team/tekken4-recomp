@@ -1,6 +1,6 @@
 # Performance: every stage at 60 fps (US build SLUS-20328, GL GS backend, native VU1)
 
-Status 2026-10-29. Goal: every fight on every stage at a stable 60 fps with headroom, because rollback re-simulates
+Updated 2026-12-26. The goal is every fight on every stage at a stable 60 fps with headroom, because rollback re-simulates
 frames on top of the live frame (docs/ROLLBACK_PHASE2.md, docs/ROLLBACK_PHASE3.md).
 
 These are measurements on development PCs and slower-PC stand-ins, not a measured minimum for real old PCs.
@@ -30,6 +30,230 @@ waits for an advancing round timer. Other modes can use an infinite timer.
 The small launcher summarizes recorded fight windows after play and keeps `last_run.log` plus one `previous_run.log`.
 Its **Save problem report** includes these logs with the same privacy scrubbing as the other report text.
 Field meanings and reporting steps: [FIGHT_SPEED_LOG.md](FIGHT_SPEED_LOG.md).
+
+## 0.1.7 performance follow-up (2026-12-26, issue #2)
+
+### Scheduler and presenter waits
+
+**Retired 99u.** The 8-processor offline test used less CPU but had a worse p99 and
+more intervals over 17.5 ms. The 4-processor result was better. The acceptance
+criterion required no regression, so the active series keeps the original 1500 us
+default. The unchanged experiment and its 99v fallback are in
+[`perf/retired/`](perf/retired/), outside the runtime patch series. If testing
+that experiment, apply both in order. The fallback checks creation of the actual
+thread-local timer, before attempting a coarse timer. The helper test injects
+creation failure and checks 1500 us on failure and 100 us on success.
+
+99t vs 99u, same released game DLL, Laboratory VS, sound emulation on, muted,
+native resolution, window in the background, BelowNormal. Eight logical processors
+available on a Ryzen 9 7950X. Affinity was 0xff or 0x0f, shared by both processes
+for a pair. Three rounds per configuration, order AB, BA, AB. Normal offline runs
+use posted keys to two private keyboard pads on the same tick schedule. Posted keys
+can land on adjacent ticks. The rollback measurement hook changes the offline
+scheduler to the cycle-ordered wait, so the two measure-mode pilots are excluded.
+The normal path calls `pacedWaitUntil`. Netplay uses the cycle-ordered wait but
+still exercises the shared presenter. Pairs use a shared private ELF, separate
+profiles and cards, scripted pads and simulated 60 ms RTT with 2 ms jitter on
+loopback.
+
+Each cell is the median of the per-run statistics for guest vblank intervals
+between ticks 1900 and 2530, 630 intervals per process. Both peers contribute
+to a pair. CPU is the sum of process user and kernel seconds per wall second
+in that window. The separate `[fight-perf]` windows check stage, game rate and
+thread cycles. Two other game processes were active despite free coordination
+slots. These measurements include large stalls and do not isolate their cause.
+They are not a prediction for the reported laptop or a comparison with PCSX2.
+
+| Mode | LPs | Median ms, 99t → 99u | p99 ms | Over 17.5 ms | CPU, logical processors |
+|---|---:|---:|---:|---:|---:|
+| Offline | 8 | 16.67 → 16.56 | 104.98 → 147.18 | 4.44% → 5.56% | 1.95 → 1.66 |
+| Offline | 4 | 16.67 → 16.56 | 124.89 → 113.56 | 8.73% → 5.87% | 1.72 → 1.55 |
+| Rollback | 8 | 15.79 → 15.83 | 115.01 → 108.98 | 32.22% → 33.65% | 3.63 → 3.30 |
+| Rollback | 4 | 16.48 → 15.96 | 95.79 → 100.85 | 44.21% → 41.83% | 2.76 → 2.57 |
+
+Presenter p99 (same order as the table) was 116.93 → 147.70, 140.17 → 123.72,
+103.69 → 102.47 and 89.26 → 94.05 ms. The 12 accepted pairs had 1,034 hash
+comparisons and no differences. Seven additional 99u pair attempts failed all
+86 comparisons each from frame 30. Retained those attempts as failures and
+excluded them from the timing table. The first differing component was IOP,
+despite using the same ELF path. A similar failure predates this experiment
+([DIRECTFIGHT_T4.md](DIRECTFIGHT_T4.md#L398)). This is another reason to
+avoid shipping the candidate. The original logs do not prove the cause.
+
+Across all 602 failed comparisons, RAM and EE cycles matched. A separate
+native test of `LibsdState` in `ps2xIOP/src/emulator/iop_emulator.cpp`
+(layout near line 1738, serialization at 1869, hashing at 1989) found two
+uninitialized padding bytes in the hashed snapshot. With nine allocation
+fills, eight hashes differed from the zero-fill reference. Explicitly
+initializing those bytes in a scratch build reduced that to zero and
+still detected all nine guest-field changes. The failed pairs have no
+byte-level snapshots to confirm this explanation. No IOP or hash changes
+are in the active series. See `build/iop/README.md` and `build/perf/iop-check.log`.
+
+Local evidence is in `build/measure/individual.csv`, `grouped.csv` and
+`runs/<name>/{meta.json,host/,join/}` under the same directory. The first
+normal-play pilot entered Story. Its replacement missed the close message.
+Both were excluded. Later runs retry the close message during shutdown.
+
+### Write watch (review item 7)
+
+Kept `MEM_WRITE_WATCH` enabled. Ran the review team's 32 MiB benchmark three
+times, rotating heap, plain VirtualAlloc and watched VirtualAlloc over 25 rounds
+each. The median of the 75 within-round watched/plain changes was −3.76% for
+one byte per page (300 passes) and +1.18% for full fills (50 passes). Neither
+steady-state cost cleared 2%. Absolute medians were 6.447 → 6.206 ns per page
+and 1.190 → 1.187 ms per fill. First touch did rise from 3.451 to 9.086 ms,
+paid once at startup. This measures the allocator without rollback resets,
+not a whole-fight FPS change. See `build/perf/watch-{1,2,3}.csv` and `watch.log`.
+
+### Current offline profiles
+
+Profiled 99t after removing 99u. Used the GL backend, native VU1, two scripted
+pads with fixed seed 1, VS mode and four logical processors (mask 0x0f).
+The weak setup additionally runs `slow_core.py` on those same processors
+from about tick 1400, requesting 48% busy time in each 4 ms period. This
+simulates scheduling pressure and can add artificial jitter. Both setups
+share the background load described above.
+
+T5DR's `thread_sampler.py` ran on mask 0xf0 from about tick 1900 for nine
+seconds at 2 kHz. Percentages are outermost symbol samples out of 18,000
+per thread, including waits. The first four columns are on GSThread, the
+last two on VU1Worker. The sampler was off during timings and hash checks.
+
+| Stage and setup | WriteRun | ReadCT32 | ClutHash | LoadClut | finSlow | stickySlow |
+|---|---:|---:|---:|---:|---:|---:|
+| Laboratory, four | 8.36% | 2.85% | 2.14% | 1.88% | 5.84% | 1.82% |
+| Laboratory, weak | 12.14% | 4.23% | 2.94% | 2.19% | 9.32% | 3.07% |
+| Mall, four | 5.17% | 5.95% | 2.75% | 3.23% | 6.87% | 1.96% |
+| Mall, weak | 4.68% | 5.94% | 2.52% | 3.31% | 5.87% | 1.64% |
+
+### Texture and VU1 changes
+
+* **99y** reads groups of 16 CT32 palette entries directly from CSM1 blocks.
+  It checks both halves of every loaded entry before reusing a cached hash.
+  Any change forces the original ordered hash on the next query. Reset,
+  renderer callbacks and generic loads invalidate the cache. This removes
+  individual ReadCT32 calls on the common path without assuming a page
+  stayed unchanged.
+* **99z** handles exact signed zeros and exact add/subtract cancellations
+  in `vl::fin` using the normalized inputs. Rounded zeros can indicate
+  underflow, so uncertain lanes still go through the original helpers.
+  Overwriting a MAC flag does not prove its sticky status contribution
+  is dead. All flag writes and product sticky bits are retained. Rebuild
+  the lifted VU code in the game DLL to pick up this header change.
+
+### Offline timing comparison for 99y and 99z
+
+Each block uses three rounds in forward, reverse, forward order. Changes
+are cumulative from 99t. Input logs were checked for identical pad values
+through tick 2530 within each stage. Frame times use the same 630 guest
+intervals as the wait test, with the offline measurement hook active.
+The GL and VU1 columns are thread CPU ms per frame from Windows thread
+times around that window. The last column uses the live frames divided by
+elapsed seconds across the full `[fight-perf]` combat records. Each cell
+is the median of three run statistics. At the 60 fps cap, use the affected
+worker's CPU time and corroborating millions of cycles per frame to judge
+the 2% cutoff. More CPU headroom need not increase capped FPS.
+
+| Stage and setup | Through | Median ms | p99 ms | GL CPU ms | VU1 CPU ms | Fight fps |
+|---|---|---:|---:|---:|---:|---:|
+| Laboratory, four | 99t | 16.595 | 23.401 | 6.32 | 4.93 | 60.01 |
+| | 99y | 16.585 | 24.070 | 4.94 | 4.66 | 60.00 |
+| | 99z | 16.602 | 30.205 | 5.06 | 3.60 | 60.00 |
+| Laboratory, weak | 99t | 16.182 | 42.636 | 5.93 | 4.54 | 57.45 |
+| | 99y | 16.028 | 35.203 | 5.10 | 5.02 | 59.99 |
+| | 99z | 16.230 | 22.010 | 5.38 | 3.37 | 60.02 |
+| Mall, four | 99t | 16.896 | 76.845 | 13.90 | 7.72 | 40.39 |
+| | 99y | 14.082 | 72.157 | 14.30 | 7.76 | 45.04 |
+| | 99z | 14.978 | 81.690 | 14.78 | 6.51 | 48.25 |
+| Mall, weak | 99t | 29.307 | 61.675 | 11.60 | 8.56 | 30.86 |
+| | 99y | 24.133 | 81.097 | 8.21 | 8.81 | 36.15 |
+| | 99z | 23.676 | 59.340 | 8.09 | 6.46 | 39.01 |
+
+**99y** reduced GL CPU per frame by 21.92% on four-processor Laboratory,
+13.99% on weak Laboratory and 29.21% on weak Mall. On four-processor
+Mall, GL CPU rose 2.89% while the median GL worker elapsed time fell
+from 16.74 to 13.94 ms and fight speed improved 11.52%. **99z** reduced
+VU1 CPU by 22.79%, 32.97%, 16.09% and 26.70% in table order. The VU1
+cycle reductions from `[fight-perf]` were 23.29%, 25.63%, 25.91% and
+24.91%. Both changes cleared 2% on the targeted work across the test set.
+
+With both patches, Mall ran 19.47% faster on four processors and 26.40%
+faster under the weak setup. It still missed 60 fps. Short catch-up
+intervals can lower the median while the fight remains slow. The weak
+setup improved p99 on both stages. On four processors p99 **rose** by
+6.80 ms on Laboratory and 4.85 ms on Mall. Individual four-processor
+Mall runs ranged from 39.88 to 56.41 fps at baseline and 42.82 to 58.07
+fps with both changes. The variable background load makes the size of
+the speedup uncertain. These measurements do not establish a universal
+improvement in pacing.
+
+### Rejected upload experiment
+
+Dropped 99x. It transposed packed rows of 32 PSMT4 pixels with SSE2
+and preserved neighbouring nibbles. All 22,048 synthetic tests passed.
+The initial three-round comparisons against 99t saved 11.45% GL CPU on
+Laboratory with four processors, 13.40% on weak Laboratory and 5.32% on
+weak Mall. Four-processor Mall instead used 14.04% more GL CPU and fell
+from 56.31 to 42.38 fps. This was the only change whose worker savings
+reversed on that stage.
+
+Repeated Mall in three more swapped rounds per setup, holding 99y and
+99z fixed. The table shows the effect of **adding 99x**. In particular,
+the four-processor GL regression repeated (+9.27% CPU, +8.57% cycles).
+The two other games consumed approximately 2.2–3.8 logical processors
+in these windows, so the size of the FPS change is uncertain.
+
+| Mall setup | Median ms | p99 ms | GL CPU ms | VU1 CPU ms | Fight fps |
+|---|---:|---:|---:|---:|---:|
+| Four | 14.08 → 13.02 | 88.87 → 94.09 | 13.03 → 14.24 | 6.08 → 6.24 | 51.26 → 41.77 |
+| Weak | 23.49 → 21.02 | 44.18 → 66.56 | 9.04 → 8.03 | 6.30 → 6.53 | 41.22 → 39.39 |
+
+See `build/profile/confirm{,-four}.json` and `build/perf/pressure.csv`.
+The initial series with 99x and the repeat comparisons are in the
+`main` and `confirm` groups of `build/perf/medians.csv`. The active
+series has a separate set of runs labelled `final`.
+
+### Output checks
+
+Each of the two retained builds was compared to 99t separately on
+both stages. For every comparison, all 2,530 state records (including VU1)
+and all 2,530 VU1 kick records (packet count, bytes and output hash) matched.
+All 11 GS pixel hashes and byte-for-byte BMP comparisons per run matched
+at ticks 1900 through 2500 in steps of 60. Total differences were zero
+in 10,120 state comparisons, 10,120 kick comparisons and 44 image comparisons.
+The images sample the fight, while the VU1 checks cover the whole script.
+
+Two mixed loopback rollback pairs used a common test build tag so the
+different executables could connect. Production build identity still
+includes the patch series. The 99t host against 99z on Laboratory made
+331/209 rollbacks (host/join). The 99z host against 99t on Mall made 274/52.
+Both pairs matched all 86 logged network hashes from frame 30 through
+2580, including the final record. All four processes exited normally.
+The two pairs are `mixed-t-yz-laboratory` and `mixed-yz-t-mall`. Separate
+earlier checks with the rejected 99x experiment also matched, including
+the two mixed pairs labelled `xyz`.
+
+Native checks covered 7,780 palette operations with
+identical 8,031,024-byte traces, and 6,881,280 FMAC vectors on each of
+SSE2 and SSE4.1. The vector test compares result bits, MAC, current status
+and sticky product flags across seven operations, all nonempty masks
+and 16 combinations of rounding, flush-to-zero and denormals-are-zero.
+No differences. The SSE2 build emits four existing intrinsic macro warnings.
+Run `tools/test_gs_texture_perf.py` and `tools/test_vu_zero.py` with
+`TEKKEN4_SRC` set to the patched runtime tree and `T4_TEST_COMPILER_HELPER`
+pointing to a Python wrapper that invokes clang-cl with the Windows SDK.
+The archived timer test uses the same wrapper via `tools/test_host_wait.py`.
+
+Local results and reproduction files stay under `build/`. See
+`perf/RESULTS.md` for links to all 151 game runs including failures,
+`perf/run-index.csv` for every game attempt, `perf/medians.csv` for
+the timing groups, `profile/runs/<name>/host/` for parameters, logs,
+traces and sampler output, `profile/compare-*.json` for hash checks,
+`measure/runs/mixed-*/meta.json` for paired results and
+`perf/checks/*/results.log` for the test suite. The timing and hash
+runners are `profile/run.py` and `profile/compare.py`. The rollback and
+normal-play runner is `measure/run.py`.
 
 ## Historical measurements
 

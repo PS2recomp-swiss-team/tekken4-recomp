@@ -1,0 +1,7 @@
+--- a/portmap.py
++++ b/portmap.py
+@@ -430,3 +430,3 @@
+         if self.local_ip is None:
+-            self.local_ip = local_ip_toward(self.gateway or "192.168.0.1") if not self.dry_run else "192.168.x.y"
++            self.local_ip = local_ip_toward(self.gateway or "192.0.2.1") if not self.dry_run else "192.168.x.y"
+         if self.dry_run:

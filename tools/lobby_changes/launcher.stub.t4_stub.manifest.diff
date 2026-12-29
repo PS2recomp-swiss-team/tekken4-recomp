@@ -1,0 +1,12 @@
+--- a/launcher/stub/t5dr_stub.manifest
++++ b/launcher/stub/t4_stub.manifest
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+ <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
+-  <assemblyIdentity type="win32" name="T5DROnline.Launcher" version="1.0.0.0" processorArchitecture="amd64"/>
+-  <description>T5DR Online launcher</description>
++  <assemblyIdentity type="win32" name="Tekken4Online.Launcher" version="1.0.0.0" processorArchitecture="amd64"/>
++  <description>Tekken4 Online launcher</description>
+   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+     <security>
+       <requestedPrivileges>

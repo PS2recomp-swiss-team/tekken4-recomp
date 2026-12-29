@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $prefix = $root.TrimEnd('\') + '\'
 $starter = Join-Path $root 'Tekken4.cmd'
-$expectedHash = '4C10A05EDACEE61155ECC5FC7D919524796181F15054057E5CA5E24393A76FC0'
+$expectedHash = '44A66EA1EA5E4034E879D9C0D7CCA3A797B229E797E173ACED27A74AFB6FC296'
 $missing = 'Private Python is missing. Extract the complete player release zip first.'
 $proc = $null
 
@@ -39,6 +39,7 @@ try {
             }
         }
     }
+    if (Test-Path -LiteralPath (Join-Path $root '.t4-update')) { throw 'Recovery folder present.' }
     # Pin the actual starter before executing it. Changed starters need a fresh
     # safety review; this check must never fall through into the GUI branch.
     if ((Get-FileHash -LiteralPath $starter -Algorithm SHA256).Hash -ne $expectedHash) {

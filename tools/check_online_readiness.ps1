@@ -38,7 +38,7 @@ try {
         throw 'Source root reparse point refused.'
     }
     $sources = @(
-        'AGENTS.md', 'Tekken4.cmd', 'launcher/t4core.py', 'launcher/t4_launcher.pyw',
+        'docs/ONLINE_LAUNCHER.md', 'Tekken4.cmd', 'launcher/t4core.py', 'launcher/t4_launcher.pyw',
         'runtime/tekken4_online_result.h', 'tools/net_play.ps1', 'tools/net_preflight.ps1',
         'tools/run_lock.ps1', 'tools/check_online_readiness.ps1',
         'tools/test_online_readiness.ps1', 'tools/test_launcher_entry.ps1',

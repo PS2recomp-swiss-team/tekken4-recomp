@@ -1,6 +1,6 @@
 # Third-party sources and credits
 
-Updated for Tekken 4 0.1.6-beta. This page lists what the project took from others, where it came from and under
+Updated for Tekken 4 Online 0.1.7-beta. This page lists what the project took from others, where it came from and under
 which licence, as far as it is recorded in the source. It is not a legal opinion. Where a source revision or a
 notice is not recorded, the page says so.
 
@@ -62,9 +62,9 @@ Used to build the programs in `bin\`, not in the zip: CMake (`Kitware/CMake`, 4.
 
 ## References (no code copied)
 
-* **The small launcher** (`launcher\`, started by `Tekken4.cmd`) was written for Tekken 4. It follows the tab layout
-  and ideas of the T5DR Online launcher; no launcher code was copied from it. (The MIT network code above is a
-  separate adaptation.)
+* The launcher and lobby client include MIT-licensed code adapted from T5DR Online.
+  See `LICENSES/t4-launcher.txt`, `online/t4lobby/LICENSE` and `online/t4lobby/SOURCE.json` in the release.
+  The control file reader retains the OpenRecomp-FGC notice in `launcher/t4_controls_ini.py`.
 * **PCSX2** and **psx-spx** are hardware and algorithm references, among them for the sound DSP in patch 19 and VU
   behaviour. No PCSX2 source checkout or psx-spx document is part of this project; code that came through the God
   of War Native Port runtime is listed above.

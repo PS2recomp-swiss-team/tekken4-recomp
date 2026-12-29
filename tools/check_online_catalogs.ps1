@@ -57,7 +57,9 @@ try {
     foreach ($source in @('tools/package_release.py', 'tools/test_zip.py')) {
         $names = @(Read-LiteralCatalog $source 'TOOLS')
         foreach ($name in $names) {
-            if ($name.Contains('/')) { throw 'Tool catalog must contain basenames only.' }
+            if ($name.Contains('/') -and ($source -ne 'tools/test_zip.py' -or $name -notmatch '^vu/[A-Za-z0-9_.-]+$')) {
+                throw 'Only the source test kit includes the vu/ subdirectory.'
+            }
             $null = Get-CheckedFile ('tools/' + $name)
         }
         foreach ($name in $dependencies) {

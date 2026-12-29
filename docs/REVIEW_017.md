@@ -3,6 +3,12 @@
 Checked 2026-12-26 against t4-review-017, through 99p. This follows items 5 and 6
 of REVIEW_WISHIN.md and the eight specific follow-up requests. Old patches are unchanged.
 
+**Later performance decision for items 7 and 8.** Write watch stays enabled.
+The timing comparison found worse frame spacing in some configurations, so
+99u and its 99v fallback test candidate are archived outside the active series.
+The build ID and results below describe the review build. See the
+[performance follow-up](PERF.md#scheduler-and-presenter-waits) for the measurements.
+
 | Item | Current finding / change | Proof and limit |
 |---|---|---|
 | 1. Staging upload border | Fixed in 99q, StageRegion at patch line 41. Filters and redraws use only initialized, contiguous upload strips at the same render-target version. Ordinary uploads use clamped bilinear; movie uploads retain bicubic; nearest fallback copies the exact rectangle. | Actual region helper: 5,000 generated sequences and seven boundaries pass. Offset 16x16 upload redraw outside its initialized area: bilinear 33 -> 0 texels; bicubic 68 -> 0. These are region invariants, not a visual comparison of the game. |
@@ -89,7 +95,7 @@ All paths below are relative to this worktree and untracked unless listed as sou
 - patches/99r-Movie-device-PCM-bounded-ring.patch
 - patches/99s-Keyboard-consumes-fullscreen-Enter.patch
 - patches/99t-Stable-pad-ports-and-worker-shutdown.patch
-- patches/99u-ps2xRuntime-high-resolution-host-waits.patch
+- docs/perf/retired/99u-ps2xRuntime-high-resolution-host-waits.patch (archived after review)
 - tools/staging_upload_test.cpp and tools/test_staging_upload.py
 - tools/movie_device_ring_test.cpp and tools/test_movie_device_ring.py
 - tools/input_review_test.cpp, tools/host_pad_review_test.cpp, tools/keyboard_review_test.cpp, tools/test_input_review.py

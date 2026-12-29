@@ -1,0 +1,451 @@
+--- a/tk_views.py
++++ b/tk_views.py
+@@ -26,14 +26,10 @@
+ import tkinter.font as tkfont
+ from tkinter import ttk
+ 
+-from . import (chat, fighter_art, fighters, i18n, proto, ranks, theme, tk_charsel, tk_history, tk_profile_pic,
+-               tk_ranked_chars, tk_rules, tk_stats, tk_tour)
++from . import chat, fighters, i18n, tk_search, proto, ranks, theme, tk_ranked_chars, tk_stats, tk_tour
+ from .i18n import N_, t
+ from .lag import describe_event as describe_lag, lagged
+-from .rank_art import ART
+ from .theme import C
+-from . import tk_search
+-from . import tk_direct
+ 
+ FOLD = ("▲", "▼")        # the fold button: up (fold the cards away), down (bring them back)
+ 
+@@ -103,7 +99,7 @@
+     (("session expired", "sitzung abgelaufen"), N_("Log in with your password.")),
+     (("not built", "nicht gebaut"), N_("Build the game on the Build tab first.")),
+     (("no udp connection", "keine udp-verbindung"),
+-     N_("Allow T5DR Online through the Windows firewall, then search again.")),
++     N_("Allow Tekken 4 Online through the Windows firewall, then search again.")),
+     (("not even through the relay", "auch nicht über das relay"),
+      N_("Try again; if it keeps failing, check your firewall or router.")),
+     (("lost the lobby connection", "verbindung zur lobby verloren", "lost the connection to the lobby server",
+@@ -215,38 +211,8 @@
+         self.set_ring_total = 1.0
+         self._build()
+         tab.set_var.trace_add("write", lambda *_: self.refresh())
+-        me = weakref.ref(self)
+-        ART.listeners.append(lambda: me() and me()._art_ready())
+-        if ART.available():
+-            self._art_columns()
+-
+-    def _art_ready(self):
+-        """The game's rank plates arrived (rank_art.py): wider picture column, the lists again."""
+-        try:
+-            self._art_columns()
+-            self.tab.art_ready()
+-        except tk.TclError:
+-            pass
+-
+     def plates_on(self):
+-        """True when the lists show the game's rank plates (rank_art.py)."""
+-        return ART.has(self.th.list_plate())
+-
+-    def _art_columns(self):
+-        """The picture column takes the plates; the RANK column then only says what a plate does not (a placement,
+-        a provisional rank) and gives back the room: the lists keep their width."""
+-        if not self.plates_on():
+-            return
+-        plate = 2 * self.th.list_plate()
+-        pad = self.px(14)
+-        for tv, icon, rank_w in ((self.tab.tv_players, True, 168), (self.tab.tv_friends, True, 168),
+-                                 (self.tab.tv_board, False, 150)):
+-            w = (self.px(20) + self.px(6) if icon else 0) + plate + pad
+-            grow = w - int(tv.column("#0", "width"))
+-            if grow <= 0:
+-                continue
+-            tv.column("#0", width=w, minwidth=w)
+-            tv.column("rank", width=max(self.px(rank_w) - grow, self.px(110)), minwidth=self.px(50))
++        return False
+ 
+     # ------------------------------------------------------------------ helpers
+     def card(self, parent, style="Card.TFrame", pad=14):
+@@ -391,16 +357,13 @@
+             # the lists on short displays; every action and picker stays shown.
+             for label in (self.me_main, self.me_stats, self.ranked_sub, self.quick_sub, self.search_opts_label,
+                           self.play_hint):
+-                if on:
++                c = self.tab.client
++                hidden = c and ((label is self.ranked_sub and not (c.welcome or {}).get("ranked_queue"))
++                                or (label is self.search_opts_label and not c.has_feature("mm_filters")))
++                if on or hidden:
+                     label.grid_remove()
+                 else:
+                     label.grid()
+-            casual = self.tab.casual
+-            if on:
+-                casual.caption.pack_forget()
+-            else:
+-                casual.caption.pack(side="left", padx=(0, px(6)), before=casual.side_cb)
+-            self.place_casual_row()
+         except tk.TclError:
+             pass
+ 
+@@ -413,9 +376,7 @@
+         head = ttk.Frame(scr)
+         head.grid(row=0, column=0, columnspan=2, sticky="we", pady=(0, px(12)))
+         ttk.Label(head, text=t("Play online"), style="H1.TLabel").pack(anchor="w")
+-        ttk.Label(head, style="Muted.TLabel", text=t(
+-            "Against other players over the internet. Log in or play as a guest; the game starts by itself, "
+-            "straight into the fight, and the result comes back here.")).pack(anchor="w")
++        self.wrap(ttk.Label(head, style="Muted.TLabel", text=t("Use your T5DR Online account or play as a guest.")), scr, 30).pack(anchor="w")
+ 
+         card = self.card(scr, pad=18)
+         card.grid(row=1, column=0, sticky="nsew", padx=(0, px(12)))
+@@ -506,22 +467,15 @@
+         hc = self.card(side, pad=16)
+         hc.grid(row=0, column=0, sticky="we")
+         hc.columnconfigure(0, weight=1)
+-        ttk.Label(hc, text=t("Host for friends").upper(), style="Card.Caps.TLabel").grid(row=0, column=0,
+-                                                                                         sticky="w")
+-        self.wrap(ttk.Label(hc, style="Card.Muted.TLabel", justify="left", text=t(
+-            "Runs a lobby on this PC. Your friends type the address it shows into their Server box.")),
+-                  hc, 36).grid(row=1, column=0, sticky="w", pady=(px(4), px(8)))
+-        hrow = self.body(hc)
+-        hrow.grid(row=2, column=0, sticky="w")
+-        tab.b_host = ttk.Button(hrow, text=t("Host for friends"), style="Card.TButton", command=tab.do_host)
+-        tab.b_host.pack(side="left")
+-        ttk.Checkbutton(hc, text=t("Open router ports (UPnP)"), variable=tab.map_var,
+-                        style="Card.TCheckbutton").grid(
+-            row=3, column=0, sticky="w", pady=(px(8), 0))
+-        self.host_label = self.wrap(ttk.Label(hc, textvariable=self.host_var, style="Card.Accent.TLabel",
+-                                              justify="left"), hc, 36)
+-
+-        # Play by IP (docs/ONLINE.md "Play by IP"): two friends, no lobby server; visible in every login mode
++        ttk.Label(hc, text=t("Connection").upper(), style="Card.Caps.TLabel").grid(sticky="w")
++        ttk.Button(hc, text=t("Check my connection"), command=tab.check_connection,
++                   style="Card.TButton").grid(row=1, column=0, sticky="w", pady=(px(8), 0))
++        tab.shared_button = ttk.Button(hc, text=t("Use my T5DR Online login"),
++                                       command=tab.use_shared_login, style="Card.Accent.TButton")
++        tab.shared_button.grid(row=2, column=0, sticky="w", pady=(px(8), 0))
++        tab.server_var.trace_add("write", tab.refresh_shared_login)
++        tab.refresh_shared_login()
++
+         dc = self.card(side, pad=16)
+         dc.grid(row=1, column=0, sticky="we", pady=(px(12), 0))
+         dc.columnconfigure(0, weight=1)
+@@ -530,7 +484,7 @@
+             "Play a friend directly by address. No account and no lobby server.")),
+                   dc, 36).grid(row=1, column=0, sticky="w", pady=(px(4), px(8)))
+         tab.b_direct = ttk.Button(dc, text=t("Play by IP"), style="Card.TButton",
+-                                  command=lambda: tk_direct.open_window(tab))
++                                  command=lambda: tab.app.open_ip())
+         tab.b_direct.grid(row=2, column=0, sticky="w")
+         self.direct_card = dc
+ 
+@@ -541,7 +495,7 @@
+             row=0, column=0, columnspan=2, sticky="w", pady=(0, px(6)))
+         for i, text in enumerate((t("Quick match (casual) or Ranked match (account)."),
+                                   t("An opponent is found: accept within 15 seconds."),
+-                                  t("The game opens straight into the fight."),
++                                  t("Pick your fighter in the game"),
+                                   t("The result comes back here: rematch or next game."))):
+             ttk.Label(how, text=str(i + 1), style="Card.Accent.TLabel").grid(row=i + 1, column=0, sticky="nw",
+                                                                             padx=(0, px(10)), pady=px(2))
+@@ -549,15 +503,6 @@
+                 row=i + 1, column=1, sticky="w", pady=px(2))
+         ttk.Label(how, text=t("With a controller: A accepts, B declines."), style="Card.Faint.TLabel").grid(
+             row=6, column=0, columnspan=2, sticky="w", pady=(px(8), 0))
+-        # docs/NETPLAY.md "No pause online": the game takes START out of both players' inputs in a fight
+-        self.wrap(ttk.Label(how, text=t("Online nobody can pause the fight: Start does not open the pause menu."),
+-                            style="Card.Faint.TLabel", justify="left"), how, 60).grid(
+-            row=7, column=0, columnspan=2, sticky="w", pady=(px(2), 0))
+-        # docs/NETPLAY.md "Skipping intros and replays online": 1.2.0 games skip the intros by the server's rule; after
+-        # a round START counts, from both players
+-        self.wrap(ttk.Label(how, text=t("Intros are skipped by themselves; the replay after a round once both players have pressed Start."),
+-                            style="Card.Faint.TLabel", justify="left"), how, 60).grid(
+-            row=8, column=0, columnspan=2, sticky="w", pady=(px(2), 0))
+         self._mode_changed(save=False)
+         return scr
+ 
+@@ -654,7 +599,6 @@
+         self._build_lobby_page(lobby)
+         self._build_board_page(board)
+         self._build_profile_page(prof)
+-        tk_history.attach(self)                      # the match history's Watch replay (tk_history.py)
+         self._build_friends_page(friends)
+         tk_tour.build_page(self, tours)              # tournaments: list, bracket (tk_tour.py)
+         tk_stats.build_page(self, stats)             # the community's numbers, every fighter (tk_stats.py)
+@@ -725,14 +669,6 @@
+         self.room_label = ttk.Label(top, text="", style="Card.Accent.TLabel")
+         self.room_label.grid(row=1, column=0, sticky="w")
+         self.room_label.grid_remove()             # (only while in a room: no empty line above the buttons)
+-        ttk.Label(top, text=t("Character"), style="Card.Muted.TLabel").grid(row=0, column=1, sticky="e",
+-                                                                          padx=(0, px(8)))
+-        # the fighter: a button that opens the select grid (tk_charsel.py; tab.char_cb stands in for the old list)
+-        cb = tk_charsel.build(self, top).button
+-        cb.grid(row=0, column=2, sticky="e")
+-        # the health handicap for casual matches, next to the character (tk_rules.py): one row, so the lists below
+-        # keep more of the height
+-        tk_rules.build_life_picker(self, top, tab).grid(row=0, column=3, sticky="e", padx=(px(14), 0))
+         self.lock_label = ttk.Label(top, text=t("Locked for this ranked set"), style="Card.Faint.TLabel")
+         tab.actions = {}
+         tab.action_text = {}
+@@ -751,19 +687,9 @@
+         tab.strict_check = ttk.Checkbutton(f, text=t("Strict (ranked: +-150 rating)"), variable=tab.strict_var,
+                                            command=tab._save_cfg, style="Card.TCheckbutton")
+         tab.strict_check.grid(row=3, column=0, sticky="w", pady=(px(6), 0))
+-        # side and stage for challenges, invites and rooms (tk_casual.py), right of Strict: the card keeps its height
+-        row = tab.casual.build(f, px)
+-        row.grid(row=3, column=0, columnspan=3, sticky="e", pady=(px(6), 0))
+-        row.grid_remove()                    # (shown after a login on a server that has them)
+-        # ... or on a line of its own below when both do not fit (1.1.6 drew them over each other in German and
+-        # Japanese at 100 % and 150 %)
+-        self.casual_row = row
+-        for w in (f, row, tab.strict_check):
+-            w.bind("<Configure>", lambda _e: self.place_casual_row(), add="+")
+-        # search options (tk_search.py): highest ping, Wi-Fi, 60 fps; your area and language -- a third column right of
+-        # the two search buttons, its summary under it (integration 1.2.1: a row of its own took the lobby lists' height)
+-        ttk.Button(f, text=t("Search options..."), style="Card.Small.TButton",
+-                   command=tab.do_search_options).grid(row=1, column=2, sticky="nsew", padx=(px(8), 0))
++        self.search_options_button = ttk.Button(f, text=t("Search options..."), style="Card.Small.TButton",
++                                                 command=tab.do_search_options)
++        self.search_options_button.grid(row=1, column=2, sticky="nsew", padx=(px(8), 0))
+         self.search_opts_label = ttk.Label(f, text="", style="Card.Small.TLabel")
+         self.search_opts_label.grid(row=2, column=2, sticky="w", padx=(px(8), 0), pady=(px(3), 0))
+         self.search_options_shown(tk_search.summary(tab.cfg))
+@@ -779,29 +705,6 @@
+                 label.configure(text=text)
+             except tk.TclError:
+                 pass
+-
+-    def place_casual_row(self):
+-        """The side / stage row (tk_casual.py) right of "Strict" when both fit in the card's width, else below it.
+-        The width: the card's on screen (never less than it asks for)."""
+-        row, strict = getattr(self, "casual_row", None), getattr(self.tab, "strict_check", None)
+-        if row is None or strict is None:
+-            return
+-        try:
+-            if row.winfo_manager() != "grid":
+-                return
+-            gap = self.px(4 if getattr(self, "_compact", False) else 6)
+-            row.grid_configure(pady=(gap, 0))
+-            strict.grid_configure(pady=(gap, 0))
+-            f = row.master
+-            below = strict.winfo_reqwidth() + row.winfo_reqwidth() + self.px(16) > max(f.winfo_width(),
+-                                                                                       f.winfo_reqwidth())
+-            at = int(row.grid_info()["row"])
+-            if below and at == 3:
+-                row.grid_configure(row=4, column=0, columnspan=3, sticky="w")
+-            elif not below and at == 4:
+-                row.grid_configure(row=3, column=0, columnspan=3, sticky="e")
+-        except (tk.TclError, KeyError, ValueError):
+-            pass
+ 
+     def _build_search(self, card):
+         tab, px = self.tab, self.px
+@@ -923,8 +826,9 @@
+                        command=tab.do_challenge)
+         b.pack(side="left")
+         tab.actions["challenge"], tab.action_text["challenge"] = b, t("Challenge")
+-        ttk.Button(tools, text=t("Profile"), style="Card.Small.TButton", command=tab._profile_of_selected).pack(
+-            side="left", padx=(px(6), 0))
++        self.profile_button = ttk.Button(tools, text=t("Profile"), style="Card.Small.TButton",
++                                         command=tab._profile_of_selected)
++        self.profile_button.pack(side="left", padx=(px(6), 0))
+         tab.private_chat.button(tools, tab.private_chat.selected_player).pack(side="left", padx=(px(6), 0))
+         fr, tab.tv_players = self.tree(pc, ("player", "rank", "rating", "record", "main", "status", "ping", "mute"),
+                                        (130, 168, 70, 60, 65, 110, 62, 70), height=6,   # rank: "Beginner (placement 4/5)"
+@@ -1049,9 +953,7 @@
+         tab.b_passwd = ttk.Button(acc, text=t("Change password..."), style="Small.TButton", command=tab.do_passwd)
+         tab.b_codes = ttk.Button(acc, text=t("New recovery codes..."), style="Small.TButton",
+                                  command=tab.do_new_codes)
+-        # "Remove my data" (tk_forget.py): the account on the server and / or the online data on this PC
+-        tab.b_forget = ttk.Button(acc, text=t("Remove my data..."), style="Small.TButton", command=tab.do_forget)
+-        for b in (tab.b_blocked, tab.b_passwd, tab.b_codes, tab.b_forget):
++        for b in (tab.b_blocked, tab.b_passwd, tab.b_codes):
+             b.pack(side="left", padx=(0, px(6)))
+         peer_tools = ttk.Frame(page)
+         peer_tools.grid(row=1, column=0, sticky="we", pady=(0, px(6)))
+@@ -1089,7 +991,6 @@
+         tab.tv_hist.tag_configure("won", foreground=C["ok"])
+         tab.tv_hist.tag_configure("lost", foreground=C["bad"])
+         self.ranked_chars = tk_ranked_chars.RankedCharacters(self, card)
+-        self.profile_pic = tk_profile_pic.ProfilePicture(self, card)     # the customized fighter (tk_profile_pic.py)
+ 
+     def _build_friends_page(self, page):
+         """Friends (accounts): the list with who is online, invites, requests both ways, add by name."""
+@@ -1191,9 +1092,6 @@
+             row=0, column=1, sticky="w")
+         self.note_frame = note
+         tab.notice_var.trace_add("write", lambda *_: self._show_notice())
+-        self.coexist_label = self.wrap(ttk.Label(box, textvariable=tab.coexist_var,
+-                                                style="Note.TLabel", justify="left"), box, 40)
+-        tab.coexist_var.trace_add("write", lambda *_: self._show_coexist())
+         # the firewall hint (tk_tab.fw_hint_text): one line, "How to fix" (the TROUBLESHOOTING section), Dismiss
+         fw = self.card(box, "Note.TFrame", 6)
+         fw.columnconfigure(1, weight=1)
+@@ -1319,12 +1217,6 @@
+             self.note_frame.grid(row=2, column=0, sticky="we", pady=(self.px(8), 0))
+         else:
+             self.note_frame.grid_forget()
+-
+-    def _show_coexist(self):
+-        if self.tab.coexist_var.get():
+-            self.coexist_label.grid(row=5, column=0, sticky="we", pady=(self.px(8), 0))
+-        else:
+-            self.coexist_label.grid_forget()
+ 
+     def _show_fw_hint(self):
+         if self.tab.fw_hint_var.get():
+@@ -1478,19 +1370,6 @@
+         self.profile_mute.configure(state="normal" if available else "disabled",
+                                     text=t("Unmute") if available and tab._is_muted(name) else t("Mute"))
+ 
+-    def hosting(self, info):
+-        if not info:
+-            self.host_var.set("")
+-            self.host_label.grid_forget()
+-            return
+-        share = info.get("internet") or f"{t('<your public IP>')}:{info.get('port')}" + (
+-            f"#{info['fingerprint']}" if info.get("fingerprint") else "")
+-        text = t("Hosting. Friends type this as their Server:\n{share}", share=share)
+-        if info.get("lan"):
+-            text += "\n" + t("Same network: {lan}", lan=str(info["lan"]))
+-        self.host_var.set(text)
+-        self.host_label.grid(row=4, column=0, sticky="w", pady=(self.px(8), 0))
+-
+     # ------------------------------------------------------------------ list helpers (used by the tab)
+     def ping_image(self, ms):
+         return self.th.ping_icon(ms)
+@@ -1504,7 +1383,7 @@
+ 
+     def rank_image(self, info):
+         tier = _tier_of(info)
+-        plate = ART.image(self.box, tier, self.th.list_plate()) if tier is not None else None
++        plate = None
+         return plate if plate is not None else self.th.tier_icon(tier)
+ 
+     # ------------------------------------------------------------------ refresh
+@@ -1650,40 +1529,7 @@
+         self.me_conn.configure(text=conn)
+ 
+     def _show_portrait(self, key):
+-        """The account card's picture of fighter `key`: from the player's own game (fighter_art.py, made once in a
+-        thread; the card is drawn again when it is there), the drawn placeholder until then or without it."""
+-        tab = self.tab
+-        name = tab.table.fighter_name(key) if key else ""
+-        photo = None
+-        faces, size = fighter_art.FACES, self.me_portrait.side
+-        out = getattr(getattr(getattr(tab, "app", None), "settings", None), "out_dir", None)
+-        try:
+-            if out:
+-                faces.set_folder(fighter_art.folder_for(out))
+-            if key and key != fighters.RANDOM and faces.has(size):
+-                f = tab.table._f.get(key) if hasattr(tab.table, "_f") else None
+-                gid = f.get("id") if isinstance(f, dict) else None
+-                photo = faces.image(self.box, gid, size) if isinstance(gid, int) else None
+-            elif key and key != fighters.RANDOM and out and not getattr(self, "_portrait_asked", False):
+-                self._portrait_asked = True
+-                faces.listeners.append(self._portrait_ready)
+-                from .tk_tab import _launcher_log
+-                faces.prepare([size], out_dir=out, after=self.box.after, log=_launcher_log)
+-        except (tk.TclError, RuntimeError, OSError):
+-            photo = None
+-        self.me_portrait.set(key, name, photo)
+-
+-    def _portrait_ready(self):
+-        try:
+-            alive = self.box.winfo_exists()
+-        except tk.TclError:
+-            alive = False
+-        if not alive:
+-            fighter_art.FACES.listeners[:] = [f for f in fighter_art.FACES.listeners if f != self._portrait_ready]
+-            return
+-        if not fighter_art.FACES.has(self.me_portrait.side):
+-            self._portrait_asked = False             # (another size was made: ask for this one)
+-        self._show_portrait(self.me_portrait.key)
++        self.me_portrait.set(key, self.tab.table.fighter_name(key) if key else "", None)
+ 
+     def _update_play(self):
+         tab = self.tab
+@@ -1731,7 +1577,8 @@
+         running = bool(drv is not None and drv.game_running())
+         phase = self.game_phase
+         set_text = self.set_text(ev)
+-        sig = (id(ev), running, phase, self.fighters, set_text)
++        delay = getattr(drv, "delay", ev.get("input_delay"))
++        sig = (id(ev), running, phase, self.fighters, set_text, delay)
+         if sig == self._match_sig:
+             return
+         self._match_sig = sig
+@@ -1776,11 +1623,10 @@
+         self.m_bars.set(rtt)
+         self.m_ping.configure(text=f"{rtt:.0f} ms" if rtt is not None else "?",
+                               foreground=theme.ping_color(rtt))
+-        delay = ev.get("delay")
+         self.m_delay.configure(text=(t("{count} frame  ({ms} ms)", count=delay, ms=f"{delay * 16.7:.0f}")
+                                      if delay == 1 else t("{count} frames  ({ms} ms)", count=delay,
+                                                           ms=f"{delay * 16.7:.0f}"))
+-                               if isinstance(delay, int) else "?")
++                               if isinstance(delay, int) else t("auto"))
+         regional = (ev.get("relay") or {}).get("name") if ev.get("path") == "relay" else None
+         self.m_path.configure(text=t("Relay ({name})", name=regional) if regional else
+                               {"direct": t("Direct"), "lan": t("Local network"),
+@@ -1859,6 +1705,7 @@
+     def set_text(self, ev=None):
+         """The ranked set on a card: tab.set_var when the set code fills it ("Set 1-0, game 2 of 3"),
+         else "SET, GAME n" from the server's set info from the second game on."""
++
+         own = self.tab.set_var.get().strip()
+         if own:
+             return own.replace(" -- ", " · ").upper()
+@@ -2042,8 +1889,6 @@
+                 return "loss", t("SET LOST"), "Loss."
+             return "void", t("NO CONTEST"), "Even."
+         st = ev.get("status")
+-        if st == "training":                         # a training room's fight: nothing counted (tk_rules.py)
+-            return "over", t("TRAINING OVER"), "Even."
+         counted = st in ("confirmed", "onesided", "forfeit", "resolved")
+         mine = info.get("mine")
+         if counted and mine is True:
+@@ -2122,19 +1967,6 @@
+                 rr, _need = self._rating_row(v, "Card.", r)
+                 rr.grid(row=row, column=0, sticky="w", pady=(px(10), 0))
+                 row += 1
+-        if self.game_waits():
+-            wr = self.body(v)                       # what the game is doing now (players took it for a hang)
+-            wr.grid(row=8, column=0, sticky="we", pady=(px(8), 0))
+-            wr.columnconfigure(1, weight=1)
+-            d = px(16)
+-            dot = tk.Canvas(wr, width=d, height=d, bg=C["surface"], highlightthickness=0, takefocus=0)
+-            dot.create_oval(1, 1, d - 1, d - 1, fill=C["info"], outline="")
+-            dot.create_text(d / 2.0, d / 2.0, text="i", fill="#06121f",
+-                            font=(self.th.fonts["h3"].actual("family"), 8, "bold"))
+-            dot.grid(row=0, column=0, sticky="nw", padx=(0, px(8)), pady=(px(1), 0))
+-            self.wrap(ttk.Label(wr, text=t("The game waits here for your next match: Rematch, Next game or Leave."),
+-                                style="Card.TLabel", justify="left"), self.stage_card, 70).grid(row=0, column=1,
+-                                                                                               sticky="w")
+         lag = tab.lag
+         if lag and lag.get("text"):
+             bad = lagged(lag.get("verdict"))
+@@ -2228,15 +2060,6 @@
+         except tk.TclError:
+             self.set_ring = None
+ 
+-    def game_waits(self):
+-        """After a match: the game is still open and waits for the next command (not when a ranked set's
+-        next game starts by itself)."""
+-        drv = self.tab.driver
+-        try:
+-            return bool(drv is not None and drv.ticket is None and drv.game_running() and self.tab.set_bar is None)
+-        except Exception:                           # noqa: BLE001 -- (a driver without a game)
+-            return False
+-
+     def _render_result_card(self):
+         tab, px = self.tab, self.px
+         sig = (id(self.result_info), (tab.lag or {}).get("text"), tab.client is not None, tab.set_var.get(),
+@@ -2263,7 +2086,7 @@
+         ttk.Button(self.res_buttons, text=t("Back to the lobby"), style="Card.TButton",
+                    command=self.dismiss_result).pack(side="left", padx=(px(8), 0))
+         opp = info.get("opp")
+-        if opp and tab.client is not None:
++        if opp and tab.client is not None and tab.client.has_feature("blocks"):
+             ttk.Button(self.res_buttons, text=t("Block {name}", name=opp), style="Card.Danger.TButton",
+                        command=lambda: tab.block_opponent(opp)).pack(side="left", padx=(px(8), 0))
+         if hasattr(tab.app, "report_problem"):

@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] ps2xRuntime: recognize exact VU zeros before the slow flag helpers
+
+Retain every MAC and sticky status update. Only skip the out-of-line calls
+when all destination lanes are ordinary or proven exact zeros. A nonzero
+product rounded to zero, a near cancellation and all other uncertain cases
+keep the existing normalization and flag path. No ABI or ISA change.
+
+---
+diff --git a/ps2xRuntime/include/runtime/ps2_vu_lift_rt.h b/ps2xRuntime/include/runtime/ps2_vu_lift_rt.h
+--- a/ps2xRuntime/include/runtime/ps2_vu_lift_rt.h
++++ b/ps2xRuntime/include/runtime/ps2_vu_lift_rt.h
+@@ -159,11 +159,31 @@
+         }
+         else
+             fast = 0; // OPMULA: always the exact path
+-        if ((fast & M) == M)
++        // A rounded zero may be an underflow. Prove exact zeros from the normalised
++        // operands (finite normals or signed zeros), never from r or p alone. In
++        // these lanes the original SSE operations already produced the correct
++        // zero sign, including cancellation under the current rounding mode.
++        int zero = 0, productZero = 0;
++        if constexpr (K == kAdd)
++            zero = _mm_movemask_ps(_mm_cmpeq_ps(a, _mm_xor_ps(b, _mm_set1_ps(-0.0f))));
++        else if constexpr (K == kSub)
++            zero = _mm_movemask_ps(_mm_cmpeq_ps(a, b));
++        else if constexpr (K == kMul || K == kMadd || K == kMsub)
++        {
++            const __m128 z = _mm_setzero_ps();
++            const __m128 zp = _mm_or_ps(_mm_cmpeq_ps(a, z), _mm_cmpeq_ps(b, z));
++            productZero = _mm_movemask_ps(zp);
++            if constexpr (K == kMul)
++                zero = productZero;
++            else
++                zero = _mm_movemask_ps(_mm_and_ps(zp, _mm_cmpeq_ps(acc, z)));
++        }
++        if (((fast | zero) & M) == M)
+         {
+             const int s = _mm_movemask_ps(r) & M;
+-            mac = static_cast<uint32_t>(kRev4[s]) << 4;
+-            cur = s ? 0x2u : 0u;
++            const int z = zero & M;
++            mac = (static_cast<uint32_t>(kRev4[s]) << 4) | kRev4[z];
++            cur = (s ? 0x2u : 0u) | (z ? 0x1u : 0u);
+         }
+         else
+         {
+@@ -175,8 +195,8 @@
+         {
+             // productStickyFlags(left, right, left * right) of every dest lane
+             const int pf = inRange(expo(p), 2, 0xFD);
+-            if ((pf & M) == M)
+-                extra = (_mm_movemask_ps(p) & M) ? 0x2u : 0u;
++            if (((pf | productZero) & M) == M)
++                extra = ((_mm_movemask_ps(p) & M) ? 0x2u : 0u) | ((productZero & M) ? 0x1u : 0u);
+             else
+                 extra = stickySlow(&a, &b, &p, M, pf);
+         }

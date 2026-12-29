@@ -1,0 +1,21 @@
+--- a/padmap.py
++++ b/padmap.py
+@@ -557,7 +557,8 @@
+ class ControlsFile:
+     """The controls.ini of `finder()`, parsed again when the file or its path changes."""
+ 
+-    def __init__(self, finder):
++    def __init__(self, finder, loader=Controls.load):
++        self.loader = loader
+         self.finder = finder
+         self._sig = object()
+         self.controls = Controls()
+@@ -575,7 +576,7 @@
+             sig = (path, None, None)
+         if sig != self._sig:
+             self._sig = sig
+-            self.controls = Controls.load(path) if path else Controls()
++            self.controls = self.loader(path) if path else Controls()
+             self.changed += 1
+         return self.controls
+ 

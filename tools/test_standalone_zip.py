@@ -29,16 +29,17 @@ class ReleaseFiles(unittest.TestCase):
         self.stage = self.root / "T4"
         self.out = self.root / "release"
         self.template = self.root / "old.zip"
-        repo = fake_repo(self.root / "repo", VERSION)
-        for src, name in pr.own_files(repo, VERSION):
+        repo = fake_repo(self.root / "repo", VERSION + "-beta")
+        for src, name in pr.own_files(repo, VERSION + "-beta"):
             write(self.stage, name, src.read_bytes())
         for name in pr.REQUIRED_LICENSES | pr.REQUIRED_NOTICES:
             write(self.stage, "LICENSES/" + name + ".txt")
+        fake_pe(write(self.stage, pr.STARTER), ["KERNEL32.dll"])
         for name in ("python/python.exe", "python/pythonw.exe", "bin/tools/ps2_recomp.exe"):
             write(self.stage, name)
         for name in ("ps2EntryRunner.exe", "ps2EntryRunner-sse2.exe", *pr.RUNTIME_DLLS):
             fake_pe(write(self.stage, "bin/runtime/" + name), ["KERNEL32.dll"])
-        write(self.stage, "release.json", json.dumps(dict(version=VERSION, package="bundle", runtime="prebuilt")).encode())
+        write(self.stage, "release.json", json.dumps(dict(version=VERSION + "-beta", package="bundle", runtime="prebuilt")).encode())
         patches = [{"name": p.name, "sha256": pr.digest(p)} for p in sorted((self.stage / "patches").glob("*.patch"))]
         write(self.stage, "source/ps2recomp/.t4-vendored.json", json.dumps(dict(head=pr.PS2_HEAD, patches=patches)).encode())
         write(self.stage, "SHA256SUMS", pr.checksum_bytes({f.relative_to(self.stage).as_posix(): pr.digest(f)
@@ -66,14 +67,17 @@ class ReleaseFiles(unittest.TestCase):
             self.assertNotIn("T4/obsolete.txt", bundle.namelist())
             self.assertTrue(all(n.startswith(WRAPPER) and "OpenRecomp-FGC/" not in n for n in alone.namelist()))
             self.assertEqual(alone.read(WRAPPER + "recomplauncher.json"), (pr.ROOT / "recomplauncher.json").read_bytes())
-            self.assertIn(b"Tekken4.cmd", alone.read(WRAPPER + "README.txt"))
+            self.assertIn(b"Tekken 4 Online.exe", alone.read(WRAPPER + "README.txt"))
             bundled = {n[3:]: bundle.read(n) for n in bundle.namelist() if n.startswith("T4/")}
             standalone = {n[len(WRAPPER):]: alone.read(n) for n in alone.namelist()}
             self.assertEqual(set(standalone) - set(bundled), {"recomplauncher.json", "README.txt"})
             for payload, kind in ((bundled, "bundle"), (standalone, "standalone")):
                 receipt = payload.pop("SHA256SUMS").decode().splitlines()
                 self.assertEqual(sorted(receipt), sorted(hashlib.sha256(b).hexdigest() + "  " + n for n, b in payload.items()))
-                self.assertEqual(json.loads(payload.pop("release.json"))["package"], kind)
+                manifest = json.loads(payload.pop("release.json"))
+                self.assertEqual(manifest["package"], kind)
+                self.assertEqual(manifest["version"], VERSION + "-beta")
+                self.assertIn(pr.STARTER, payload)
             for name, data in bundled.items():
                 self.assertEqual(standalone[name], data, name)
         with self.assertRaisesRegex(ValueError, "before signing"):
@@ -96,8 +100,18 @@ class ReleaseFiles(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA256SUMS"):
             pr.release_archives(self.stage, self.out)
 
+    def test_client_and_starter_are_required(self):
+        for name in (pr.STARTER, "online/t4lobby/client.py", "launcher/control_languages.json"):
+            path = self.stage / name
+            data = path.read_bytes()
+            path.unlink()
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "missing release files"):
+                pr.release_archives(self.stage, self.out)
+            path.write_bytes(data)
+
     def test_wrapper_does_not_bypass_hygiene(self):
-        for name, data in (("docs/status.md", b"x"), ("game/disc/SLUS_203.28", b"x"), ("launcher/settings.json", b"x"),
+        for name, data in (("online/t4lobby/server/store.py", b"x"), ("launcher/dev.py", b"x"),
+                           ("other/Tekken 4 Online.exe", b"MZ"), ("docs/status.md", b"x"), ("game/disc/SLUS_203.28", b"x"), ("launcher/settings.json", b"x"),
                            ("recompdata/login.json", b"x"), ("private.key", b"x"), ("hidden.txt", b"-----BEGIN PRIVATE KEY-----"),
                            ("OpenRecomp-FGC/notice.txt", b"x"), ("hidden.dat", b"\x7fELF")):
             with self.subTest(name=name):

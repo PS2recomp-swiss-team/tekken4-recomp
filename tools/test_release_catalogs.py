@@ -47,9 +47,19 @@ class ReleaseCatalogTests(unittest.TestCase):
         names = {name for name, _ in test_zip.source_entries(ROOT)}
         for name in ("Tekken4.cmd", "launcher/t4_launcher.pyw", "launcher/t4core.py", "tools/net_play.ps1"):
             self.assertIn(name, names)
+        for folder, catalog in (("launcher", package_release.LAUNCHER_FILES), ("online", package_release.ONLINE_FILES)):
+            self.assertTrue({folder + "/" + item for item in catalog} <= names)
         self.assertFalse(any(name.startswith("runtime/pal/") for name in names))
         self.assertIn("runtime/tekken4_overrides.cpp", names)
         self.assertEqual(test_zip.NOT_SHIPPED_DIRS, ("runtime/pal",))
+
+    def test_source_kit_review_is_bound_to_exact_client_bytes(self):
+        for name in test_zip.REVIEWED_CLIENT:
+            with self.subTest(name=name):
+                data = (ROOT / name).read_bytes()
+                self.assertFalse(test_zip.source_findings(name, data))
+                self.assertTrue(test_zip.source_findings(name, data + b"\n# changed\n"))
+                self.assertTrue(test_zip.source_findings("other.py", data))
 
     def test_starter_launcher_and_beta_documents_exist(self):
         for name in ("Tekken4.cmd", "launcher/t4core.py", "launcher/t4_launcher.pyw",
@@ -80,6 +90,14 @@ class StageListTests(unittest.TestCase):
                      "NETPLAY_CHECK_PABLO_PC.md", "HANDOFF_T4_TO_MAIN.md", "ROLLBACK_PHASE3.md", "GRAPHICS.md"):
             self.assertNotIn(name, package_release.DOCS_FILES)
         self.assertNotIn("COPIED_FROM_T5DR.txt", package_release.LAUNCHER_FILES)
+
+    def test_launcher_catalog_matches_client_sources(self):
+        modules = {p.name for p in (ROOT / "launcher").glob("*.py*") if p.suffix in (".py", ".pyw")}
+        modules.update(p.name for p in (ROOT / "launcher").glob("*languages.json"))
+        self.assertEqual(set(package_release.LAUNCHER_FILES), modules)
+        client = {"t4lobby/" + p.name for p in (ROOT / "online/t4lobby").glob("*.py")}
+        self.assertEqual(set(package_release.ONLINE_FILES), client | {"servers.json", "t4lobby/SOURCE.json", "t4lobby/LICENSE"})
+        self.assertFalse(any("server/" in n for n in package_release.ONLINE_FILES))
 
     def test_listed_repository_files_exist(self):
         # docs/PLAYER_README.md and docs/RELEASE_NOTES_<version>.md are written for each release (own_files checks)

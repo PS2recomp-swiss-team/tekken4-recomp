@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] Load CT32 CSM1 palettes in SSE2 groups and reuse unchanged CLUT hashes
+
+Read each two-row group directly from the wrapped VRAM image, preserving
+partial loads and the order of the existing hash. Keep the generic path
+for renderer callbacks, other layouts and non-SSE2 targets.
+
+diff --git a/ps2xRuntime/src/lib/gs/gpu/gs_texture_store.cpp b/ps2xRuntime/src/lib/gs/gpu/gs_texture_store.cpp
+index 227feb4..3979a61 100644
+--- a/ps2xRuntime/src/lib/gs/gpu/gs_texture_store.cpp
++++ b/ps2xRuntime/src/lib/gs/gpu/gs_texture_store.cpp
+@@ -7,11 +7,40 @@
+ #include <cstring>
+ #include <mutex>
+ #include <stdexcept>
++#if defined(__SSE2__) || defined(_M_X64)
++#include <emmintrin.h>
++#endif
+ 
+ using namespace GSCpuInternal;
+ 
+ namespace
+ {
++#if defined(__SSE2__) || defined(_M_X64)
++    // A CSM1 group of 16 CT32 entries occupies two rows of one 8x8 block.
++    // Each 128-bit word holds two pixels of each row. Separate the rows,
++    // then place their low/high halves in the two planes of CLUT memory.
++    inline __m128i loadClutGroup(const uint8_t *src, uint16_t *dst)
++    {
++        const auto load = [](const void *p) { return _mm_loadu_si128(static_cast<const __m128i *>(p)); };
++        const __m128i a = load(src), b = load(src + 16), c = load(src + 32), d = load(src + 48);
++        const auto storeRow = [&](uint16_t *row, __m128i x, __m128i y)
++        {
++            // Sign-extend before signed packing so all 16-bit patterns survive.
++            const __m128i lo = _mm_packs_epi32(_mm_srai_epi32(_mm_slli_epi32(x, 16), 16),
++                                               _mm_srai_epi32(_mm_slli_epi32(y, 16), 16));
++            const __m128i hi = _mm_packs_epi32(_mm_srai_epi32(x, 16), _mm_srai_epi32(y, 16));
++            const __m128i changed = _mm_or_si128(_mm_xor_si128(load(row), lo),
++                                                 _mm_xor_si128(load(row + 256), hi));
++            _mm_storeu_si128(reinterpret_cast<__m128i *>(row), lo);
++            _mm_storeu_si128(reinterpret_cast<__m128i *>(row + 256), hi);
++            return changed;
++        };
++        const __m128i first = storeRow(dst, _mm_unpacklo_epi64(a, b), _mm_unpacklo_epi64(c, d));
++        const __m128i second = storeRow(dst + 8, _mm_unpackhi_epi64(a, b), _mm_unpackhi_epi64(c, d));
++        return _mm_or_si128(first, second);
++    }
++#endif
++
+     // GS memory layout per PSM (swizzle tables of ps2_gs_memory): the game's own data layout.
+     uint32_t readPixel(uint8_t *vram, uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y)
+     {
+@@ -72,6 +101,7 @@ void GSTextureStore::Initialize(uint8_t *vram, uint32_t vramSize)
+ void GSTextureStore::Reset()
+ {
+     m_clut.fill(0u);
++    m_clutHashValid = false;
+     m_clutCbp.fill(0u);
+     m_transfer = {};
+     m_transfer.direction = 3u;
+@@ -106,6 +136,25 @@ bool GSTextureStore::LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut
+     // CSM1 with a 32-bit 256-colour CLUT: entries below CSA*16 keep their previous values.
+     const bool loadCsm1Suffix = tex0.csm == 0u && thirtyTwoBit && !fourBit;
+     const uint32_t first = loadCsm1Suffix ? destinationBase : 0u;
++#if defined(__SSE2__) || defined(_M_X64)
++    if (!source && tex0.csm == 0u && tex0.cpsm == GS_PSM_CT32)
++    {
++        // T4 always reads the first group into CSA. T8 replaces only the
++        // suffix starting at CSA. Each 64-byte group wraps independently.
++        __m128i changed = _mm_setzero_si128();
++        for (uint32_t entry = first; entry < entryCount; entry += 16u)
++        {
++            const uint32_t index = swizzleClutIndexCSM1(entry);
++            const uint32_t pixel = GSMem::SwizzlePixel<GSMem::C32>(tex0.cbp, 1, index & 15u, index >> 4);
++            const uint32_t offset = (pixel * 4u) & (GSMem::MEMORY_SIZE - 1u);
++            auto *dst = m_clut.data() + (fourBit ? destinationBase : entry);
++            changed = _mm_or_si128(changed, loadClutGroup(m_vram + offset, dst));
++        }
++        if (_mm_movemask_epi8(_mm_cmpeq_epi8(changed, _mm_setzero_si128())) != 0xFFFF)
++            m_clutHashValid = false;
++        return true;
++    }
++#endif
+     // CSM1: 16x16 (8x2 for 16 colours) block with bits 3 and 4 of the index swapped, in a 64 px wide buffer;
+     // CSM2: one line at (COU*16, COV) of a CBW-wide buffer
+     const uint32_t sourceWidth = tex0.csm == 0u ? 1u : (texclut.cbw != 0u ? static_cast<uint32_t>(texclut.cbw) : 1u);
+@@ -130,6 +179,7 @@ bool GSTextureStore::LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut
+     if (!source || !source(tex0, sourceWidth, xy.data(), count, words.data()))
+         for (uint32_t i = 0; i < count; ++i)
+             words[i] = readPixel(m_vram, tex0.cpsm, tex0.cbp, sourceWidth, xy[i * 2u], xy[i * 2u + 1u]);
++    m_clutHashValid = false;
+     for (uint32_t i = 0; i < count; ++i)
+     {
+         const uint32_t entry = first + i, raw = words[i];
+@@ -147,6 +197,8 @@ bool GSTextureStore::LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut
+ 
+ uint64_t GSTextureStore::ClutHash() const
+ {
++    if (m_clutHashValid)
++        return m_cachedClutHash;
+     // Tekken 4 port: 64-bit words (128 steps instead of 512 dependent multiplies; ran on every CLUT load).
+     uint64_t hash = 1469598103934665603ull;
+     for (size_t i = 0; i < m_clut.size(); i += 4u)
+@@ -156,6 +208,8 @@ uint64_t GSTextureStore::ClutHash() const
+         hash = (hash ^ word) * 1099511628211ull;
+         hash ^= hash >> 29u;
+     }
++    m_cachedClutHash = hash;
++    m_clutHashValid = true;
+     return hash;
+ }
+ 
+diff --git a/ps2xRuntime/src/lib/gs/gpu/gs_texture_store.h b/ps2xRuntime/src/lib/gs/gpu/gs_texture_store.h
+index 292bc76..d4c7e73 100644
+--- a/ps2xRuntime/src/lib/gs/gpu/gs_texture_store.h
++++ b/ps2xRuntime/src/lib/gs/gpu/gs_texture_store.h
+@@ -53,6 +53,8 @@ private:
+     uint8_t *m_vram = nullptr;
+     uint32_t m_vramSize = 0u;
+     std::array<uint16_t, 512> m_clut{}; // CT32: low halves [0,256), high halves [256,512); CT16: 512 entries
++    mutable uint64_t m_cachedClutHash = 0;
++    mutable bool m_clutHashValid = false;
+     std::array<uint32_t, 2> m_clutCbp{};
+     GSTransferCommand m_transfer{};
+     GSTransferSnapshot m_state{};

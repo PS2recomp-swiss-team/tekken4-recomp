@@ -21,7 +21,7 @@ def scrub_text(text):
     for line in text.splitlines():
         if len(line) > 16384 or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", line):
             continue
-        if re.search(r"PRIVATE KEY|\b(?:password|secret|token|api[_-]?key|access[_-]?token|authorization)\b\s*[:=]", line, re.I):
+        if re.search(r"PRIVATE KEY|(?:TEKKEN4_NET_KEY|\b(?:password|secret|token|api[_-]?key|access[_-]?token|authorization))\b[\"']?\s*[:=]", line, re.I):
             safe.append("[diagnostic record omitted: credential-like content]")
             continue
         line = re.sub(r"(?:\b[a-z]:[\\/]|\\\\)[^\"<>|]*", "[path]", line, flags=re.I)
@@ -42,7 +42,7 @@ def _no_links(path):
             raise ValueError("Links/reparse points are not report sources.")
 
 
-def create_report(output, root=None):
+def create_report(output, root=None, *, selected=None, note="", include_index=False):
     """Write a new zip; return its path. A missing log is stated, never invented."""
     root = Path(root or ROOT).absolute()
     output = Path(output).absolute()
@@ -50,7 +50,11 @@ def create_report(output, root=None):
     _no_links(output.parent)
     entries = {}
     notes = []
+    if note.strip():
+        entries["note.txt"] = scrub_text(note[:2000])
     for name in LOG_FILES:
+        if selected is not None and not selected.get(name, False):
+            continue
         path = root / name
         _no_links(path)
         if not path.is_file():
@@ -72,6 +76,10 @@ def create_report(output, root=None):
                                      "\nSelected text logs only; paths and addresses are redacted.\n" + "\n".join(notes))
     # Exclusive creation prevents silently overwriting another report or a log.
     with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+        # The shared upload format includes an index of the cleaned members.
+        # Only the fixed archive names go here, never the source paths.
+        if include_index:
+            archive.writestr("contents.txt", "Tekken 4 problem report\n\n" + "\n".join(entries) + "\n")
         for name, text in entries.items():
             archive.writestr(name, text.encode("utf-8"))
     return str(output)

@@ -28,7 +28,7 @@
     "env": {"TEKKEN4_ISO": "{input:game}"},
     "opens": "launcher"
   },
-  "saves": ["{install}/save", "{install}/launcher/settings.json"],
+  "saves": ["{install}/save", "{install}/game/disc/mc0", "{install}/game/disc/mc1", "{install}/launcher/settings.json"],
   "config": [{"id": "main", "format": "json", "file": [{"path": "{install}/launcher/settings.json"}], "game_path": "iso"}],
   "settings": [
     {

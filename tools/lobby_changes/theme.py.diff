@@ -1,0 +1,56 @@
+--- a/theme.py
++++ b/theme.py
+@@ -43,7 +43,6 @@
+ from . import ranks
+ from . import fighters
+ from .i18n import t
+-from .rank_art import ART
+ 
+ THEME = "t5dark"
+ 
+@@ -103,17 +102,8 @@
+ 
+ 
+ def cache_dir():
+-    """Where the drawn images are kept between starts (drawing them takes ~0.7 s of the launcher's start):
+-    T5_UI_CACHE (a folder; "0" turns the cache off), else <T5_ONLINE_DIR>\\cache, else
+-    %LOCALAPPDATA%\\T5DROnline\\cache. Never the program folder."""
+-    d = os.environ.get("T5_UI_CACHE")
+-    if d is not None:
+-        return None if d.strip() in ("", "0", "off") else d
+-    base = os.environ.get("T5_ONLINE_DIR")
+-    if base:
+-        return os.path.join(base, "cache")
+-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".cache")
+-    return os.path.join(base, "T5DROnline", "cache")
++    from .tk_tab import online_dir
++    return os.path.join(online_dir(), "cache")
+ 
+ 
+ def _disk_file():
+@@ -1129,7 +1119,7 @@
+         """A list row's picture: `icon` (ping bars, a friend's dot; may be None) and the game's rank plate next to
+         it (none for a guest). Plain `icon` while the plates are not there."""
+         h = self.list_plate()
+-        plate = ART.image(self.root, tier, h) if tier is not None else None
++        plate = None
+         if plate is None:
+             return icon if icon is not None else self.empty_icon()
+         key = ("row", str(icon) if icon is not None else "", tier, h)
+@@ -1322,7 +1312,6 @@
+             pass
+ 
+ 
+-ART.listeners.append(_art_changed)
+ 
+ 
+ BADGE_SIZES = (22, 34, 36, 40)      # the badges' heights at 100 % (list rows: 22)
+@@ -1361,7 +1350,7 @@
+ 
+     def redraw(self):
+         tier, provisional = self._state
+-        img = ART.image(self, tier, self.h) if tier is not None else None
++        img = None
+         key = (tier, provisional, img is not None)
+         if key == self._key:
+             return

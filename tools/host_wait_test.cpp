@@ -3,9 +3,42 @@
 #include <chrono>
 #include <cstdio>
 #include <thread>
-using namespace std::chrono_literals;
-int main()
+#include <cstdlib>
+#include <cstring>
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+// Inject the failure that older Windows versions return for HIGH_RESOLUTION.
+// Leave the fallback timer, event, waits and scheduler policy intact.
+static bool forceCoarse, highResolution;
+static unsigned attempts;
+static HANDLE createTimer(LPSECURITY_ATTRIBUTES attrs, LPCWSTR name, DWORD flags, DWORD access)
 {
+    assert(flags == 0x2);
+    ++attempts;
+    HANDLE h = forceCoarse ? nullptr : CreateWaitableTimerExW(attrs, name, flags, access);
+    highResolution = h != nullptr;
+    return h;
+}
+#define CreateWaitableTimerExW createTimer
+#include "ps2_host_wait.cpp"
+#undef CreateWaitableTimerExW
+
+using namespace std::chrono_literals;
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    forceCoarse = std::strcmp(argv[1], "coarse") == 0;
+    assert(_putenv_s("PS2X_PACING_SPIN_US", "") == 0);
+    const auto tail = ps2_host_wait::pacingTail();
+    assert(attempts == 1);
+    assert(tail == (highResolution ? 100us : 1500us));
+    assert(_putenv_s("PS2X_PACING_SPIN_US", "5000") == 0);
+    assert(ps2_host_wait::pacingTail() == tail);
+    assert(_putenv_s("PS2X_PACING_SPIN_US", "0") == 0);
+    assert(ps2_host_wait::pacingTail() == 0us);
+    std::printf("%s pacing tail=%lld us\n", argv[1], static_cast<long long>(tail.count()));
     using Clock = std::chrono::steady_clock;
     ps2_host_wait::WakeEvent wake;
     wake.notify(); // signal before the caller starts waiting must not be lost
@@ -28,6 +61,7 @@ int main()
         assert(wake.waitUntil(Clock::now() + 1s));
         racing.join();
     }
+    assert(attempts == 1); // Capability check and all sleeps used the same timer.
     std::printf("host wait: pre-signal, interrupt, timeout, past deadline, 100 handoff races all passed; 20ms timer=%.3fms\n",
                 std::chrono::duration<double, std::milli>(elapsed).count());
 }

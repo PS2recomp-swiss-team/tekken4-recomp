@@ -187,6 +187,28 @@ class FilesTests(unittest.TestCase):
         staged = self.tmp / "deps/ps2recomp/ps2xRuntime/src/runner/tekken4_fight_perf.h"
         self.assertEqual(staged.read_bytes(), (ROOT / "runtime/tekken4_fight_perf.h").read_bytes())
 
+    @unittest.skipUnless(os.name == "nt", "Windows runtime test build")
+    def test_runtime_suite_stages_headers_before_cmake_on_a_fresh_fork(self):
+        # Run the staging section alone, without Visual Studio setup or dependency downloads.
+        text = (ROOT / "tools/build_tests.cmd").read_text(encoding="utf-8")
+        policy = 'if not defined PS2X_VU1_ASYNC set "PS2X_VU1_ASYNC=0"'
+        self.assertIn(policy, text[text.index('pushd "%SRC%"'):text.index('\n"%TESTEXE%"')])
+        section = text[text.index('set "SRC=%TEKKEN4_SRC%"'):text.index("cmake -S")]
+        source = self.tmp / "fresh fork"
+        runner = source / "ps2xRuntime/src/runner"
+        runner.mkdir(parents=True)
+        for name in ("tools", "runtime"):
+            (self.tmp / name).mkdir()
+        headers = ("tekken4_fight_perf.h", "tekken4_match_state.h")
+        for name in headers:
+            shutil.copyfile(ROOT / "runtime" / name, self.tmp / "runtime" / name)
+        script = self.tmp / "tools/stage.cmd"
+        script.write_text(section, encoding="ascii")
+        env = dict(os.environ, TEKKEN4_SRC=str(source))
+        subprocess.run(["cmd", "/d", "/c", str(script)], env=env, check=True, capture_output=True, timeout=15)
+        for name in headers:
+            self.assertEqual((runner / name).read_bytes(), (ROOT / "runtime" / name).read_bytes())
+
     def test_report_contains_both_normal_logs_and_scrubs_each_text_file(self):
         private = '\nexe: C:\\Users\\Player Name\\private\\game file.exe\npeer 192.0.2.7:7400\nurl https://example.invalid/private\npassword=remove-me\nplayer@example.invalid\n'
         self.last.write_text(window() + private, encoding="utf-8")

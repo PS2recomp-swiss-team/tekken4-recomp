@@ -120,7 +120,7 @@ def extract(self):
 
 def runtime(self):
     self.runner.parent.mkdir(parents=True, exist_ok=True)
-    self.runner.write_text("TEKKEN4_FULLSCREEN TEKKEN4_WIDESCREEN TEKKEN4_AA TEKKEN4_PROGRESSIVE")
+    shutil.copyfile(self.root / "bin/runtime/ps2EntryRunner.exe", self.runner)
     self.runner.with_name("ps2_game.dll").write_text("fixture")
     self.runner.with_name("t4net_build.txt").write_text("fixture")
     self.runner.with_name("t4net_build.json").write_text('{"build_id":"fixture"}')
@@ -142,12 +142,13 @@ def _offline(event, arguments):
     if event in ("socket.connect", "socket.getaddrinfo", "socket.sendto"):
         raise OSError("network disabled for this test")
 sys.addaudithook(_offline)
-_popen = subprocess.Popen
-def _run(command, *a, **kw):
-    if Path(command[0]).name == "ps2EntryRunner.exe":
-        command = [player_python(), "-I", str(Path(ROOT) / "probe.py"), *command[1:]]
-    return _popen(command, *a, **kw)
-subprocess.Popen = _run
+# asyncio on Windows subclasses Popen when the lobby modules load.
+class _ProbeProcess(subprocess.Popen):
+    def __init__(self, command, *a, **kw):
+        if Path(command[0]).name == "ps2EntryRunner.exe":
+            command = [player_python(), "-I", str(Path(ROOT) / "probe.py"), *command[1:]]
+        super().__init__(command, *a, **kw)
+subprocess.Popen = _ProbeProcess
 if "tkinter" in sys.modules:
     import tkinter as tk
     local_ipv4_addresses = lambda: []
@@ -158,6 +159,9 @@ if "tkinter" in sys.modules:
         self.withdraw()
     tk.Tk.__init__ = _hidden
     def _start(app):
+        import updater
+        assert not updater.enabled()
+        app.settings["controls_hint_shown"] = True
         Path(ROOT, "selected.txt").write_text(app.var_iso.get(), encoding="utf-8")
         app.on_play()
         def _stop():
@@ -256,7 +260,10 @@ assert t4_cli.play(Path('disc.iso'), {}) == 24
         for code in ("2", "20", "21", "22", "23"):
             self.assertEqual(len(manifest["exit_codes"][code].splitlines()), 1)
         self.assertIn("windows", manifest["system"])
-        self.assertEqual(set(manifest["saves"]), {"{install}/save", "{install}/launcher/settings.json"})
+        self.assertEqual(set(manifest["saves"]), {
+            "{install}/save", "{install}/launcher/settings.json",
+            "{install}/game/disc/mc0", "{install}/game/disc/mc1",
+        })
         self.assertEqual({v[0]["path"] for v in manifest["folders"].values()},
                          {"{install}/logs", "{install}/save"})
 
@@ -319,6 +326,8 @@ assert t4_cli.play(Path('disc.iso'), {}) == 24
             prefix, = {name.split("/")[0] for name in package.namelist()}
             package.extractall(self.base)
         self.root = self.base / prefix
+        (self.root / "bin/runtime/ps2EntryRunner.exe").write_text(
+            "TEKKEN4_FULLSCREEN TEKKEN4_WIDESCREEN TEKKEN4_AA TEKKEN4_PROGRESSIVE")
         self.manifest = read(self.root / MANIFEST)
         self.assertEqual(self.manifest, read(ROOT / MANIFEST))
         script = self.root / "tools/build_game.py"
@@ -346,6 +355,7 @@ assert t4_cli.play(Path('disc.iso'), {}) == 24
             tmp = self.root / "temp"
             tmp.mkdir()
             self.env.update(RECOMPLAUNCHER="1", RECOMPLAUNCHER_DATA=str(self.data),
+                            TEKKEN4_LOBBY_SERVER="127.0.0.1:9",
                             TEKKEN4_HUD_BADGE_SHEET=str(self.profile / "sheet"),
                             USERPROFILE=str(self.profile), HOME=str(self.profile), APPDATA=str(self.profile / "AppData"),
                             LOCALAPPDATA=str(self.profile / "Local"), OPENRECOMP_HOME=str(self.profile / "OpenRecomp"),
@@ -431,18 +441,22 @@ assert t4_cli.play(Path('disc.iso'), {}) == 24
     def update(self, archive):
         paths = [Path(self.expand(s)) for s in self.manifest["saves"]]
         settings = self.root / "launcher/settings.json"
-        card = self.root / "save/card"
-        card.write_bytes(b"my save")
+        controls = self.root / "save/controls.ini"
+        controls.write_bytes(b"custom keys")
+        cards = [self.root / f"game/disc/mc{slot}/game/data" for slot in (0, 1)]
+        for slot, card in enumerate(cards):
+            card.parent.mkdir(parents=True, exist_ok=True)
+            card.write_bytes(f"my save {slot}".encode())
         login = self.data / "login.test"
         login.write_bytes(b"fake login")
         dll = self.root / RUNTIME / "ps2_game.dll"
-        original = {p: p.read_bytes() for p in (settings, card, login, dll)}
+        original = {p: p.read_bytes() for p in (settings, controls, *cards, login, dll)}
         with zipfile.ZipFile(self.base / "backup.zip", "w") as backup:
             for path in paths:
                 for file in path.rglob("*") if path.is_dir() else [path]:
                     backup.write(file, file.relative_to(self.root))
-        settings.unlink()
-        card.unlink()
+        for path in (settings, controls, *cards):
+            path.unlink()
         with zipfile.ZipFile(self.base / "backup.zip") as backup:
             backup.extractall(self.root)
         self.assertEqual(original, {p: p.read_bytes() for p in original})

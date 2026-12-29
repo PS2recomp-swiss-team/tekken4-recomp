@@ -1,0 +1,192 @@
+--- a/tk_rooms.py
++++ b/tk_rooms.py
+@@ -185,9 +185,7 @@
+             parts.append(t("private"))
+         if r.get("mode") == "tables":
+             parts.append(t("Several matches at once"))
+-        if r.get("training"):
+-            parts.append(t("training"))
+-        elif not r.get("ranked") and r.get("first_to"):
++        if not r.get("ranked") and r.get("first_to"):
+             parts.append(t("FT{wins}", wins=r["first_to"]))
+         return parts
+ 
+@@ -206,8 +204,6 @@
+             label = t("Available to play") if away and r.get("mode") == "tables" else (
+                 t("Back in line") if away else t("Sit out"))
+             self.tab.action_text["room_line"] = label
+-        if r is not None and r.get("training") and me is not None and st in ("match", "playing"):
+-            on["leave"] = True        # a training room: leave any time, its fight too (nothing is counted either way)
+         return on if acts else {}
+ 
+     # ------------------------------------------------------------------ automatically watch the room's table
+@@ -252,7 +248,7 @@
+         if bool(self.autowatch_var.get()) != on:
+             self.autowatch_var.set(on)     # (changed in Settings)
+         try:
+-            if self._community(r):
++            if self._community(r) and self.tab.spec.ok():
+                 if not self.autowatch_row.winfo_manager():
+                     self.autowatch_row.grid()
+             elif self.autowatch_row.winfo_manager():
+@@ -315,9 +311,9 @@
+             ttk.Button(self.members_frame, text=t("Unmute") if muted else t("Mute"),
+                        style="Card.Small.TButton", command=partial(self.toggle_mute, name)).grid(
+                 row=index, column=1, sticky="e", padx=(0, self.px(6)))
+-            ttk.Button(self.members_frame, text=t("Message player"), style="Card.Small.TButton",
+-                       state="normal" if private else "disabled",
+-                       command=partial(self.message_player, name)).grid(row=index, column=2, sticky="e")
++            if private:
++                ttk.Button(self.members_frame, text=t("Message player"), style="Card.Small.TButton",
++                           command=partial(self.message_player, name)).grid(row=index, column=2, sticky="e")
+ 
+     def toggle_mute(self, name):
+         """A stale row cannot act on a player who left or a different room."""
+@@ -339,9 +335,7 @@
+             head.append(t("private (invite code)"))
+         if r.get("hidden"):
+             head.append(t("hidden"))
+-        if r.get("training"):
+-            head.append(t("training: endless health, nothing counted"))
+-        elif not r.get("ranked") and r.get("first_to"):
++        if not r.get("ranked") and r.get("first_to"):
+             head.append(t("FT{wins}", wins=r["first_to"]))
+         if (_room_rules_supported(self.client, r.get("size", 2), r.get("ranked", False), r.get("mode", "line"))
+                 and "rematch_policy" in r):
+@@ -595,7 +589,7 @@
+          "mode": tk.StringVar(w, value=t(MODE_CHOICES[0][0])),
+          "rotation": tk.StringVar(w, value=t(ROTATION_CHOICES[0][0])),
+          "access": tk.StringVar(w, value=t(ACCESS_CHOICES[0][0])), "password": tk.StringVar(w, value=""),
+-         "hidden": tk.IntVar(w, value=0), "training": tk.IntVar(w, value=0),
++         "hidden": tk.IntVar(w, value=0),
+          "first_to": tk.StringVar(w, value=t("FT{wins}", wins=getattr(getattr(tab, "casual", None), "first_to", 1))),
+          "rematch_policy": tk.StringVar(w, value=t(REMATCH_CHOICES[0][0])),
+          "auto_skip_after_round": tk.IntVar(w, value=0)}
+@@ -622,25 +616,6 @@
+                            style="Card.TCheckbutton")
+     hide.grid(row=len(rows) + 1, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
+     widgets["hidden"] = hide
+-    # a training room (docs/ONLINE.md "Training rooms and the health handicap"): only when this launcher's game and
+-    # the server can play it
+-    train = ttk.Checkbutton(card, text=t("Training room: endless health, nothing counted"), variable=v["training"],
+-                            style="Card.TCheckbutton")
+-    train.grid(row=len(rows) + 2, column=0, columnspan=2, sticky="w", pady=(px(4), 0))
+-    if not tab.client.training_ok():
+-        train.configure(state="disabled")
+-    widgets["training"] = train
+-    ttk.Label(card, text=t("Rematch rule:"), style="Card.Muted.TLabel").grid(
+-        row=len(rows) + 3, column=0, sticky="w", pady=px(3), padx=(0, px(10)))
+-    policy = ttk.Combobox(card, textvariable=v["rematch_policy"], values=[t(x) for x, _v in REMATCH_CHOICES],
+-                          state="readonly", style="Card.TCombobox", width=34)
+-    _fit_choices(policy)
+-    policy.grid(row=len(rows) + 3, column=1, sticky="we", pady=px(3))
+-    widgets["rematch_policy"] = policy
+-    skip = ttk.Checkbutton(card, text=t("Skip replays after rounds (both players must agree)"),
+-                           variable=v["auto_skip_after_round"], style="Card.TCheckbutton")
+-    skip.grid(row=len(rows) + 4, column=0, columnspan=2, sticky="w", pady=(px(4), 0))
+-    widgets["auto_skip_after_round"] = skip
+     err = ttk.Label(card, text="", style="Card.error.TLabel", wraplength=px(360), justify="left")
+     err.grid(row=len(rows) + 5, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
+ 
+@@ -650,22 +625,18 @@
+         try:
+             tables = _pick(MODE_CHOICES, v["mode"].get()) == "tables"
+             tables_ok = hasattr(tab.client, "room_tables_ok") and tab.client.room_tables_ok()
+-            if not tables_ok or v["training"].get():
++            if not tables_ok:
+                 if tables:
+                     v["mode"].set(t(MODE_CHOICES[0][0]))
+                 tables = False
+-            widgets["mode"].configure(state="readonly" if tables_ok and not v["training"].get() else "disabled")
++            widgets["mode"].configure(state="readonly" if tables_ok else "disabled")
+             widgets["rotation"].configure(state="readonly" if many and not tables else "disabled")
+             widgets["password"].configure(state="normal" if lock == "password" else "disabled")
+             sets_on = hasattr(tab.client, "casual_sets_ok") and tab.client.casual_sets_ok()
+-            widgets["first_to"].configure(state="readonly" if sets_on and not v["training"].get() else "disabled")
+-            supported = _room_rules_supported(tab.client, 3 if many else 2, mode="tables" if tables else "line")
+-            policy.configure(state="readonly" if supported else "disabled")
+-            skip_on = _room_skip_supported(tab.client, 3 if many else 2, mode="tables" if tables else "line")
+-            skip.configure(state="normal" if skip_on else "disabled")
++            widgets["first_to"].configure(state="readonly" if sets_on else "disabled")
+         except tk.TclError:
+             pass
+-    for key in ("size", "access", "training", "mode"):
++    for key in ("size", "access", "mode"):
+         v[key].trace_add("write", sync)
+     sync()
+ 
+@@ -683,10 +654,9 @@
+         rotation = _pick(ROTATION_CHOICES, v["rotation"].get())
+         name = v["name"].get().strip() or None
+         hidden = bool(v["hidden"].get())
+-        training = bool(v["training"].get()) and client.training_ok()
+         labels = [t("FT{wins}", wins=n) for n in proto.CASUAL_FIRST_TO]
+         chosen = v["first_to"].get()
+-        first_to = proto.CASUAL_FIRST_TO[labels.index(chosen)] if chosen in labels and not training else 1
++        first_to = proto.CASUAL_FIRST_TO[labels.index(chosen)] if chosen in labels else 1
+         v["password"].set("")                          # (not kept in the window either)
+ 
+         def done(_room):
+@@ -700,7 +670,7 @@
+         rules = _room_rule_values(client, size, False, _pick(REMATCH_CHOICES, v["rematch_policy"].get()),
+                                   v["auto_skip_after_round"].get(), mode=mode)
+         create_room = partial(client.create_room, first_to=first_to, mode=mode, **rules)
+-        tab.call(create_room, name, False, size, rotation, lock, pw, hidden, training, then=done)
++        tab.call(create_room, name, False, size, rotation, lock, pw, hidden, then=done)
+ 
+     bar = tab.view.body(card)
+     bar.grid(row=len(rows) + 6, column=0, columnspan=2, sticky="we", pady=(px(12), 0))
+@@ -763,7 +733,7 @@
+     b_pair = ttk.Button(bar, text=t("Set pair"), style="Card.TButton", command=pair)
+     b_pair.pack(side="left")
+     b_watch = ttk.Button(bar, text=t("Watch table"), style="Card.TButton", command=watch)
+-    b_watch.pack(side="left", padx=(px(8), 0))
++    if tab.spec.ok(): b_watch.pack(side="left", padx=(px(8), 0))
+     ttk.Button(bar, text=t("Close"), style="Card.TButton", command=ui.close_window).pack(side="right")
+ 
+     def sync(*_a):
+@@ -831,23 +801,6 @@
+     hide = ttk.Checkbutton(card, text=t("Hide the room from the room list"), variable=v["hidden"],
+                            style="Card.TCheckbutton")
+     hide.grid(row=3, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
+-    can_edit = (tab.client.me or {}).get("status") == "room" and r.get("status") != "playing"
+-    can_policy = can_edit and _room_rules_supported(tab.client, r.get("size", 2), r.get("ranked", False),
+-                                                    r.get("mode", "line"))
+-    can_skip = can_edit and _room_skip_supported(tab.client, r.get("size", 2), r.get("ranked", False),
+-                                                 r.get("mode", "line"))
+-    can_rules = can_policy or can_skip
+-    ttk.Label(card, text=t("Rematch rule:"), style="Card.Muted.TLabel").grid(
+-        row=4, column=0, sticky="w", pady=px(3), padx=(0, px(10)))
+-    policy = ttk.Combobox(card, textvariable=v["rematch_policy"], values=[t(x) for x, _v in REMATCH_CHOICES],
+-                          state="readonly" if can_policy else "disabled", style="Card.TCombobox", width=34)
+-    _fit_choices(policy)
+-    policy.grid(row=4, column=1, sticky="we", pady=px(3))
+-    skip = ttk.Checkbutton(card, text=t("Skip replays after rounds (both players must agree)"),
+-                           variable=v["auto_skip_after_round"], style="Card.TCheckbutton")
+-    skip.grid(row=5, column=0, columnspan=2, sticky="w", pady=(px(4), 0))
+-    if not can_skip:
+-        skip.configure(state="disabled")
+     err = ttk.Label(card, text="", style="Card.error.TLabel", wraplength=px(360), justify="left")
+     err.grid(row=6, column=0, columnspan=2, sticky="w", pady=(px(4), 0))
+ 
+@@ -888,13 +841,7 @@
+             if ui.window is w:
+                 err.configure(text="")
+             tab.status(t("Room settings saved."))
+-        current = tab.client.my_room or {}
+-        editable = can_rules and (tab.client.me or {}).get("status") == "room" and current.get("status") != "playing"
+-        wanted = _room_rule_values(tab.client, current.get("size", 2), current.get("ranked", False),
+-                                   _pick(REMATCH_CHOICES, v["rematch_policy"].get()),
+-                                   v["auto_skip_after_round"].get(), mode=current.get("mode", "line")) if editable else {}
+-        rules = {key: value for key, value in wanted.items() if value != current.get(key, False if key ==
+-                 "auto_skip_after_round" else "both_confirm")}
++        rules = {}
+         _save_settings(tab, lock, p, hidden, rules, done)
+ 
+     bar = tab.view.body(card)
+@@ -941,5 +888,4 @@
+         b_bar.grid(row=12, column=0, sticky="w")
+     w.vars, w.err, w.players, w.save_button, w.code_button, w.kick_button = v, err, lb, b_save, b_code, b_kick
+     w.bar_button = b_bar
+-    w.widgets = {"rematch_policy": policy, "auto_skip_after_round": skip}
+     return w

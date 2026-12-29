@@ -1,52 +1,20 @@
-TEKKEN 4 (USA) fuer den PC - Tekken 4 0.1.7
-================================================
+Tekken 4 Online 0.1.7-beta
 
-Keine Spieldaten enthalten. Du brauchst dein eigenes Tekken-4-Abbild: USA, SLUS-20328, als .iso.
+Extract the full zip into a new, empty folder. Open Tekken 4 Online.exe.
+Tekken4.cmd opens the same launcher. No other tools are needed.
+In OpenRecomp-FGC, use Start OpenRecomp-FGC.cmd and select Tekken 4.
+RecompLauncher is by another team. Use the standalone zip for its setup.
 
-Ohne OpenRecomp-FGC: Tekken4.cmd oder RecompLauncher verwenden. Die ISO nicht verschieben.
-Mit dem Paket inklusive OpenRecomp-FGC hast du zwei Moeglichkeiten:
-  A. Mit OpenRecomp-FGC (der Haupt-Launcher, mit Lobby; im Zip: "Start OpenRecomp-FGC.cmd" ganz oben,
-     oder OpenRecomp-FGC-Setup installieren): Tekken 4 > Bauen, deine .iso waehlen, Bauen. Dann Spielen oder Online.
-  B. Mit dem kleinen Launcher in diesem Ordner: Tekken4.cmd doppelklicken.
-     Reiter: Offline spielen, Spiel bauen, Einstellungen, Steuerung, Online (direkt: einer hostet,
-     der andere tippt die Adresse ein; kein Server noetig).
-  Beim ersten Mal dauert das Bauen ein paar Minuten (etwa 3 auf einem schnellen PC, auf einem PC mit
-  4 Kernen laenger). Nichts wird heruntergeladen, nichts muss installiert werden.
-  Nach jedem Update einmal neu bauen. Ein Update von Hand: das neue Zip in einen neuen, leeren Ordner
-  entpacken, nie ueber eine alte Version. Immer nur ein Spiel gleichzeitig.
+Choose your own Tekken 4 USA ISO (SLUS-20328) and press BUILD GAME.
+Keep the ISO in place. No game files or BIOS are included.
+Use Play offline to set keys or pads. Play online uses player 1's controls.
+Both players must update and rebuild. Use your launcher to update.
 
-Online direkt: beide Spieler brauchen dieselbe Version (0.1.7) und dasselbe Haekchen
-"Start at VS character select". Nur der Host gibt UDP-Port 7400 im Router an seinen PC frei (mit einem
-gemeinsamen VPN wie Tailscale, ZeroTier oder Radmin VPN nicht noetig). Die Windows-Firewall fragt zweimal
-(Python, dann das Spiel): beide erlauben. Neu: mit zwei Spielen auf einem PC getestet, zwischen zwei PCs
-noch nicht: sag uns, wie es laeuft. Schritt fuer Schritt (Englisch): README.md.
+Before updating from 0.1.6 in OpenRecomp-FGC, copy T4\launcher\settings.json
+to T4\settings.json if present. Back up any existing file first.
+See README.md for controls, logs and help.
 
-Was in diesem Ordner liegt:
-  bin\        das fertige Spielprogramm (ohne Spieldaten) und der Recompiler
-  toolchain\  der mitgelieferte Compiler (clang-cl, lld-link), der den Spielcode aus deiner ISO uebersetzt
-  python\     das mitgelieferte Python fuer die Build-Schritte und den kleinen Launcher
-  launcher\   der kleine Launcher (Tekken4.cmd startet ihn)
-  source\     der Quellcode von PS2Recomp, tools\ runtime\ patches\ config\ unser Quellcode (GPL-3)
-  game\, generated\, deps\, build\, logs\  entstehen beim Bauen auf deinem PC (nie im Zip)
-
-Tempo: gemessen wurde nur mit nachgestellten schwachen PCs auf einem schnellen PC, nicht auf echten alten PCs.
-Ein 4-Kern-Prozessor von etwa 2012-2014 kann auf schweren Stages (Mall, Arena, Building) unter 60 fps fallen.
-Sicherer (geschaetzt, kein gemessenes Minimum): 6 Kerne ab etwa 2018 oder 4 Kerne ab etwa 2016 mit hohem Takt.
-Laeuft ein Kampf zu langsam: im kleinen Launcher unter "Play offline" auf "Save problem report" klicken und uns
-das Zip schicken. Das Kampftempo steht darin.
-
-Hilfe: README.md und docs\ in diesem Ordner, oder im Launcher Tekken 4 > Logs sammeln und uns das Zip schicken.
-Nicht mit Bandai Namco verbunden.
-
-English: Tekken 4 0.1.7. Standalone: use Tekken4.cmd or RecompLauncher. Keep your ISO in place.
-Bundle: OpenRecomp-FGC (Tekken 4 > Build, choose your own USA .iso,
-SLUS-20328, then Play or Online), or Tekken4.cmd in this folder: the small launcher with offline play, build and
-direct online Host / Join (no server needed). The first build takes a few minutes (about 3 on a fast PC, longer on a 4-core PC) and
-downloads nothing. Updating by hand: unpack the new zip into a new, empty folder, never over an older version.
-Direct online: same version and the same "Start at VS character select" box on both PCs; only the host forwards
-UDP port 7400 (not needed with a shared VPN); allow Python and the game in Windows Firewall. New: tested with two
-games on one PC. Between two PCs it is not proven yet: tell us how it goes. Step by step: README.md.
-PC speed: only stand-ins on a fast PC were measured, not real old PCs. A 4-core processor from about 2012-2014
-can drop below 60 fps on heavy stages (Mall, Arena, Building). Estimate for a safer choice: 6 cores from about 2018,
-or 4 cores from about 2016 with a high clock. This is not a measured minimum.
-Not affiliated with Bandai Namco.
+Tests used stand-ins on a fast PC. A 4-core processor from about 2012-2014 can drop below 60 fps
+on heavy stages (Mall, Arena, Building). Try Low or Lowest in Settings.
+A safer choice for 60 fps in fights (estimate) is 6 cores from about 2018, or 4 cores from about 2016 with a high clock.
+This is an estimate, not a measured minimum: results on a real old PC may vary.

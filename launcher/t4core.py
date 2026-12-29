@@ -5,6 +5,7 @@ Python 3.8+ standard library only. Written new for this project; the window's la
 launcher.
 """
 import ctypes
+import filecmp
 import hashlib
 import ipaddress
 import json
@@ -18,10 +19,22 @@ import threading
 import time
 import zlib
 
+
+def read_json(path):
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)                       # repo root, or the folder of the release zip
-SETTINGS_PATH = os.path.join(HERE, "settings.json")
 RECOMPLAUNCHER = os.environ.get("RECOMPLAUNCHER") == "1"
+# OpenRecomp exchanges launcher/ as a unit. Only root settings.json is protected.
+_manifest = read_json(os.path.join(ROOT, "release.json"))
+BUNDLE = isinstance(_manifest, dict) and _manifest.get("package") == "bundle" and not RECOMPLAUNCHER
+SETTINGS_PATH = os.path.join(ROOT if BUNDLE else HERE, "settings.json")
 LOG_DIR = os.path.join(ROOT, "logs")
 LAUNCHER_LOG_DIR = os.path.join(LOG_DIR, "launcher")
 LAST_RUN_LOG = os.path.join(LAUNCHER_LOG_DIR, "last_run.log")
@@ -73,6 +86,9 @@ RESOLUTIONS = [  # key = TEKKEN4_INTERNAL_RES value (docs/GRAPHICS.md), label; t
 RES_LABEL = {k: l for k, l, _ in RESOLUTIONS}
 
 DEFAULTS = {
+    "language": "auto",
+    "controls_hint_shown": False,
+    "input_delay": "auto",
     "iso": "",                 # path of the player's Tekken 4 (USA) image
     "resolution": "auto",      # TEKKEN4_INTERNAL_RES
     "fullscreen": False,       # needs a runtime that knows TEKKEN4_FULLSCREEN (checked in the exe)
@@ -91,6 +107,9 @@ DEFAULTS = {
 
 
 def load_settings(path=None):
+    if path is None and BUNDLE and not os.path.exists(SETTINGS_PATH):
+        # A manually overlaid 0.1.6 install can still have the old file.
+        path = os.path.join(HERE, "settings.json")
     path = path or SETTINGS_PATH
     s = dict(DEFAULTS)
     try:
@@ -175,14 +194,6 @@ def find_python():
     return exe
 
 
-def read_json(path):
-    try:
-        with open(path, "r", encoding="utf-8-sig") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
-
-
 def git_branch(tree):
     """Branch checked out in the git tree (clone or worktree), read from .git without running git; None if unknown."""
     dot = os.path.join(tree, ".git")
@@ -228,6 +239,20 @@ def ps2recomp_tree():
     return us_tree()
 
 
+def _current_runner(path):
+    """After an update deps/ may still hold a previous release's program."""
+    if not isinstance(_manifest, dict) or _manifest.get("runtime") != "prebuilt":
+        return True
+    for name in ("ps2EntryRunner.exe", "ps2EntryRunner-sse2.exe"):
+        try:
+            # filecmp caches comparisons while both files' size and time are unchanged.
+            if filecmp.cmp(path, os.path.join(ROOT, "bin", "runtime", name), shallow=False):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def find_runtime(s=None):
     """Path of ps2EntryRunner.exe to start, with a short note where it came from; (None, why) when there is none."""
     env = os.environ.get("T4_LAUNCHER_RUNTIME")            # test hook
@@ -249,6 +274,8 @@ def find_runtime(s=None):
         # A release folder only ever runs its own build. A settings.json / build state copied from another folder
         # (old install, dev tree, Pictures	ekken4) names an exe there: never start that one (0.1.3).
         if why != "T4_LAUNCHER_RUNTIME" and (IS_RELEASE or bundled_toolchain()) and not inside_root(path):
+            continue
+        if not _current_runner(path):
             continue
         return os.path.abspath(path), why
     return None, "the game is not built yet: use the Build game tab"
@@ -728,7 +755,7 @@ class LogTail(threading.Thread):
 def kill_tree(proc):
     try:
         subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW,
-                       timeout=30)
+                       timeout=30, check=True)
     except (OSError, subprocess.SubprocessError):
         try:
             proc.kill()

@@ -1,0 +1,401 @@
+--- a/client.py
++++ b/client.py
+@@ -101,12 +101,12 @@
+     def __init__(self, server, build, on_event=None, tls=False, tls_fingerprint=None, game_port=0,
+                  auto_ready=False, handover="port", block_direct=False, request_timeout=10.0,
+                  reconnect=60.0, plain_passwords=False, blind_ready=False, ingame_pick=False, sets=False,
+-                 port_mapping=False, nat2=True, relay_bridge=True, relays=True, friends=True, old_stages=True,
++                 port_mapping=False, nat2=True, relay_bridge=True, relays=True, friends=True,
+                  tournaments=False, spectate=False, live_dir=None, watch_dir=None, test_inbound=None,
+-                 private_rooms=True, match_rules=False, life150=False, input_delay8=True,
+-                 badges=True, mentions=True, tcp_fallback_port=443, casual_sets=True, room_tables=True,
++                 private_rooms=True, input_delay8=True,
++                 badges=True, mentions=True, tcp_fallback_port=0, casual_sets=True, room_tables=True,
+                  ingame_rematch=False, auto_skip_after_round=False, private_chat=True, guest_mutes=(),
+-                 auto_skip_intro=False, ranked_costume=False, hud_records=False):
++                 auto_skip_intro=False):
+         """server: "host[:port]". build: BuildInfo. on_event: optional callable(event) run on the
+         client thread (use the `events` queue from a UI). game_port: local UDP port for the game
+         (0 = any free one; set it when the player forwarded a port on the router).
+@@ -138,9 +138,7 @@
+         server lists (docs/ONLINE.md "Regional relays") and use the one it picks for a relayed match; False
+         behaves like a 1.1.0 client there (only the lobby server's own relay). friends: the friends list and
+         invites (docs/ONLINE.md "Friends and invites") with a server that has them; False behaves like a 1.1.1 client (the
+-        server then sends none of their messages). old_stages: this client knows the Tekken 5 stage keys
+-        (data/fighters.json "t5"), so a server with T5L_OLD_STAGES may draw them for its matches; False behaves like a
+-        1.1.1 client (tests). tournaments: take part in the server's tournaments (docs/TOURNAMENTS.md; the calls
++        server then sends none of their messages). tournaments: take part in the server's tournaments (docs/TOURNAMENTS.md; the calls
+         are in tour_client.py): the server then sends tour_call ("Your tournament set is ready") and the other
+         tour_* events. Off by default (the launcher turns it on).
+         spectate: watch live matches and let this player's be watched (docs/SPECTATE.md, spectate.ClientMixin);
+@@ -155,29 +153,19 @@
+         locked room for it).
+         room_tables: also accept simultaneous tables in casual rooms; requires private_rooms. The server owns
+         their players, availability, countdowns and sets. False keeps the original room format only.
+-        match_rules: this player's game can play training rooms (endless health) and the health handicap
+-        (docs/ONLINE.md "Training rooms and the health handicap"; the cap "match_rules"). Off by default:
+-        the launcher turns it on when its game build has them (match_driver.game_supports_rules).
+-        life150: this player's game can play a health handicap above 100 % (up to 150; 1.1.7, the cap "life150";
+-        match_driver.game_supports_life150).
+         input_delay8: challenge input delays up to 8 frames (1.2.0); False emulates an older launcher.
+         badges / mentions: account badges and server-resolved chat mentions (1.2.0); False leaves their
+         capability unannounced, as on an older client.
+-        tcp_fallback_port: same host's alternate TLS control port (443; 0 disables). TLS clients try
++        tcp_fallback_port: same host's alternate TLS control port (T5DR: 443; 0 disables -- T4's default: on the
++            shared VPS 443 is T5DR's lobby). TLS clients try
+         it after an unreachable primary and prefer it when an established primary connection breaks.
+         The certificate check and protocol stay identical; plain TCP clients never use it.
+-        hud_records: this player's game writes both players' win records into its PLAYER DATA bar (T5_HUD_RECORDS,
+-        1.2.3; the cap "hud_records"; match_driver.game_supports_records). set_record_prefs() is the player's choice.
+         ingame_rematch, auto_skip_after_round: explicit game-build capabilities for the optional 1.2 protocol,
+         off by default. The launcher checks the corresponding game marker and T5_INGAME_REMATCH switch first;
+         skip consent is a separate, default-off preference (set_auto_skip_after_round); the round skip does not
+         need the in-game rematch.
+         auto_skip_intro (1.2.0): this launcher's game skips the fighters' intros by the fight line's rule
+-        (auto_skip_intro=1): the server then sets it for every match against another such launcher. No setting.
+-        ranked_costume (1.2.3): the player chooses the ranked fighter's costume in the launcher (set_char /
+-        ranked_match `costume`, the confirm button 1-4) and this launcher's game starts a fight with `buttons=`: a
+-        ranked set against another such launcher then has no select screen, every game starts with both launchers'
+-        fighters and costumes (docs/RANKED.md "Costumes in ranked"). Off by default (the launcher turns it on)."""
++        (auto_skip_intro=1): the server then sets it for every match against another such launcher. No setting."""
+         self.host, self.port = proto.parse_hostport(server)
+         self.build = build
+         self.on_event = on_event
+@@ -199,11 +187,9 @@
+         self.plain_passwords = plain_passwords
+         self.blind_ready = blind_ready
+         self.ingame_pick = ingame_pick
+-        self.ranked_costume = bool(ranked_costume)
+         self.sets = sets
+         self.casual_sets = bool(sets and casual_sets)
+         self.casual_first_to = 1     # launcher preference; the server owns each accepted set
+-        self.old_stages = old_stages
+         self.notices = {}            # id -> {"text", "expires"}: server notices showing now
+         self.friends = friends
+         self.friend_list = None      # the last `friends` message (friend_status merged in), None before the first
+@@ -221,8 +207,6 @@
+         self._guest_unmuting = {}
+         self._mute_lock = threading.RLock()
+         self.room_tables = bool(private_rooms and room_tables)
+-        self.match_rules = match_rules
+-        self.life150 = bool(match_rules and life150)
+         self.input_delay8 = bool(input_delay8)
+         self.badges = bool(badges)
+         self.mentions = bool(mentions)
+@@ -230,11 +214,7 @@
+         self.ingame_rematch = bool(ingame_rematch)
+         self.auto_skip_after_round = bool(auto_skip_after_round)
+         self.auto_skip_intro = bool(auto_skip_intro)
+-        self.hud_records = bool(hud_records)
+-        self.record_show = None          # "Show win records in matches" (set_record_prefs): sent after every login
+         self.skip_after_round = False    # the player's consent; a room/server still chooses the agreed rule
+-        self.life = 100              # this player's health handicap (set_life), as the server confirmed it
+-        self.casual_prefs = None     # (side None/0/1, stage key or "random"): casual wishes, sent after every login
+         self.my_room = None          # this player's room as its members see it (the last `room` message)
+         self.room_code = None        # its invite code, when this launcher knows it (never sent to anyone but the server)
+ 
+@@ -396,10 +376,9 @@
+         self._reader_task = reader_task
+         self._tasks.append(reader_task)
+         try:
+-            self.welcome = await self._request({"t": "hello", "proto": proto.PROTO_VERSION,
++            self.welcome = await self._request({"t": "hello", "proto": proto.PROTO_VERSION, "game": proto.GAME,
+                                                 "client": CLIENT_NAME, "build": self.build.as_wire(),
+                                                 "caps": ["delta", "notices"] + (["blind_ready"] if self.blind_ready else [])
+-                                                + (["old_stages"] if self.old_stages else [])
+                                                 + (["ingame_pick"] if self.ingame_pick else [])
+                                                 + (["sets"] if self.sets else [])
+                                                 + (["nat2"] if self.nat2 else [])
+@@ -410,10 +389,6 @@
+                                                 + (["private_rooms"] if self.private_rooms else [])
+                                                 + (["game_fallback"] if self._can_fallback() else [])
+                                                 + ["boss_chars", "lag_wait"]
+-                                                # (last: a server reads a client's first 16 caps)
+-                                                + (["match_rules"] if self.match_rules else [])
+-                                                # (1.1.7; a 1.1.5+ server reads 32 caps)
+-                                                + (["life150"] if self.life150 else [])
+                                                 + (["input_delay8"] if self.input_delay8 else [])
+                                                 + (["badges"] if self.badges else [])
+                                                 + (["mentions"] if self.mentions else [])
+@@ -425,9 +400,10 @@
+                                                 + (["auto_skip_intro_v1"] if self.auto_skip_intro else [])
+                                                 + [COMPAT_CAP]
+                                                 + (["private_chat"] if self.private_chat else [])
+-                                                + ["mutes"]
+-                                                + (["ranked_costume"] if self.ranked_costume else [])
+-                                                + (["hud_records"] if self.hud_records else [])})
++                                                + ["mutes"]})
++            if (self.welcome or {}).get("game", "t5") != proto.GAME:
++                # T4: a T5DR server (no "game" in its welcome) or another game's server
++                raise LobbyError(proto.E_VERSION, f"this server is not a {proto.GAME_NAME} lobby server")
+         except (LobbyError, OSError, asyncio.CancelledError):
+             # Refused (version) or no answer (e.g. TLS on one side only): leave nothing half open.
+             closing, self._closing = self._closing, True
+@@ -560,8 +536,6 @@
+                 await self._mutes_after_login(r)
+                 self._start_keepalive()
+                 await self._spec_after_login()
+-                await self._casual_after_login()
+-                await self._records_after_login()
+                 self._emit({"t": "reconnected"})
+                 return
+         finally:
+@@ -1353,8 +1327,6 @@
+         if self.nat2:
+             self._tasks.append(asyncio.ensure_future(self._clock_sync()))
+         await self._spec_after_login()
+-        await self._casual_after_login()
+-        await self._records_after_login()
+         return self.me
+ 
+     async def _clock_sync(self, n=3):
+@@ -1445,18 +1417,8 @@
+     def history(self, name=None, limit=20, offset=0):
+         return self._call({"t": "history", "name": name, "limit": limit, "offset": offset})["rows"]
+ 
+-    def costume_ok(self):
+-        """Does the server take the launcher's costume (set_char / queue `costume`)? Only with ranked_costume."""
+-        return self.ranked_costume and self.has_feature("ranked_costume")
+-
+-    def _costume(self, msg, costume):
+-        if costume is not None and self.costume_ok():
+-            msg["costume"] = int(costume) if isinstance(costume, int) and 0 <= costume <= 4 else 0
+-        return msg
+-
+-    def set_char(self, char, costume=None):
+-        """The fighter (and, with costume_ok(), its costume: the confirm button 1-4, 0 = the game's default)."""
+-        return self._call(self._costume({"t": "set_char", "char": char}, costume))
++    def set_char(self, char):
++        return self._call({"t": "set_char", "char": char})
+ 
+     def report_perf(self, fps):
+         """This PC's sustained game speed (frames per second, from the last match): the server
+@@ -1487,20 +1449,18 @@
+                 msg["steady"] = True
+         return msg
+ 
+-    def quick_match(self, char=None, options=None, costume=None):
++    def quick_match(self, char=None, options=None):
+         msg = {"t": "queue", "mode": "quick"}
+         if char:
+             msg["char"] = char
+-            self._costume(msg, costume)
+         return self._call(self._search_options(msg, options))
+ 
+-    def ranked_match(self, char=None, strict=False, options=None, costume=None):
++    def ranked_match(self, char=None, strict=False, options=None):
+         """Queue for a ranked match. strict=True: only opponents within the server's strict range
+-        (150 rating points) -- the wait can be long. costume: the fighter's costume (confirm button 1-4)."""
++        (150 rating points) -- the wait can be long."""
+         msg = {"t": "queue", "mode": "ranked"}
+         if char:
+             msg["char"] = char
+-            self._costume(msg, costume)
+         if strict:
+             msg["strict"] = True
+         return self._call(self._search_options(msg, options))
+@@ -1515,22 +1475,6 @@
+             msg["lang"] = lang
+         return self._call(msg)
+ 
+-    def forget_me(self, password, dry_run=False):
+-        """Remove my data (docs/ONLINE.md "Remove my data"): dry_run -> {counts} of what would go; else the account
+-        is removed and the server closes the connection. Raises LobbyError (wrong password, busy, not supported)."""
+-        self._need_secure()
+-        if not self.has_feature("forget_me"):
+-            raise LobbyError(proto.E_NOT_ALLOWED, "this server cannot remove accounts yet; ask its host")
+-        msg = {"t": "forget_me", "password": password}
+-        if dry_run:
+-            msg["dry_run"] = True
+-            return self._call(msg)
+-        try:
+-            r = self._call(msg)
+-        except ConnectionError:
+-            r = {"t": "forgotten"}       # (the connection closes right after the answer)
+-        self.session = None
+-        return r
+ 
+     # ---------------------------------------------------------------- friends and invites (docs/ONLINE.md "Friends and invites")
+     def has_friends(self):
+@@ -1648,13 +1592,15 @@
+         return self._call({"t": "unqueue"})
+ 
+     def create_room(self, name=None, ranked=False, size=2, rotation="winner", private=None, password=None,
+-                    hidden=False, training=False, first_to=1, mode="line", rematch_policy=None,
+-                    auto_skip_after_round=False):
++                    hidden=False, first_to=1, mode="line", rematch_policy=None,
++                    auto_skip_after_round=False, rounds=None):
+         """A room. size 2 = a classic room; 3.. = a community room whose members take turns (rotation "winner":
+         winner stays, "queue": everyone in turn). private "password" (with `password`) or "code" (the server makes
+         an invite code: .room_code, the reply's "code"); hidden: not in the room list. -> the room (a member's view).
+         The password goes to the server only, over this connection; nothing here keeps or logs it."""
+         msg = {"t": "room_create", "name": name, "ranked": ranked}
++        if rounds is not None:
++            msg["rounds"] = self._t4_rounds(rounds)
+         # (each rule on its own: the round skip does not need the in-game rematch question)
+         if rematch_policy is not None:
+             if not self.ingame_rematch_ok():
+@@ -1668,13 +1614,8 @@
+             if not self.room_tables_ok():
+                 raise LobbyError(proto.E_NOT_ALLOWED, "this server has no simultaneous room tables")
+             msg["mode"] = mode
+-        if not ranked and not training and self.casual_sets_ok():
++        if not ranked and self.casual_sets_ok():
+             msg["first_to"] = proto.casual_first_to(first_to)
+-        if training:
+-            # a training room (docs/ONLINE.md "Training rooms and the health handicap"): endless health, no result
+-            if not self.training_ok():
+-                raise LobbyError(proto.E_NOT_ALLOWED, "this server has no training rooms")
+-            msg["training"] = True
+         if size != 2 or private or hidden:
+             if not self.private_rooms_ok():
+                 raise LobbyError(proto.E_NOT_ALLOWED, "this server has no private rooms")
+@@ -1750,35 +1691,6 @@
+         return bool(self.room_tables and "room_tables" in (w.get("features") or ())
+                     and "room_tables" in (w.get("caps") or ()))
+ 
+-    def _rules_ok(self, cap):
+-        w = self.welcome or {}
+-        return bool(self.match_rules and cap in (w.get("features") or ()) and "match_rules" in (w.get("caps") or ()))
+-
+-    def training_ok(self):
+-        """Can this player create and join training rooms (the server has them, this client's game can play them)?"""
+-        return self._rules_ok("training")
+-
+-    def handicap_ok(self):
+-        """Can this player set a health handicap for casual matches?"""
+-        return self._rules_ok("handicap")
+-
+-    def life_max(self):
+-        """The highest health this player may pick: 150 when the server and this game have it (1.1.7), else 100."""
+-        w = self.welcome or {}
+-        ok = (self.life150 and self.handicap_ok() and "handicap150" in (w.get("features") or ())
+-              and "life150" in (w.get("caps") or ()))
+-        return 150 if ok else 100
+-
+-    def set_life(self, life):
+-        """The health this player fights with in casual matches, in percent (30-150 in steps of 10; 100 = none;
+-        above life_max() it is sent as life_max()). Ranked and tournament matches are always 100 %. -> the value
+-        the server took."""
+-        if not self.handicap_ok():
+-            raise LobbyError(proto.E_NOT_ALLOWED, "this server has no health handicap")
+-        r = self._call({"t": "set_life", "life": min(int(life), self.life_max())})
+-        self.life = int(r.get("life", life))
+-        return self.life
+-
+     def private_rooms_ok(self):
+         """Does the server have private and community rooms (and this client asked for them)?"""
+         w = self.welcome or {}
+@@ -1826,75 +1738,33 @@
+             msg["auto_skip_after_round"] = bool(auto_skip_after_round)
+         return self._call(msg)
+ 
+-    def set_auto_skip_after_round(self, enabled):
+-        """Consent for future casual fights; never changes an already running fight."""
+-        self.skip_after_round = bool(enabled)
+-        side, stage = self.casual_prefs or (None, "random")
+-        self.set_casual_prefs(side, stage)
+-
+-    # ------------------------------------------------------------------ casual choices (server/casual.py)
+-    def casual_ok(self):
+-        """Does the server take side and stage wishes for casual matches?"""
+-        return "casual_choice" in ((self.welcome or {}).get("features") or ())
+-
+     def casual_sets_ok(self):
+         """Both this launcher and the server support server-owned casual first-to sets."""
+         w = self.welcome or {}
+         return bool(self.casual_sets and "casual_sets" in (w.get("features") or ())
+                     and "casual_sets" in (w.get("caps") or ()) and "sets" in (w.get("caps") or ()))
+ 
+-    def casual_stages(self):
+-        """The stage keys this launcher may offer (the server's list; the stage select's on an older server)."""
+-        got = ((self.welcome or {}).get("casual") or {}).get("stages")
+-        return list(got) if isinstance(got, list) else []
+-
+-    def records_ok(self):
+-        """Win records in the match (1.2.3, server/records.py): this client and the server can."""
+-        w = self.welcome or {}
+-        return bool(self.hud_records and "hud_records" in (w.get("caps") or ())
+-                    and "hud_records" in (w.get("features") or ()))
+-
+-    def set_record_prefs(self, show=True):
+-        """The player's "Show win records in matches": off hides both players' records in this player's matches (the
+-        two games must write the same). Kept and sent again after every login."""
+-        self.record_show = bool(show)
+-        if self.connected and self.me and self.records_ok():
+-            self._fire({"t": "record_prefs", "show": self.record_show})
+-
+-    async def _records_after_login(self):
+-        if self.record_show is not None and self.records_ok():
+-            await self._safe(self._send({"t": "record_prefs", "show": self.record_show}))
+-
+-    def set_casual_prefs(self, side=None, stage="random"):
+-        """This player's wishes for casual matches (challenges, invites, rooms): side 0 = P1, 1 = P2, None = any;
+-        stage a key of casual_stages() or "random". Kept and sent again after every login; nothing on a server
+-        without them."""
+-        self.casual_prefs = (side if side in (0, 1) else None, str(stage or "random"))
+-        if self.connected and self.me and self.casual_ok():
+-            msg = {"t": "casual_prefs", "side": self.casual_prefs[0], "stage": self.casual_prefs[1]}
+-            if self.auto_skip_ok():
+-                msg["auto_skip_after_round"] = self.skip_after_round
+-            self._fire(msg)
+-
+-    async def _casual_after_login(self):
+-        if self.casual_prefs is not None and self.casual_ok():
+-            side, stage = self.casual_prefs
+-            if stage not in self.casual_stages():
+-                stage = "random"                 # (a stage this server does not offer, e.g. a Tekken 5 one)
+-            msg = {"t": "casual_prefs", "side": side, "stage": stage}
+-            if self.auto_skip_ok():
+-                msg["auto_skip_after_round"] = self.skip_after_round
+-            await self._safe(self._send(msg))
+-
+-    def challenge(self, player_id, delay=None, first_to=1):
++    def _t4_rounds(self, rounds):
++        if isinstance(rounds, bool) or not isinstance(rounds, int) or not 1 <= rounds <= 5:
++            raise LobbyError(proto.E_BAD_REQUEST, "bad field: rounds")
++        if not self.rounds_ok():
++            raise LobbyError(proto.E_NOT_ALLOWED, "this server has no T4 round choices")
++        return rounds
++
++    def rounds_ok(self):
++        return "t4_rounds" in ((self.welcome or {}).get("features") or ())
++
++    def challenge(self, player_id, delay=None, first_to=1, rounds=None):
+         """-> the challenge's id (send_challenge: the whole reply)."""
+-        return self.send_challenge(player_id, delay, first_to)["challenge"]
+-
+-    def send_challenge(self, player_id, delay=None, first_to=1):
++        return self.send_challenge(player_id, delay, first_to, rounds)["challenge"]
++
++    def send_challenge(self, player_id, delay=None, first_to=1, rounds=None):
+         """-> the server's reply: {"challenge": id, "ping": ..., and from a 1.1.9 server "delay": {"frames", "auto"},
+         "to": the player}. `delay`: the input delay the challenger chose (frames 0-8 with input_delay8, otherwise
+         0-2), None = auto -- sent only to a server that takes it (multi_challenge_ok)."""
+         msg = {"t": "challenge", "player": player_id}
++        if rounds is not None:
++            msg["rounds"] = self._t4_rounds(rounds)
+         if self.casual_sets_ok():
+             msg["first_to"] = proto.casual_first_to(first_to)
+         frames = int(delay) if delay is not None else None
+@@ -2045,16 +1915,17 @@
+         return self._call({"t": "game_started", "match": mid})
+ 
+     def report_result(self, winner, score=None, match_id=None, source=None, desync=None, hash=None,
+-                      frames=None, reason=None, chars=None, costumes=None):
++                      frames=None, reason=None, chars=None, costumes=None, stage=None):
+         """winner: 0 (P1 = host) or 1 (P2 = join) or None (draw / no result); score: [P1 rounds, P2 rounds].
+         source: game (read from the game) | manual (the player said) | quit | crash | disconnect.
+         desync / hash / frames: the netplay layer's evidence when there is any (docs/RANKED.md).
+         chars: [P1 fighter, P2 fighter] the game fought with (keys; in-game select); costumes: their confirm
+-        buttons [P1, P2] (1-4 = LP, RP, LK, RK; 0 = the default), which a ranked set keeps."""
++        buttons [P1, P2] (1-4 = LP, RP, LK, RK; 0 = the default), which a ranked set keeps. stage: the stage the game
++        fought on (a key, or the game's id: Tekken 4's own result file)."""
+         mid = match_id or (self.ticket.match_id if self.ticket else None) or (self.match or {}).get("match")
+         msg = {"t": "result", "match": mid, "winner": winner, "score": score}
+         for k, v in (("source", source), ("desync", desync), ("hash", hash), ("frames", frames),
+-                     ("reason", reason), ("chars", chars), ("costumes", costumes)):
++                     ("reason", reason), ("chars", chars), ("costumes", costumes), ("stage", stage)):
+             if v is not None:
+                 msg[k] = v
+         return self._call(msg)

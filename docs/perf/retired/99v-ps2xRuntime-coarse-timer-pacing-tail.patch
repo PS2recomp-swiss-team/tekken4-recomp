@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] ps2xRuntime: restore the 1500 us pacing tail on coarse Windows timers
+
+Use the same per-thread timer for capability detection and sleeping. Keep the
+100 us tail only if high-resolution creation succeeded. An explicit shorter
+PS2X_PACING_SPIN_US still works with either timer.
+
+---
+diff --git a/ps2xRuntime/include/runtime/ps2_host_wait.h b/ps2xRuntime/include/runtime/ps2_host_wait.h
+--- a/ps2xRuntime/include/runtime/ps2_host_wait.h
++++ b/ps2xRuntime/include/runtime/ps2_host_wait.h
+@@ -5,6 +5,10 @@
+ 
+ namespace ps2_host_wait
+ {
++#if defined(_WIN32)
++    std::chrono::microseconds pacingTail();
++#endif
++
+     // One waiting thread. Signals persist across the predicate-check / wait handoff.
+     class WakeEvent
+     {
+diff --git a/ps2xRuntime/src/lib/ps2_host_wait.cpp b/ps2xRuntime/src/lib/ps2_host_wait.cpp
+--- a/ps2xRuntime/src/lib/ps2_host_wait.cpp
++++ b/ps2xRuntime/src/lib/ps2_host_wait.cpp
+@@ -1,5 +1,6 @@
+ #include "runtime/ps2_host_wait.h"
+ #include <algorithm>
++#include <cstdlib>
+ #include <thread>
+ #if defined(_WIN32)
+ #ifndef NOMINMAX
+@@ -15,6 +16,7 @@
+     struct HostWaitTimer
+     {
+         HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
++        const bool highResolution = handle != nullptr;
+         HostWaitTimer()
+         {
+             if (!handle)
+@@ -22,9 +24,22 @@
+         }
+         ~HostWaitTimer() { if (handle) CloseHandle(handle); }
+     };
++
++    HostWaitTimer &hostTimer()
++    {
++        thread_local HostWaitTimer timer;
++        return timer;
++    }
+ }
+ namespace ps2_host_wait
+ {
++    std::chrono::microseconds pacingTail()
++    {
++        const int limit = hostTimer().highResolution ? 100 : 1500;
++        const char *v = std::getenv("PS2X_PACING_SPIN_US");
++        return std::chrono::microseconds(std::clamp(v && *v ? std::atoi(v) : limit, 0, limit));
++    }
++
+     WakeEvent::WakeEvent() : m_event(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {}
+     WakeEvent::~WakeEvent() { if (m_event) CloseHandle(m_event); }
+     void WakeEvent::notify() noexcept { if (m_event) SetEvent(m_event); }
+@@ -33,7 +48,7 @@
+         const auto remaining = deadline - std::chrono::steady_clock::now();
+         if (remaining <= decltype(remaining)::zero())
+             return false;
+-        thread_local HostWaitTimer timer;
++        auto &timer = hostTimer();
+         LARGE_INTEGER due;
+         due.QuadPart = -std::max<LONGLONG>(1, std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count() / 100);
+         if (timer.handle && SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE))
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -57,8 +57,8 @@
+         return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
+     }
+ 
+-    // A high-resolution timer handles the long wait. Keep at most 100 us of the
+-    // former 1500 us yield tail, and wake immediately for stop/posted events.
++    // Use the short tail only when this thread could create a high-resolution
++    // timer. A coarse Windows timer needs the original 1500 us margin.
+     template <typename Pred>
+     bool pacedWaitUntil(std::condition_variable &cv, ps2_host_wait::WakeEvent &wake,
+                         std::unique_lock<std::mutex> &lock,
+@@ -69,11 +69,7 @@
+         return cv.wait_until(lock, deadline, pred);
+ #else
+         (void)cv;
+-        static const auto tail = []
+-        {
+-            const char *v = std::getenv("PS2X_PACING_SPIN_US");
+-            return std::chrono::microseconds(std::clamp(v && *v ? std::atoi(v) : 100, 0, 100));
+-        }();
++        static thread_local const auto tail = ps2_host_wait::pacingTail();
+         while (!pred())
+         {
+             const auto now = std::chrono::steady_clock::now();

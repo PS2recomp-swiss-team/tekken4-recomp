@@ -1,8 +1,7 @@
-# Tekken 4 0.1.6-beta: known issues and limits
+# Tekken 4 Online 0.1.7-beta known issues
 
-Scope: offline play, and rollback online by direct IP or VPN, built on each player's PC from their own USA v1.00
-disc image (SLUS-20328). This version has no lobby, matchmaking or ranked play of its own (OpenRecomp-FGC's Online
-page can use a Tekken 4 lobby server where one is set up).
+Use your own USA v1.00 disc image (SLUS-20328). Lobby features depend on the server.
+Both players must update and rebuild. Two-PC internet play still needs testing.
 
 ## Direct online
 
@@ -14,9 +13,9 @@ page can use a Tekken 4 lobby server where one is set up).
   DS-Lite / CGNAT only a VPN works. Windows Firewall asks twice (Python for the check, then the game): allow both.
   A failed connection that leaves an offline game running is not an online session: close it and start again on
   both PCs.
-* **Same version and same box on both PCs.** 0.1.5-beta and 0.1.6-beta cannot play each other. The box "Start at
+* **Same version and same box on both PCs.** 0.1.6-beta and 0.1.7-beta cannot play each other. The box "Start at
   VS character select" must be the same on both PCs; the launcher says so when it differs.
-* **Both players should use the same launcher.** The small launcher's direct play together with OpenRecomp-FGC's
+* **Both players should use the same launcher.** The Tekken 4 launcher's direct play together with OpenRecomp-FGC's
   Direct IP page has not been tested.
 * **A stopped game is noticed late.** When a game window is closed normally, the other game notices at once; when a
   game is ended with Stop session, killed or crashes, after about 20 seconds. A click on the window's X is
@@ -56,9 +55,9 @@ page can use a Tekken 4 lobby server where one is set up).
 
 ## Launchers
 
-* Settings made in the small launcher (`launcher\settings.json`) are lost when OpenRecomp-FGC updates the Tekken 4
-  folder.
-* Run one game at a time: the small launcher and OpenRecomp-FGC use the same built game.
+* Before updating from 0.1.6 in OpenRecomp-FGC, copy `T4\launcher\settings.json` to `T4\settings.json` if present.
+  Back up the destination first. The updater replaces the launcher folder.
+* Run one game at a time: the Tekken 4 launcher and OpenRecomp-FGC use the same built game.
 
 ## Reporting a problem
 

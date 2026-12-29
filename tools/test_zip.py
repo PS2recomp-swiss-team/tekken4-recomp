@@ -5,6 +5,7 @@ Maintainer notes, local tools/dependencies and local game outputs do not ship.
 Every selected byte is checked with publish_source before creating an archive.
 """
 import argparse
+import hashlib
 from datetime import datetime
 import os
 from pathlib import Path
@@ -14,14 +15,14 @@ import zipfile
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import publish_source
+from package_release import LAUNCHER_FILES, ONLINE_FILES
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIRS = ("config", "runtime", "patches")
 ROOT_FILES = (
     "LICENSE", "TEST_ONLINE_DE.txt", "docs/THIRD_PARTY.md", "Tekken4.cmd",
-    "launcher/t4_launcher.pyw", "launcher/t4core.py", "launcher/COPIED_FROM_T5DR.txt",
-    "launcher/t4_report.py",
+    "launcher/NOTICE.txt",
     "docs/PYTHON_PLAYER_PATHS.md",
 )
 # Folders inside SOURCE_DIRS that the US build never reads, left out by exact path (nothing else is filtered).
@@ -35,7 +36,7 @@ TOOLS = (
     "run_game.cmd", "run_lock.ps1", "set_window_title.ps1", "iso_extract.py", "vu1_micro_from_elf.py",
     "t4_buildid.py", "toolchain_env.cmd", "t4_toolchain_clangcl.cmake", "fetch_msvc_sysroot.py",
     "release_payload.py", "net_play.ps1", "net_preflight.ps1", "collect_test_logs.ps1",
-    "make_test_zip.ps1", "test_zip.py", "publish_source.py", "us_tree.ps1", "us_tree.cmd",
+    "make_test_zip.ps1", "test_zip.py", "publish_source.py", "package_release.py", "build_release_runtime.py", "us_tree.ps1", "us_tree.cmd",
     "vu/vu_lift.py", "vu/vu_isa.py", "vu/build_fuzz.cmd", "vu/vulift_fuzz.cpp", "vu/vulift_fuzz_stubs.cpp",
 )
 MAX_FILE_SIZE = 32 * 1024 * 1024
@@ -43,6 +44,75 @@ MAX_FILE_SIZE = 32 * 1024 * 1024
 
 def _walk_error(error):
     raise error
+
+
+# Exact, reviewed client files in the local source test kit only. These contain
+# translated password prompts, host variables, example paths, SOAP namespaces,
+# routing and discovery constants, and the public lobby / support addresses.
+# Any byte change (except checkout line endings) requires a fresh review.
+REVIEWED_CLIENT = {
+    # Default Windows system directory if SystemRoot is unset.
+    "tools/package_release.py": (
+        "0461eec5358058c63f5742a46ef39554d51a09cbccad2b54e9ec3497e52af9df",
+        ("personal or machine-specific path",)),
+    "launcher/t4_launcher.pyw": (
+        "df1dab57db0ab37db795f9c3daa31836df71c271e858b60b90fefead4a12c4d3",
+        ('unreviewed server URL',)),
+    "launcher/t4_online.py": (
+        "d84cb465a345b8cfc3d8f9294a4b3b611269b81cfdfbc7978f9fbf1f254d8871",
+        ('server hostname assignment',)),
+    "online/servers.json": (
+        "60426d82c157e053f67af725b4e3f8f667c278a041937a73ce8582c11874f90b",
+        ('literal network address',)),
+    "online/t4lobby/client.py": (
+        "11dbe7e30087bb1b723d44cf3804160ea8d68f6a91075551987c047cf0842432",
+        ('server hostname assignment',)),
+    "online/t4lobby/fwcheck.py": (
+        "d5eaae49fdd40e91096646414af7f4a1151cc1e01e5d778e7190f20384164c19",
+        ('personal or machine-specific path',)),
+    "online/t4lobby/i18n_de.py": (
+        "e9871d06af2cc661df0601add64e0f6faf7fa0bb3683a1f3b403b2049253b0b8",
+        ('credential or private key content',)),
+    "online/t4lobby/i18n_es.py": (
+        "0b6479f88d4b0dd45702684c8a6d725949454494b5f261e4120707f0a0f7c614",
+        ('credential or private key content',)),
+    "online/t4lobby/i18n_fr.py": (
+        "7c5878a1a4a2d9d628639acdddc31765c54fe08a4fca6beb541f82011199bf89",
+        ('credential or private key content',)),
+    "online/t4lobby/i18n_ja.py": (
+        "b28cb1c242ed0b3eb88c1a3fa23820358b887e59349608e7ba22bec32980c5f0",
+        ('credential or private key content',)),
+    "online/t4lobby/i18n_ko.py": (
+        "6dc6151f9516a629f4e3ec40ab06ae73f5f4297806233ae2ed3a65560bca16d5",
+        ('credential or private key content',)),
+    "online/t4lobby/i18n_pt_br.py": (
+        "ee99ff8b7701872ab7568f3b9ea0016758dc972c23f8b349939856bf177bf975",
+        ('credential or private key content',)),
+    "online/t4lobby/netinfo.py": (
+        "fc0cc2339d7539f2494433b5a4f459a977fb51d454c47d78f7fb130cfba9c429",
+        ('literal network address',)),
+    "online/t4lobby/portmap.py": (
+        "eeb93a38ed751137b6e33ab881d9d3e4ced6f468a5dafff58b78af218c25c56c",
+        ('personal or machine-specific path', 'literal network address', 'unreviewed server URL')),
+    "online/t4lobby/servers.py": (
+        "15fc92f0a0bf10699780f4692c91825b7e5c4946c6b6eff774c4e65f50f992ee",
+        ('server hostname assignment',)),
+    "online/t4lobby/tk_rooms.py": (
+        "fe2afae25b54d9aa3becfb56ca9ac547b4ffe72f406195741931a58675a6dfcb",
+        ('credential or private key content',)),
+    "online/t4lobby/tk_tab.py": (
+        "995b4d2709bb5f5c2cb116cc8cead2aabc49db2c0ee1022a1364f2dfe40107fa",
+        ('credential or private key content',)),
+}
+
+
+def source_findings(name, data):
+    reasons = publish_source.scan_file(name, data)
+    if reasons and name in REVIEWED_CLIENT:
+        expected, reviewed = REVIEWED_CLIENT[name]
+        if hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest() == expected:
+            return [reason for reason in reasons if reason not in reviewed]
+    return reasons
 
 
 def scan_entries(entries):
@@ -62,7 +132,7 @@ def scan_entries(entries):
         if len(data) > MAX_FILE_SIZE:
             findings.append(name + ": oversized input; manual review required")
         else:
-            findings.extend(name + ": " + reason for reason in publish_source.scan_file(name, data))
+            findings.extend(name + ": " + reason for reason in source_findings(name, data))
         checked.append((name, data))
     if "LICENSE" not in {name for name, _ in checked}:
         raise ValueError("source zip must retain the root LICENSE")
@@ -78,6 +148,8 @@ def source_entries(root):
     if not root.is_dir():
         raise ValueError("source root must be a directory")
     paths = [root / name for name in ROOT_FILES]
+    paths.extend(root / "launcher" / name for name in LAUNCHER_FILES)
+    paths.extend(root / "online" / name for name in ONLINE_FILES)
     paths.extend(root / "tools" / name for name in TOOLS)
     for name in SOURCE_DIRS + ("tools/vu1",):
         folder = root / name

@@ -177,12 +177,12 @@ def fake_repo(root, version=VERSION, leave_out=()):
     """A repository tree with every listed file and the files that must stay out of the stage."""
     names = [*pr.TOP_FILES, pr.PLAYER_README, *("docs/" + n for n in pr.DOCS_FILES), f"docs/RELEASE_NOTES_{version}.md",
              *("launcher/" + n for n in pr.LAUNCHER_FILES), *("tools/" + n for n in pr.TOOLS),
-             "config/function_map.csv",
+             *("online/" + n for n in pr.ONLINE_FILES), "config/function_map.csv",
              # must stay out
              "README.md", "docs/status.md", "docs/HANDOFF_WISHIN.md", "docs/RELEASE_NOTES_0.1.5-beta.md",
              "docs/rollback/net_compare.py", "docs/gfx/x.patch", "config/ghidra_functions.csv",
              "config/ghidra_functions_only.csv", "config/extra_functions.csv", "config/analyzer_seed.toml",
-             "launcher/COPIED_FROM_T5DR.txt", "patches/debug/vif1-dma-trace.patch", "tools/release_notices/zlib.txt",
+             "launcher/NOTICE.txt", "patches/debug/vif1-dma-trace.patch", "tools/release_notices/zlib.txt",
              "tools/vu/test_vu_lift.py", "tools/vu/build_fuzz.cmd", "tools/vu/vulift_fuzz.cpp",
              "tools/vu/vulift_fuzz_stubs.cpp", "tools/grok_probe.py", "runtime/pal/pal_reference.cpp",
              # ships from the copied folders
@@ -201,8 +201,8 @@ def fake_repo(root, version=VERSION, leave_out=()):
 SHIPPED_OWN = sorted([
     "LICENSE", "START_HIER.txt", "Tekken4.cmd", "README.md",
     "docs/KNOWN_ISSUES.md", "docs/THIRD_PARTY.md", "docs/LINUX_STEAM_DECK.md", f"docs/RELEASE_NOTES_{VERSION}.md",
-    "config/ghidra_export.toml", "config/function_map.csv", "launcher/t4core.py", "launcher/t4_launcher.pyw", "launcher/t4_report.py",
-    "launcher/t4_cli.py",
+    "config/ghidra_export.toml", "config/function_map.csv", "LICENSES/t4-launcher.txt",
+    *("launcher/" + n for n in pr.LAUNCHER_FILES), *("online/" + n for n in pr.ONLINE_FILES),
     *("tools/" + n for n in pr.TOOLS), "patches/01-first.patch", "patches/99l-gl33.patch",
     "runtime/tekken4_net.cpp", "runtime/tekken4_net.h", "tools/vu/vu_lift.py", "tools/vu/vu_isa.py",
     "tools/gamedll/ps2_runtime_exports.def", "tools/gamedll/include/t4_game_dll.h"])
@@ -216,7 +216,10 @@ class StageLists(unittest.TestCase):
         self.assertEqual(pr.PLAYER_README, "docs/PLAYER_README.md")
         self.assertEqual(pr.DOCS_FILES, ("KNOWN_ISSUES.md", "THIRD_PARTY.md", "LINUX_STEAM_DECK.md"))
         self.assertEqual(pr.CONFIG_FILES, ("ghidra_export.toml", "function_map.csv"))
-        self.assertEqual(pr.LAUNCHER_FILES, ("t4core.py", "t4_launcher.pyw", "t4_report.py", "t4_cli.py"))
+        for name in ("t4core.py", "t4_launcher.pyw", "t4_report.py", "t4_cli.py", "updater.py", "t4_online.py"):
+            self.assertIn(name, pr.LAUNCHER_FILES)
+        self.assertIn("t4lobby/client.py", pr.ONLINE_FILES)
+        self.assertIn("servers.json", pr.ONLINE_FILES)
         self.assertEqual(pr.VU_SKIP, ("test_vu_lift.py", "build_fuzz.cmd", "vulift_fuzz*.cpp"))
         self.assertEqual(pr.PS2RECOMP_SKIP, ("ps2xAnalyzer",))
         self.assertEqual(pr.PYTHON_SKIP, ("Lib/turtledemo", "Lib/pydoc_data", "Lib/lib2to3", "tcl/tk8.6/demos",
@@ -253,7 +256,7 @@ class StageLists(unittest.TestCase):
             self.assertEqual((stage / "patches" / "01-first.patch").read_bytes(), (root / "patches" / "01-first.patch").read_bytes())
             self.assertFalse((stage / "patches" / "debug").exists())
             self.assertFalse((stage / "tools" / "release_notices").exists())
-            self.assertFalse((stage / "launcher" / "COPIED_FROM_T5DR.txt").exists())
+            self.assertFalse((stage / "launcher" / "NOTICE.txt").exists())
             self.assertTrue((stage / "Tekken4.cmd").is_file())
 
     def test_a_missing_listed_file_stops_packaging(self):

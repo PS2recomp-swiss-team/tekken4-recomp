@@ -52,7 +52,7 @@ class TextTests(unittest.TestCase):
         with patch.object(win, "PAIR_CHECK_PASSED", False):
             self.assertEqual("Direct play is not proven yet: tell us how it goes.", win.online_banner())
             self.assertNotIn("tested", win.online_banner())
-        self.assertEqual("No lobby, no ranked.", win.BANNER_NO_LOBBY)
+        self.assertNotIn("No lobby, no ranked.", SOURCE)
         for text in (win.BANNER_PAIR_PASSED, win.BANNER_NOT_PROVEN):
             self.assertNotIn("two PCs were tested", text)
 
@@ -91,9 +91,9 @@ class TextTests(unittest.TestCase):
     def test_version_line_and_title(self):
         info = {"version": "0.1.6-beta", "build_id": "769d3510450ea3f1"}
         self.assertEqual("Both players need: Tekken 4 0.1.6-beta, build id 769d3510450ea3f1.", win.version_line(info))
-        self.assertEqual("TEKKEN 4 (US) - Easy Launcher 0.1.6-beta", win.window_title(info))
+        self.assertEqual("Tekken 4 Online", win.window_title(info))
         self.assertIn("(build the game first)", win.version_line({"version": "0.1.6-beta", "build_id": ""}))
-        self.assertEqual("TEKKEN 4 (US) - Easy Launcher (source checkout)",
+        self.assertEqual("Tekken 4 Online",
                          win.window_title({"version": "source checkout", "build_id": ""}))
 
 

@@ -117,12 +117,12 @@ def main(argv=None):
         configure += ["-DPS2X_GAME_DLL=ON", "-DPS2X_GAME_DLL_DEF=" + exports]
         print(f"runtime ({variant})", flush=True)
         run(configure, b.env, log)
-        run(build, b.env, log)
+        run(build + ["-j", "4"], b.env, log)
         built[variant] = b.tree / "out" / ("host-" + variant) / "ps2xRuntime"
     print("recompiler (ps2_recomp.exe)", flush=True)
     configure, build = build_game.cmake_plan(t4, b.tree, "tools", False, True, b.env)
     run(configure, b.env, log)
-    run(build, b.env, log)
+    run(build + ["-j", "4"], b.env, log)
     recomp = b.tree / "out" / "tools" / "ps2xRecomp"
 
     (out / "runtime").mkdir(parents=True)

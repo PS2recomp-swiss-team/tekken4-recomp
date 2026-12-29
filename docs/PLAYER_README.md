@@ -1,123 +1,64 @@
-# Tekken 4 for the PC (0.1.7)
+# Tekken 4 Online 0.1.7-beta
 
-Tekken 4 (PlayStation 2, USA) as a native Windows program, made with PS2Recomp. The game's code is translated
-to C++ and built on your PC from your own disc image. This folder holds **no game data**: no disc files, no game
-code, no BIOS.
-
-## Choose one download
-
-- **Tekken4-Online-v0.1.7-Windows-x64.zip** for Tekken 4 on its own. Open `Tekken4.cmd` or use RecompLauncher.
-- **OpenRecomp-Tekken4-v0.1.7.zip** for OpenRecomp-FGC users. Open `Start OpenRecomp-FGC.cmd`.
-
-Also works with RecompLauncher (a launcher by another team).
-
-In RecompLauncher, pick your USA ISO and let setup finish. **Keep the ISO in place** for data and sound.
-Play opens Tekken 4's launcher with your disc selected. Choose Play offline or Online there.
-You can change internal resolution, fullscreen, widescreen and offline sound in either launcher.
-RecompLauncher can back up the save folder and your settings. It runs setup again after updates.
-
-## What you need
-
-- Your own Tekken 4 disc image: **USA, SLUS-20328**, as an `.iso` file. Other versions (Europe, Japan) and other
-  games are refused. No BIOS is needed.
-- Windows 10 or 11, 64-bit, 4 GB of memory. The first build needs about 3.5 GB of free space on the drive of this
-  folder.
-- A graphics card with OpenGL 4.3 for normal play. Older cards can try the OpenGL 3.3 fallback below.
-- Speed was measured with stand-ins on a fast PC. A 4-core processor from about 2012-2014 can drop below 60 fps
-  on heavy stages (Mall, Arena, Building). **Estimate for a safer choice:** 6 cores from about 2018, or 4 cores
-  from about 2016 with a high clock. This is not a measured minimum for real old PCs.
-
-Everything else is in this folder: Python and the compiler (clang-cl, lld-link). You install nothing, and the
-build downloads nothing.
-
-## Build by hand
-
-Unpack the zip into a new, empty folder. For manual updates, use a fresh folder again.
-If you use RecompLauncher or OpenRecomp-FGC, let it manage updates.
-In OpenRecomp-FGC, choose Tekken 4 > Build, then Play or Online. To use `Tekken4.cmd` instead,
-follow these steps. Run one game at a time.
-
-1. Small launcher: tab **Build game**. Choose your `.iso` with Browse. The launcher reads the disc and takes only
-   Tekken 4 (USA), SLUS-20328; for any other image it says what it found.
-2. Press **BUILD GAME**. The first build takes a few minutes (about 3 on a fast PC, longer on a 4-core PC).
-3. Then press **PLAY** in the tab **Play offline**.
-
-## Online by direct IP (small launcher, tab Online)
-
-New: tested with two games on one PC. Between two PCs it is not proven yet: tell us how it goes.
-
-One player hosts, the other joins. No lobby, no ranked play.
-
-1. **Same version on both PCs.** Both players need version 0.1.7, built from their own USA
-   disc image. The Online tab shows the version and build id: compare
-   them with your opponent.
-2. **The host makes the port reachable.** The game uses **UDP port 7400** (you can change it; it must be the same
-   on both PCs).
-   - Over the internet: only the host forwards UDP 7400 in the router to this PC. The joiner forwards nothing.
-   - With a shared VPN (Tailscale, ZeroTier, Radmin VPN): no forwarding at all. Use the VPN address.
-   - If your internet line has no public IPv4 address of its own (DS-Lite, CGNAT; often cable and mobile
-     internet), forwarding cannot work: use a VPN.
-3. **The host tells the joiner the address.** The Online tab shows this PC's address on your network or VPN.
-   Over the internet the joiner needs the host's public IPv4 address instead: your router's status page shows it.
-   Share it only with your opponent: a direct host has no password, and the first game of the same version that
-   reaches the port during the wait plays with you.
-4. **Same box on both PCs:** "Start at VS character select" must be ticked on both, or off on both.
-5. **Both press START ONLINE at about the same time.** Host: choose Host. Joiner: choose Join and type the host's
-   address: four numbers with dots, as the host told you; add `:7400` (a colon and the port) if you like. Each PC
-   first checks its game files (this can take a few minutes); then each waits up to 300 seconds for the other.
-6. **Windows Firewall asks twice:** first for Python (the connection check), then for the game
-   (`ps2EntryRunner.exe`). Allow both.
-7. With the box ticked, both games go to VS character select by themselves (about 20 seconds); then each player
-   picks a fighter.
-   Sound is always on online.
-8. To leave, close the game window (if it stays open, click its X again): the other game notices at once.
-   **Stop session** ends the game at once; the other game then notices after about 20 seconds. Each new match or opponent is a new start on both PCs.
-
-The Online tab shows what happens. If the two games are not the same version, or the box differs, it says so.
-If the other game did not answer, check the address, the port, the router forwarding and the firewall, then start
-again on both PCs. If the two games went out of sync: close both and send us the logs of both PCs.
-
-Both players should use the small launcher for direct play. A mix with OpenRecomp-FGC's Direct IP page has not been
-tested.
-
-## Settings and switches
-
-In the small launcher, tab **Settings**: internal resolution (Low or Lowest on old PCs), widescreen 16:9 (F9 in the
-game), anti-aliasing, fullscreen (F11 or Alt+Enter in the game), sound.
-
-Switches for special cases: set them in a command window before you start the launcher, for example
-`set TEKKEN4_WS_CULL=0` and then `Tekken4.cmd`.
-
-| Switch | What it does |
+| Download | How to start |
 |---|---|
-| `TEKKEN4_WS_CULL=0` | Widescreen offline: the old 4:3 culling, objects at the sides pop in again (default: on) |
-| `TEKKEN4_THREAD_PLACE=0` | 2-core PCs: Windows places the game's threads as before 0.1.6-beta (default: on) |
-| `TEKKEN4_MOVIE_AUDIO_DELAY_MS=1770` | Holds the intro's sound until its first scene |
+| `Tekken4-Online-v0.1.7-Windows-x64.zip` | Open **Tekken 4 Online.exe**. No other launcher or tools needed. |
+| `OpenRecomp-Tekken4-v0.1.7.zip` | Same game with OpenRecomp-FGC. Open **Start OpenRecomp-FGC.cmd**. |
 
-**Old graphics chips:** if the PC has no OpenGL 4.3, the game now starts on OpenGL 3.3 by itself (for example Intel
-HD 2500 / 4000). New, not yet run on a real old graphics chip: please report. Use Native, Low or Lowest there. Below
-OpenGL 3.3 (Intel HD 2000 / 3000) the game says it cannot draw on this PC and ends.
+RecompLauncher is a separate program by another team. Use the first zip with it.
+Choose your ISO in setup. **Play** opens Tekken 4 Online.
 
-## Logs
+**Updating from 0.1.6 in OpenRecomp-FGC?** Before updating, close both launchers.
+If `T4\launcher\settings.json` exists, copy it to `T4\settings.json`. Back up any file already there.
 
-- `logs\launcher\last_run.log`: the last game or online session started from the small launcher (the Open last log
-  and Open session log buttons).
-- `logs\launcher\previous_run.log`: the run before that, kept when you start again.
-- `logs\net\play_host_...` and `logs\net\play_join_...`: one folder per online game (`net.log`, `rb_frames.log`).
-- `logs\build_game.log`: the last build.
-- `powershell -ExecutionPolicy Bypass -File tools\collect_test_logs.ps1` (in this folder, after closing the game)
-  collects the logs as plain text into `test-results\`. In OpenRecomp-FGC: Tekken 4 > Collect logs.
+## Build and play
 
-Fight speed is recorded automatically about every 30 seconds and at fight end. After the game closes, the small
-launcher gives a short result: 87 % speed means the fight ran slower than full speed (59.94 game frames a second).
-The likely limit is a hint from CPU thread counters; it is not a measurement of GPU use. To report a problem,
-press **Save problem report** in **Play offline**. Its zip includes both launcher logs where present, with common
-private paths and addresses removed.
+Extract the whole zip into a new, empty folder you can write to.
+On **Build**, choose your own **Tekken 4 USA ISO (SLUS-20328)** and press **BUILD GAME**.
+Keep the ISO in place for data and sound. Python and the compiler are included.
+The build runs locally and can take several minutes. No BIOS or game files are included.
 
-Send them with a line on what you were doing. Never send your disc image, the `game` folder or save files.
+Use Windows 10 or 11 x64 with 4 GB RAM, about 3.5 GB free space and OpenGL 4.3.
+Older chips can try the OpenGL 3.3 fallback.
 
-More: `docs\RELEASE_NOTES_0.1.7.md`, `docs\KNOWN_ISSUES.md`, `docs\LINUX_STEAM_DECK.md`,
-`docs\THIRD_PARTY.md`.
+Choose **Play offline** for local modes. Use **Set up controllers** there or in **Settings**.
+Save each player's buttons. Online you use player 1's controls. F11 or Alt+Enter toggles fullscreen.
+
+## Play online
+
+Sign in with a T5DR Online account, register or play as a guest. Outside managed setup, you can use
+a saved T5DR session if offered. On a shared PC, turn off **Remember me** and log out when you leave.
+
+Choose **Quick Match** or join a room. **Ranked** needs an account.
+Check the ping and accept the offer. Pick a fighter in the game.
+Return to the launcher for the result and rematch. Features depend on the server.
+
+For **Play by IP**, one player hosts and the other enters the host's address.
+Use the same port (UDP 7400 by default) and the same **Start at VS character select** setting.
+The host forwards the port or both players use a shared VPN. Only share your address
+with your opponent. There is no password. Start on both PCs at about the same time.
+
+To leave, close the window. If it stays open, click its X again. On normal exit the other game notices at once.
+After **Stop session** or a crash, the other player may wait about 20 seconds.
+
+## Updates
+
+Finish playing first. Use **Check for updates** in Tekken 4 Online or update through the
+launcher that manages your install. Rebuild when asked. Both players need the same build.
+For a manual update, extract into a fresh folder and keep your old saves and settings.
+
+## Speed and reports
+
+Tests used stand-ins on a fast PC. A 4-core processor from about 2012-2014 can drop below 60 fps
+on heavy stages (Mall, Arena, Building). Try Low or Lowest in Settings.
+A safer choice for 60 fps in fights (estimate) is 6 cores from about 2018, or 4 cores from about 2016 with a high clock.
+This is an estimate, not a measured minimum: results on a real old PC may vary.
+
+Use **Check my problem** for local checks. In **Report a problem**, save the report or choose to send it.
+The Save problem report option lets you review the zip first. Never send your disc, saves or login files.
+The latest logs are `logs\launcher\last_run.log` and `logs\launcher\previous_run.log`.
+Fight speed below 100% means the game ran slowly. The likely limit is a hint from CPU counters.
+See `docs\KNOWN_ISSUES.md` for troubleshooting and `docs\LINUX_STEAM_DECK.md` for Linux.
 
 ## Licence
 
