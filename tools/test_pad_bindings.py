@@ -37,7 +37,7 @@ class PadBindingsPatch(unittest.TestCase):
         mine = touched(PATCH)
         later = [p for p in sorted((ROOT / "patches").glob("*.patch")) if p.name > PATCH.name]
         for p in later:
-            self.assertRegex(p.name, r"^99[a-z]-", p.name)
+            self.assertRegex(p.name, r"^99[a-z]{1,2}-", p.name)  # 99a .. 99z, then 99za, 99zb, ...
             clash = mine & touched(p)
             if p.name == "99c-ps2xRuntime-playstation-hid-pads.patch":
                 self.assertLessEqual(clash, {"ps2xRuntime/src/lib/ps2_host_pad.cpp"}, p.name)
