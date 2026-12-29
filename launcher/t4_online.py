@@ -130,7 +130,10 @@ class LobbyGame(core.GameRun):
         self.stopped_by_user = True
         if self.running():
             self.proc.kill()
-            self.proc.wait(timeout=5)
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
 
     @staticmethod
     def fresh_cards():
@@ -146,6 +149,8 @@ class LobbyGame(core.GameRun):
                 os.replace(card, aside)
 
     def start_match(self, match):
+        if not self.exe:                    # it was there at the login: a virus scanner can take it away
+            raise RuntimeError(t("The game is not built."))
         env = core.game_env(self.s, self.exe)
         if not core.IS_RELEASE:
             # Same optional netplay switches as the OpenRecomp-FGC T4 source build.

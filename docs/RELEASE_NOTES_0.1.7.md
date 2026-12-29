@@ -20,3 +20,5 @@ Keep the ISO in place for data and sound. Python and the compiler are included.
 The build runs locally and can take several minutes. No BIOS or game files are included.
 
 Both players must update and rebuild before playing online.
+In this launcher, closing the game during a **Ranked** fight counts as a loss, as in T5DR Online. A crash does not.
+The other game now notices a closed window at once. Before, it stood still for 20 seconds.

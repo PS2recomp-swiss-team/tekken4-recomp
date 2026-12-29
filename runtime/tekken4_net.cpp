@@ -1733,10 +1733,24 @@ namespace t4net
         std::lock_guard<std::mutex> lk(s.mu);
         if (!s.connected || s.sock == INVALID_SOCKET)
             return;
+        // The launcher reads this line: closing a game that stands still because the opponent's game is gone without a
+        // goodbye (a crash, a lost connection) is not quitting the match.
+        if (!s.lost)
+            note("goodbye: the last packet from the opponent came %llu ms ago",
+                 static_cast<unsigned long long>(nowMs() - s.lastRxMs));
         const Hdr h = makeHdr(PKT_BYE);
+        uint8_t buf[sizeof h + kTag];
+        std::memcpy(buf, &h, sizeof h);
+        int n = sizeof h;
+        if (s.keyed) // a lobby match: without the tag the other game drops the packet and waits 20 s for a timeout
+        {
+            const uint64_t tag = siphash24(s.key, buf, sizeof h);
+            std::memcpy(buf + n, &tag, kTag);
+            n += kTag;
+        }
         // straight out (not through the simulator: the process is ending)
         for (int i = 0; i < 3; ++i)
-            sendWire(reinterpret_cast<const uint8_t *>(&h), sizeof h, s.peer);
+            sendWire(buf, n, s.peer);
     }
 
     namespace
@@ -1819,6 +1833,7 @@ namespace t4net
         });
         a.writer.detach();
         std::atexit(asyncLogExit);
+        std::at_quick_exit(asyncLogExit); // the normal end (window closed), see start()
         return stream;
     }
 }

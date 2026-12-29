@@ -42,6 +42,37 @@ class NetGoodbyeSource(unittest.TestCase):
         # still registered with atexit for any path that ends through exit()
         self.assertEqual(len(re.findall(r"std::atexit\(\[\]\s*\{\s*bye\(\);\s*\}\);", NET)), 1)
 
+    def test_goodbye_carries_the_tag_of_a_lobby_match(self):
+        # Every lobby match is keyed: the receiver drops a packet without the SipHash tag, and until 0.1.6 the goodbye
+        # had none, so the other game still waited 20 s (found with two real games through the lobby, 0.1.7).
+        body = re.search(r"\n    void bye\(\)\n    \{(.*?)\n    \}\n", NET.replace("\r\n", "\n"), re.S).group(1)
+        self.assertRegex(body, r"if \(s\.keyed\)[^\n]*\n\s*\{\s*const uint64_t tag = siphash24\(s\.key, buf, sizeof h\);"
+                               r"\s*std::memcpy\(buf \+ n, &tag, kTag\);\s*n \+= kTag;")
+        self.assertEqual(re.findall(r"sendWire\(([^)]*)\)", body), ["buf, n, s.peer"])
+
+    def test_goodbye_says_how_long_the_opponent_was_silent(self):
+        # The launcher's rule for a closed game that stood still (match_driver.RE_SILENT) reads this very line.
+        body = re.search(r"\n    void bye\(\)\n    \{(.*?)\n    \}\n", NET.replace("\r\n", "\n"), re.S).group(1)
+        line = re.search(r'if \(!s\.lost\)\s*note\("([^"]*)",\s*static_cast<unsigned long long>\(nowMs\(\) - s\.lastRxMs\)\);',
+                         body)
+        self.assertIsNotNone(line)
+        driver = (ROOT / "online" / "t4lobby" / "match_driver.py").read_text(encoding="utf-8")
+        rule = re.search(r'RE_SILENT = re\.compile\(r"(.*)"\)', driver).group(1)
+        self.assertEqual(re.search(rule, line.group(1).replace("%llu", "8400")).group(1), "8400")
+
+    def test_result_and_log_are_written_when_the_window_is_closed(self):
+        # quick_exit skips atexit handlers: the winner who closes right after the last round would have no result.
+        result = (ROOT / "runtime" / "tekken4_online_result.h").read_text(encoding="utf-8-sig")
+        self.assertIn("std::atexit(atExit) != 0 || std::at_quick_exit(atExit) != 0", result)
+        self.assertRegex(NET.replace("\r\n", "\n"),
+                         r"std::atexit\(asyncLogExit\);\n\s*std::at_quick_exit\(asyncLogExit\);")
+
+    def test_session_ends_after_the_last_received_input(self):
+        # The goodbye arrives at once: a match the last received inputs decide must still be reported.
+        source = (ROOT / "runtime" / "tekken4_rollback_overrides.cpp").read_text(encoding="utf-8-sig")
+        self.assertRegex(source.replace("\r\n", "\n"),
+                         r'if \(t4net::peerLost\(\) && rc <= f\)\n\s*npFinishResult\("peer_lost", f, t4net::lostReason\(\)\);')
+
     def test_goodbye_only_after_a_working_setup(self):
         # both registrations sit right before setup's final "return true", so a failed setup registers nothing
         tail = re.search(r"std::atexit\(\[\]\s*\{\s*bye\(\);\s*\}\);(.*?)return true;", NET, re.S)

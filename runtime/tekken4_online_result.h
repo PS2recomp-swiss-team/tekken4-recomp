@@ -451,7 +451,9 @@ namespace tekken4_online_result
         id << std::hex << std::chrono::system_clock::now().time_since_epoch().count() << '-'
            << std::chrono::steady_clock::now().time_since_epoch().count();
         s.runId = id.str();
-        if (std::atexit(atExit) != 0)
+        // The runner's normal end (window closed) is std::quick_exit since patch 99o, which skips atexit handlers:
+        // a match decided a moment before the window was closed would stay without a result.
+        if (std::atexit(atExit) != 0 || std::at_quick_exit(atExit) != 0)
             std::fprintf(stderr, "[T4 result] cannot register process-exit report\n");
         write(first); // Supersede a stale report even if this process is later killed.
         drain(2000);  // at start-up the caller waits for the file, as it always did (nothing is running yet)

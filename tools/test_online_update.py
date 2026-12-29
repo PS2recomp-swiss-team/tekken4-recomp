@@ -35,7 +35,7 @@ def write(root, files):
         path.write_bytes(contents)
 
 
-def meta(version=NEW, name=None, prerelease=True):
+def meta(version=NEW, name=None, prerelease=False):
     names = (name or u.asset_name(version), "SHA256SUMS", "SHA256SUMS.sig")
     return dict(tag_name="v" + version, prerelease=prerelease, assets=[
         dict(name=n, browser_download_url=f"https://github.com/TheWishin/Tekken4Recomp/releases/download/v{version}/{n}")
@@ -90,17 +90,24 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.latest(meta(), meta("0.1.9-beta"))["version"], "0.1.9-beta")
         self.assertEqual(self.latest(meta("0.1.9"), meta("0.1.10"))["version"], "0.1.10")
 
+    def test_a_prerelease_waits_until_it_is_promoted(self):
+        self.assertIsNone(u.parse_release(meta(prerelease=True)))
+        self.assertIsNone(self.latest(meta(prerelease=True)))
+        self.assertEqual(self.latest(meta("0.1.9", prerelease=True), meta())["version"], NEW)
+        self.assertEqual(self.latest(meta("0.1.9"), meta())["version"], "0.1.9")
+
     def test_promoting_same_tag_never_installs(self):
         for flag in (True, False):
-            with self.subTest(prerelease=flag), patch.object(u, "open_url", side_effect=AssertionError):
-                release = meta(OLD, prerelease=flag)
-                self.assertEqual(u.parse_release(release)["version"], OLD)
-                self.assertIsNone(self.latest(release))
-                with self.assertRaises(u.UpdateError):
-                    u.prepare_update(u.parse_release(release), self.root)
-                self.assertFalse(self.work.exists())
-                self.assertTrue(u.complete(self.root, OLD))
-                self.assert_player_data()
+            with self.subTest(prerelease=flag):
+                self.assertIsNone(self.latest(meta(OLD, prerelease=flag)))
+        with patch.object(u, "open_url", side_effect=AssertionError):
+            release = u.parse_release(meta(OLD))
+            self.assertEqual(release["version"], OLD)
+            with self.assertRaises(u.UpdateError):
+                u.prepare_update(release, self.root)
+        self.assertFalse(self.work.exists())
+        self.assertTrue(u.complete(self.root, OLD))
+        self.assert_player_data()
 
     def test_disabled_before_io(self):
         with patch.object(u, "open_url", side_effect=AssertionError):
@@ -130,7 +137,7 @@ class Tests(unittest.TestCase):
     def test_release_key(self):
         self.assertEqual([release_sig.key_id(bytes.fromhex(key)) for key in u.RELEASE_PUBLIC_KEYS], ["6c690283a70408ad"])
 
-    def prepare(self, error="", version=NEW, prerelease=True):
+    def prepare(self, error="", version=NEW):
         seed = os.urandom(32)
         key = release_sig.public_key(seed)
         name = u.asset_name(version)
@@ -144,7 +151,7 @@ class Tests(unittest.TestCase):
             assets["SHA256SUMS"] += b"\n"
         if error == "zip":
             assets[name] += b"x"
-        offer = self.latest(meta(version, prerelease=prerelease))
+        offer = self.latest(meta(version))
         self.assertIsNotNone(offer)
         self.assertEqual(offer["version"], version)
         if error == "unsigned":
@@ -163,21 +170,20 @@ class Tests(unittest.TestCase):
 
     def test_update_and_commit(self):
         for source, target in (("0.1.6-beta", OLD), (OLD, NEW), (OLD, "0.1.8-beta")):
-            for flag in (True, False):
-                with self.subTest(source=source, target=target, prerelease=flag):
-                    write(self.root, payload(source))
-                    self.assertEqual(self.prepare(version=target, prerelease=flag), target)
-                    u.swap(self.root, target)
-                    (self.work / "started").touch()
-                    u.recover(self.root)
-                    self.assertFalse((self.work / "plan.json").exists())
-                    self.assertTrue(u.complete(self.root, target))
-                    for name, data in payload(target).items():
-                        self.assertEqual((self.root / name).read_bytes(), data)
-                    self.assert_player_data()
-                    self.assertIsNone(self.latest(meta(target, prerelease=not flag)))
-                    with self.assertRaises(u.UpdateError):
-                        u.prepare_update(u.parse_release(meta(source)), self.root)
+            with self.subTest(source=source, target=target):
+                write(self.root, payload(source))
+                self.assertEqual(self.prepare(version=target), target)
+                u.swap(self.root, target)
+                (self.work / "started").touch()
+                u.recover(self.root)
+                self.assertFalse((self.work / "plan.json").exists())
+                self.assertTrue(u.complete(self.root, target))
+                for name, data in payload(target).items():
+                    self.assertEqual((self.root / name).read_bytes(), data)
+                self.assert_player_data()
+                self.assertIsNone(self.latest(meta(target)))
+                with self.assertRaises(u.UpdateError):
+                    u.prepare_update(u.parse_release(meta(source)), self.root)
 
     def test_invalid_archive(self):
         for name in ("game/disc/data", "launcher/settings.json", "../x", "AUX.txt", "dir./bad", "a:b"):
@@ -260,6 +266,48 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.finish(), (1, []))
         self.assertEqual(u.local_version(self.root), OLD)
         self.assert_player_data()
+
+    def worker(self, *args, busy=(), exited=True, window=False):
+        """One run of the update helper: (what it said, how often it started the launcher, how often it swapped)."""
+        clock = [0.0]
+        with patch.object(u, "ROOT", self.root), patch.object(sys, "argv", ["updater.py", *args]), \
+                patch.object(u, "_claim", return_value=True), \
+                patch.object(u, "wait_for_exit", return_value=exited), \
+                patch.object(u, "processes_under", side_effect=busy or (lambda *a, **k: [])), \
+                patch.object(u, "_raise_window", return_value=window) as front, \
+                patch.object(u.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(u.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                patch.object(u, "swap", side_effect=u.UpdateError) as swap, \
+                patch.object(u, "_launch") as launch, patch.object(u, "_message") as message:
+            u._worker()
+        self.raised = front.call_count
+        return [call.args[0] for call in message.call_args_list], launch.call_count, swap.call_count
+
+    def test_an_update_that_cannot_start_says_so_and_brings_the_launcher_back(self):
+        self.work.mkdir()
+        running = lambda *a, **k: [(1, "game")]
+        self.assertEqual(self.worker("--apply", NEW, "1", busy=running), ([u.NOT_INSTALLED], 1, 0))
+        self.assertEqual(self.worker("--apply", NEW, "1", exited=False), ([u.NOT_INSTALLED], 1, 0))
+        # The player opened the launcher again meanwhile: its window comes to the front, no second one.
+        self.assertEqual(self.worker("--apply", NEW, "1", busy=running, window=True), ([], 0, 0))
+        self.assertEqual(self.raised, 1)
+        self.assertEqual(u.local_version(self.root), OLD)
+        self.assert_player_data()
+
+    def test_a_program_that_is_just_closing_does_not_stop_the_update(self):
+        self.work.mkdir()
+        self.assertEqual(self.worker("--apply", NEW, "1", busy=[[(1, "starter")], [(1, "starter")], []])[2], 1)
+
+    def test_recovery_in_a_folder_in_use_says_so(self):
+        self.interrupted()
+        running = lambda *a, **k: [(1, "game")]
+        self.assertEqual(self.worker("--recover", busy=running), ([u.FOLDER_IN_USE], 0, 0))
+        self.assertEqual(self.worker("--recover", busy=running, window=True), ([], 0, 0))
+        self.assertTrue((self.work / "plan.json").exists())
+        self.assertEqual(self.worker("--recover"), ([], 1, 0))
+        self.assertEqual(u.local_version(self.root), OLD)
+        self.assertEqual(self.worker("--recover"), ([], 0, 0))      # nothing left to undo
+        self.assertEqual(self.worker("--other"), ([], 0, 0))
 
     def test_journal_is_on_disk_before_the_first_move(self):
         order = []

@@ -91,7 +91,8 @@ A manual check reads releases of `TheWishin/Tekken4Recomp`. Only a newer
 `Tekken4-Online-v<version>-Windows-x64.zip` is eligible. The updater verifies
 the T4 signature over the version and `SHA256SUMS`, then checks the archive hash,
 member paths and package manifest. The tag without its leading `v` supplies the version for both assets, the signature and both manifests.
-Changing the GitHub prerelease flag leaves that version alone. A suffix in the tag stays in the version.
+A GitHub pre-release is still being tested: the launcher offers it once it is promoted, under the same tag.
+A suffix in the tag stays in the version.
 The launcher compares the manifest versions numerically. Bundle and managed
 installs disable this path.
 
@@ -99,7 +100,8 @@ The verified payload, recovery Python, worker and backups live in `.t4-update`.
 An atomic journal precedes replacement. While it exists, both entry points start
 recovery. A Tk startup acknowledgement makes the update final. Without it,
 recovery restores the previous files. Do not remove the journal or its directory
-manually. Built output under `deps`, disc files, saves, logs and settings stay
+manually. When another program of the folder is still running, nothing is moved: the helper says so and
+starts the launcher again. Built output under `deps`, disc files, saves, logs and settings stay
 outside the swap. If the installed runner no longer matches either bundled
 CPU variant, Build must run again before Play.
 

@@ -3412,7 +3412,9 @@ namespace tekken4_rollback
         npDecideInputs(f);
         npPacingGuard();
         npDiag();
-        if (t4net::peerLost())
+        // A goodbye comes at once, often before this game has played the last inputs it already holds. They can still
+        // decide the match (the opponent closed the window right after the last round): play them first.
+        if (t4net::peerLost() && rc <= f)
             npFinishResult("peer_lost", f, t4net::lostReason());
         if (g_np.liveFrames % 600u == 0u && g_np.liveDone == f && f == g_np.lastLiveFrame && g_np.lastSummary != f)
         {

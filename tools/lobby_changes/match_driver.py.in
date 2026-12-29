@@ -1,4 +1,5 @@
 """T4 uses a new process and punched socket for each game, including sets and rematches."""
+import json
 import os
 from pathlib import Path
 import re
@@ -6,6 +7,9 @@ import time
 
 from . import t4game
 from .i18n import t
+
+RE_SILENT = re.compile(r"goodbye: the last packet from the opponent came (\d+) ms ago")
+SILENT_MS = 1000        # packets come 60 times a second: after this long the opponent's game is gone
 
 
 class MatchDriver:
@@ -84,6 +88,7 @@ class MatchDriver:
         self.t0 = time.monotonic()
         self.game_state = "loading"
         self.started = self.playing = self.fallback = self.sent = self.question = False
+        self.lost_at = None
 
     def poll(self):
         now = time.monotonic()
@@ -99,7 +104,9 @@ class MatchDriver:
     def _poll_game(self, now):
         ticket = self.ticket
         mid = ticket.match_id
+        running = self.game_running()       # before the logs: they hold all that an ended game wrote
         watch = self.watch.poll()
+        ended = self._session_end()        # before the result: a closed report holds all that can still come
         result = t4game.read_game_result(self.path, mid)
         if (watch.connected or result) and not self.started:
             self.started = True
@@ -120,10 +127,22 @@ class MatchDriver:
             details = t4game.game_result_report(result)
             details["desync"] = max(details["desync"], (watch.summary or {}).get("mismatches", 0))
             self._report(result["winner"], result["score"], **details)
-        elif watch.reason or watch.ended is not None or not self.game_running():
+        elif watch.lost and running and not ended and now - self._lost_since(now) < 3:
+            pass            # the game still plays the inputs it already has: they can decide the match
+        elif watch.reason or watch.ended is not None or not running or (ended == "desync" and ticket.ranked):
+            # (a ranked desync at once, with the game still running: the lobby plays that game of the set again)
             if watch.reason or ticket.ranked or not watch.connected:
-                self._report(None, None, source="disconnect" if watch.lost else "manual",
-                             reason=watch.reason or ("no_peer" if not watch.connected else None))
+                source, reason = "manual", watch.reason
+                if watch.lost:
+                    source = "disconnect"
+                elif not watch.connected:
+                    reason = reason or "no_peer"
+                elif not reason and (not running or ended == "desync"):
+                    source, reason = self._closed(ended)
+                desync = (watch.summary or {}).get("mismatches")
+                if reason == "desync":
+                    desync = max(1, desync or 0)
+                self._report(None, None, source=source, reason=reason, desync=desync)
             else:
                 self.question = True
                 self.stop_game()
@@ -132,6 +151,44 @@ class MatchDriver:
         elif not self.started and not self.fallback and ticket.path != "relay" and now - self.t0 >= 20:
             self.fallback = True
             self.tab.call(self.client.nat_fallback, mid)
+
+    def _lost_since(self, now):
+        self.lost_at = self.lost_at or now
+        return self.lost_at
+
+    def _session_end(self):
+        """Why the game closed its session report ("peer_lost", "desync", "process_exit" ...), or "" while it is open."""
+        try:
+            with open(self.path, encoding="utf-8") as file:
+                data = json.load(file)
+        except (OSError, ValueError):
+            return ""
+        if not isinstance(data, dict) or data.get("reporting_finished") is not True:
+            return ""
+        return str(data.get("reason") or "ended")
+
+    def _silent(self):
+        """The opponent's game had sent nothing for a while when this one was closed."""
+        try:
+            text = (self.folder / "net.log").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        ages = RE_SILENT.findall(text)
+        return bool(ages) and int(ages[-1]) >= SILENT_MS
+
+    def _closed(self, end):
+        """A connected ranked game ended without a result, with the opponent still there. T5DR's rule: the player
+        who closes the game loses, a crash does not count (the server decides, also about games not begun)."""
+        code = getattr(getattr(self.game, "proc", None), "returncode", None)
+        if end == "desync":
+            return "manual", "desync"
+        if code != 0 and not getattr(self.game, "stopped_by_user", False):
+            return "crash", "exit %s" % code
+        if end not in ("", "process_exit"):
+            return "manual", end                # its session was over already
+        if self._silent():
+            return "disconnect", "peer_silent"  # it stood still: the opponent's game was gone
+        return "quit", "quit"
 
     def _report(self, winner, score, **kw):
         ticket = self.ticket

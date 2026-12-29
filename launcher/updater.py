@@ -411,10 +411,11 @@ def asset_name(version):
 
 
 def parse_release(data):
-    """Only the tag determines the version, even after a prerelease is promoted."""
+    """A finished release or None. A pre-release is still being tested: it is offered once it is promoted.
+    Only the tag determines the version."""
     tag = str(data.get("tag_name", ""))
     version = tag[1:] if tag.startswith("v") else tag
-    if data.get("draft") or not version_key(version) or version[:1].lower() == "v":
+    if data.get("draft") or data.get("prerelease") or not version_key(version) or version[:1].lower() == "v":
         return None
     assets = {a.get("name"): a for a in data.get("assets", [])}
     if asset_name(version) not in assets:
@@ -627,6 +628,8 @@ UNPACK_AGAIN = ("The last update was interrupted and cannot be undone automatica
 FOLDER_IN_USE = ("The last update was interrupted. The previous version cannot be put back yet because another program "
                  "is using this folder.\n\nClose programs that use it, such as File Explorer or a virus scan, then "
                  "start Tekken 4 Online again.")
+NOT_INSTALLED = ("The update was not installed, because a program from this folder is still running.\n\nClose the "
+                 "game and every other window of Tekken 4 Online, then press Check for updates again.")
 
 
 def _message(text):
@@ -657,21 +660,33 @@ def finish_recovery(root):
         _message(UNPACK_AGAIN)
 
 
+def _folder_free(root, seconds=10):
+    """Nothing else runs from this folder. A program that is just closing gets a moment to end."""
+    end = time.monotonic() + seconds
+    while processes_under([root], exclude=(os.getpid(),)):
+        if time.monotonic() > end:
+            return False
+        time.sleep(.2)
+    return True
+
+
 def _worker():
     # This copy lives at <root>/.t4-update/updater.py. No imports from the moving install.
     root = ROOT
     work = root / WORK
     if not _claim(_key(root) + "-worker"):
         return
-    if sys.argv[1] == "--recover":
-        if not (work / "plan.json").exists():
-            return
-    elif sys.argv[1] != "--apply" or not wait_for_exit(int(sys.argv[3]), 60):
+    applying = sys.argv[1] == "--apply"
+    if not applying and (sys.argv[1] != "--recover" or not (work / "plan.json").exists()):
         return
-    if processes_under([root], exclude=(os.getpid(),)):
-        _raise_window(_key(root))
+    if applying and not wait_for_exit(int(sys.argv[3]), 60) or not _folder_free(root):
+        # A window of this folder comes to the front. Without one the player would see nothing at all.
+        if not _raise_window(_key(root)):
+            _message(NOT_INSTALLED if applying else FOLDER_IN_USE)
+            if applying:                                    # nothing was moved yet
+                _launch(root)
         return
-    if sys.argv[1] == "--apply":
+    if applying:
         try:
             swap(root, sys.argv[2])
             process = _launch(root, True)

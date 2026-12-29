@@ -677,7 +677,7 @@
  
  def processes_under(dirs, exclude=()):
      """[(pid, exe path)] of the processes whose program lies in one of dirs (Windows; else [])."""
-@@ -901,728 +388,397 @@
+@@ -901,728 +388,412 @@
      return False
  
  
@@ -744,10 +744,11 @@
 +
 +
 +def parse_release(data):
-+    """Only the tag determines the version, even after a prerelease is promoted."""
++    """A finished release or None. A pre-release is still being tested: it is offered once it is promoted.
++    Only the tag determines the version."""
 +    tag = str(data.get("tag_name", ""))
 +    version = tag[1:] if tag.startswith("v") else tag
-+    if data.get("draft") or not version_key(version) or version[:1].lower() == "v":
++    if data.get("draft") or data.get("prerelease") or not version_key(version) or version[:1].lower() == "v":
 +        return None
 +    assets = {a.get("name"): a for a in data.get("assets", [])}
 +    if asset_name(version) not in assets:
@@ -960,6 +961,8 @@
 +FOLDER_IN_USE = ("The last update was interrupted. The previous version cannot be put back yet because another program "
 +                 "is using this folder.\n\nClose programs that use it, such as File Explorer or a virus scan, then "
 +                 "start Tekken 4 Online again.")
++NOT_INSTALLED = ("The update was not installed, because a program from this folder is still running.\n\nClose the "
++                 "game and every other window of Tekken 4 Online, then press Check for updates again.")
 +
 +
 +def _message(text):
@@ -991,60 +994,33 @@
 +        _message(UNPACK_AGAIN)
 +
 +
++def _folder_free(root, seconds=10):
++    """Nothing else runs from this folder. A program that is just closing gets a moment to end."""
++    end = time.monotonic() + seconds
++    while processes_under([root], exclude=(os.getpid(),)):
++        if time.monotonic() > end:
++            return False
++        time.sleep(.2)
++    return True
++
++
 +def _worker():
 +    # This copy lives at <root>/.t4-update/updater.py. No imports from the moving install.
 +    root = ROOT
 +    work = root / WORK
 +    if not _claim(_key(root) + "-worker"):
 +        return
-+    if sys.argv[1] == "--recover":
-+        if not (work / "plan.json").exists():
-             return
--        except (FileExistsError, FileNotFoundError):
--            raise
--        except OSError as e:
--            if time.time() >= end or getattr(e, "winerror", 5) not in (5, 32, 33, 145):
--                raise
--        time.sleep(delay)
--        delay = min(delay * 2, 1.0)
--
--
--def swap_plan(install, new_dir):
--    """(old names to back up, new names to move in). Raises SwapFailed for a release that carries a
--    name of the player's files."""
--    news = sorted(os.listdir(new_dir))
--    bad = [n for n in news if n.lower() in _PROTECTED]
--    if bad:
--        raise SwapFailed(f"the new release contains {', '.join(bad)} (the player's files)")
--    new_lower = {n.lower() for n in news}
--    olds = sorted(n for n in os.listdir(install) if n.lower() in _PROGRAM or n.lower() in new_lower)
--    return olds, news
--
--
--def verify_install(install, version, expect_python=True):
--    info = _read_json(os.path.join(install, "release.json"))
--    if not info or info.get("version") != version:
--        raise SwapFailed(f"release.json does not say {version} after the swap")
--    if not os.path.exists(os.path.join(install, "launcher", "t5dr_launcher.pyw")):
--        raise SwapFailed("launcher\\t5dr_launcher.pyw is missing after the swap")
--    if expect_python and not os.path.exists(os.path.join(install, "python", "pythonw.exe")):
--        raise SwapFailed("python\\pythonw.exe is missing after the swap")
--
--
--def undo(install, new_dir, backup, new_items, old_items, log=None, move=None):
--    """Put the old program files back. Returns the problems (empty: fully undone)."""
--    log = log or (lambda m: None)
--    move = move or move_with_retry
--    problems = []
--    for n in reversed(list(new_items)):
--        src = os.path.join(install, n)
--        if os.path.lexists(src):
-+    elif sys.argv[1] != "--apply" or not wait_for_exit(int(sys.argv[3]), 60):
++    applying = sys.argv[1] == "--apply"
++    if not applying and (sys.argv[1] != "--recover" or not (work / "plan.json").exists()):
 +        return
-+    if processes_under([root], exclude=(os.getpid(),)):
-+        _raise_window(_key(root))
++    if applying and not wait_for_exit(int(sys.argv[3]), 60) or not _folder_free(root):
++        # A window of this folder comes to the front. Without one the player would see nothing at all.
++        if not _raise_window(_key(root)):
++            _message(NOT_INSTALLED if applying else FOLDER_IN_USE)
++            if applying:                                    # nothing was moved yet
++                _launch(root)
 +        return
-+    if sys.argv[1] == "--apply":
++    if applying:
 +        try:
 +            swap(root, sys.argv[2])
 +            process = _launch(root, True)
@@ -1089,6 +1065,87 @@
 +        if action:
 +            stop.pack(side="left", padx=4)
 +        def job():
++            try:
++                if action is None:
++                    events.put(("offer", check_latest()))
++                else:
++                    def progress(n, total):
++                        if total:
++                            events.put(("progress", n * 100 // total))
++                    events.put(("ready", prepare_update(action, progress=progress, cancel=cancel)))
++            except Cancelled:
++                events.put(("cancel", None))
++            except Exception:
++                events.put(("error", None))
++        threading.Thread(target=job, daemon=True).start()
++        frame.after(100, poll)
++
++    def poll():
++        while True:
++            try:
++                kind, value = events.get_nowait()
++            except queue.Empty:
++                frame.after(100, poll)
++                return
++            if kind != "progress":
++                break
++            status(t("Downloading and checking…") + f" {value}%")
++        stop.pack_forget()
++        button.configure(state="normal")
++        status("")
++        if cancel.is_set():
+             return
+-        except (FileExistsError, FileNotFoundError):
+-            raise
+-        except OSError as e:
+-            if time.time() >= end or getattr(e, "winerror", 5) not in (5, 32, 33, 145):
+-                raise
+-        time.sleep(delay)
+-        delay = min(delay * 2, 1.0)
+-
+-
+-def swap_plan(install, new_dir):
+-    """(old names to back up, new names to move in). Raises SwapFailed for a release that carries a
+-    name of the player's files."""
+-    news = sorted(os.listdir(new_dir))
+-    bad = [n for n in news if n.lower() in _PROTECTED]
+-    if bad:
+-        raise SwapFailed(f"the new release contains {', '.join(bad)} (the player's files)")
+-    new_lower = {n.lower() for n in news}
+-    olds = sorted(n for n in os.listdir(install) if n.lower() in _PROGRAM or n.lower() in new_lower)
+-    return olds, news
+-
+-
+-def verify_install(install, version, expect_python=True):
+-    info = _read_json(os.path.join(install, "release.json"))
+-    if not info or info.get("version") != version:
+-        raise SwapFailed(f"release.json does not say {version} after the swap")
+-    if not os.path.exists(os.path.join(install, "launcher", "t5dr_launcher.pyw")):
+-        raise SwapFailed("launcher\\t5dr_launcher.pyw is missing after the swap")
+-    if expect_python and not os.path.exists(os.path.join(install, "python", "pythonw.exe")):
+-        raise SwapFailed("python\\pythonw.exe is missing after the swap")
+-
+-
+-def undo(install, new_dir, backup, new_items, old_items, log=None, move=None):
+-    """Put the old program files back. Returns the problems (empty: fully undone)."""
+-    log = log or (lambda m: None)
+-    move = move or move_with_retry
+-    problems = []
+-    for n in reversed(list(new_items)):
+-        src = os.path.join(install, n)
+-        if os.path.lexists(src):
++        if kind == "error":
++            status(t("Update failed. Check your connection and folder permissions."))
++        elif not value:
++            status(t("No update available."))
++        elif busy():
++            status(t("Finish playing, searching or building first."))
++        elif kind == "offer":
++            if messagebox.askyesno(title, t("Install {version} and restart?", version=value["version"]), parent=app):
++                run(value)
++        elif kind == "ready":
++            if not app.confirm_controls() or busy():
++                return
              try:
 -                move(src, os.path.join(new_dir, n))
 -                log(f"undo: {n} back to the staging folder")
@@ -1206,31 +1263,10 @@
 -            return 3
 -        dirs = [install] + ([plan["out_dir"]] if plan.get("out_dir") else [])
 -        end = time.time() + 30
-+                if action is None:
-+                    events.put(("offer", check_latest()))
-+                else:
-+                    def progress(n, total):
-+                        if total:
-+                            events.put(("progress", n * 100 // total))
-+                    events.put(("ready", prepare_update(action, progress=progress, cancel=cancel)))
-+            except Cancelled:
-+                events.put(("cancel", None))
-+            except Exception:
-+                events.put(("error", None))
-+        threading.Thread(target=job, daemon=True).start()
-+        frame.after(100, poll)
-+
-+    def poll():
-         while True:
+-        while True:
 -            busy = list_processes(dirs, exclude={os.getpid()})
 -            if not busy or time.time() >= end:
-+            try:
-+                kind, value = events.get_nowait()
-+            except queue.Empty:
-+                frame.after(100, poll)
-+                return
-+            if kind != "progress":
-                 break
+-                break
 -            time.sleep(1)
 -        if busy:
 -            names = ", ".join(sorted({os.path.basename(p) for _, p in busy}))
@@ -1346,27 +1382,6 @@
 -    out = []
 -    for d in stage_roots(root):
 -        if os.path.isdir(d) and not os.path.exists(os.path.join(d, "result.json")):
-+            status(t("Downloading and checking…") + f" {value}%")
-+        stop.pack_forget()
-+        button.configure(state="normal")
-+        status("")
-+        if cancel.is_set():
-+            return
-+        if kind == "error":
-+            status(t("Update failed. Check your connection and folder permissions."))
-+        elif not value:
-+            status(t("No update available."))
-+        elif busy():
-+            status(t("Finish playing, searching or building first."))
-+        elif kind == "offer":
-+            if messagebox.askyesno(title, t("Install {version} and restart?", version=value["version"]), parent=app):
-+                run(value)
-+        elif kind == "ready":
-+            if not app.confirm_controls() or busy():
-+                return
-             try:
--                if now - os.path.getmtime(d) > age:
--                    out.append(d)
 +                start_swap(value)
 +            except (OSError, UpdateError):
 +                status(t("Update failed. Check your connection and folder permissions."))
@@ -1380,7 +1395,9 @@
 +        # attach() runs before the shell creates its footer.
 +        def restored():
 +            status(t("Previous version restored."))
-+            try:
+             try:
+-                if now - os.path.getmtime(d) > age:
+-                    out.append(d)
 +                (ROOT / WORK / "rolled-back").unlink()
              except OSError:
                  pass

@@ -243,6 +243,20 @@ class ControlsAndActivity(unittest.TestCase):
             self.assertIsNotNone(child.returncode)
             game.stop()
 
+    def test_lobby_stop_outlives_a_stuck_process(self):
+        game = object.__new__(online.LobbyGame)
+        game.proc = Mock()
+        game.proc.poll.return_value = None
+        game.proc.wait.side_effect = subprocess.TimeoutExpired("game", 5)
+        game.stop()
+        game.proc.kill.assert_called_once()
+
+    def test_missing_game_program_is_said(self):
+        game = object.__new__(online.LobbyGame)
+        game.s, game.exe = {}, None
+        with patch.object(online.subprocess, "Popen", side_effect=AssertionError), self.assertRaises(RuntimeError):
+            game.start_match({})
+
     def test_taskkill_failure_uses_process_handle(self):
         proc = Mock(pid=123)
         with patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, "taskkill")) as run:
@@ -390,6 +404,115 @@ class Compatibility(unittest.TestCase):
             tab.client.rematch.assert_called_once_with(ticket.match_id, True, False, False)
             driver.close()
             game.stop.assert_called_once()
+
+    def ended(self, code, *, connected=True, log="", ranked=True, stopped=False, last_line="", session="", result=False):
+        """The report of a match whose game ended without a result. last_line: written just before it ended.
+        session: why the game closed its session report ("": it was killed, the report is still open). result: the
+        report holds a finished match."""
+        with isolated() as root:
+            tab = Mock()
+            tab.app.settings = {}
+            tab.client.me = dict(name="Local", guest=True)
+            tab.call.side_effect = lambda fn, *args: fn(*args)
+            net = root / "net.log"
+
+            def running():
+                if session:
+                    data = dict(schema=t4game.RESULT_SCHEMA, match="abcd", reporting_finished=True, reason=session)
+                    if result:
+                        data.update(match_result_proven=True, winner=1, draw=False, score=[1, 3], hash_agreed=None)
+                    (root / "t4_result-abcd.json").write_text(json.dumps(data), encoding="utf-8")
+                if last_line:
+                    with net.open("a", encoding="ascii") as out:
+                        out.write(last_line)
+                return code is None
+            game = Mock(stopped_by_user=stopped, proc=Mock(returncode=code))
+            game.running.side_effect = running
+
+            def launch(env):
+                net.write_text(("[tekken4-net] connected (join, P2), peer x\n" if connected else "") + log,
+                               encoding="ascii")
+                return game
+            driver = MatchDriver(tab, launch, root)
+            ticket = MatchTicket("abcd", "join", 1, 13000, ("127.0.0.1", 14000), "lan", 12, 0, 2, ranked=ranked,
+                                 opponent=dict(name="Other", guest=True), build="b" * 16, key="f" * 32, seed=100)
+            driver.on_event({"t": "match_start", "ticket": ticket})
+            notes = driver.poll()
+            if not tab.client.report_result.called:
+                return [n["kind"] for n in notes if n["kind"] == "ask_result"]
+            driver.poll()
+            tab.client.report_result.assert_called_once()
+            report = tab.client.report_result.call_args.kwargs
+            if result:
+                return report["source"], report["winner"], report["score"]
+            self.assertEqual((report["winner"], report["score"], report["match_id"]), (None, None, "abcd"))
+            self.assertEqual(bool(report["desync"]), report["reason"] == "desync")
+            return report["source"], report["reason"]
+
+    def test_closed_game_is_a_quit_and_a_crash_is_a_crash(self):
+        # The server's rules need the difference: closing a ranked fight is a loss, a crash is not.
+        self.assertEqual(self.ended(0), ("quit", "quit"))
+        self.assertEqual(self.ended(1, stopped=True), ("quit", "quit"))
+        self.assertEqual(self.ended(0xC0000005), ("crash", "exit 3221225477"))
+        self.assertEqual(self.ended(None), [])
+
+    def test_lost_opponent_is_never_this_players_quit(self):
+        lost = "[tekken4-net] peer lost (peer_quit): the opponent left (its game was closed)\n"
+        self.assertEqual(self.ended(0, log=lost), ("disconnect", "peer_quit"))
+        self.assertEqual(self.ended(None, log=lost, session="peer_lost"), ("disconnect", "peer_quit"))
+        self.assertEqual(self.ended(0, last_line=lost), ("disconnect", "peer_quit"))
+
+    def test_closing_a_frozen_game_is_not_a_quit(self):
+        # The opponent's game crashed: this one stands still until the 20 s timeout, and its player closes it first.
+        line = "[  61.200] goodbye: the last packet from the opponent came %d ms ago\n"
+        self.assertEqual(self.ended(0, last_line=line % 8400, session="process_exit"), ("disconnect", "peer_silent"))
+        self.assertEqual(self.ended(0, last_line=line % 1300, session="process_exit"), ("disconnect", "peer_silent"))
+        self.assertEqual(self.ended(0, last_line=line % 14, session="process_exit"), ("quit", "quit"))
+        self.assertEqual(self.ended(0xC0000005, last_line=line % 8400), ("crash", "exit 3221225477"))
+
+    def test_a_session_that_was_over_is_not_a_quit(self):
+        # After a desync the fight goes on without a result. Ranked: said at once, the lobby plays the game again.
+        # Whoever closes it first must not lose. A casual game goes on until the players close it.
+        self.assertEqual(self.ended(None, session="desync"), ("manual", "desync"))
+        self.assertEqual(self.ended(None, session="desync", ranked=False), [])
+        self.assertEqual(self.ended(0, session="desync"), ("manual", "desync"))
+        self.assertEqual(self.ended(1, stopped=True, session="desync"), ("manual", "desync"))
+        self.assertEqual(self.ended(0, session="rematch_declined"), ("manual", "rematch_declined"))
+
+    def test_winner_who_closes_at_once_keeps_the_win(self):
+        self.assertEqual(self.ended(0, session="process_exit", result=True), ("game", 1, [1, 3]))
+
+    def test_goodbye_waits_for_the_last_inputs(self):
+        # The other game's goodbye is here, but this game still plays the inputs it has: they can decide the match.
+        lost = "[  90.100] peer lost (peer_quit): the opponent left (its game was closed)\n"
+        with isolated() as root:
+            tab, game = Mock(), Mock(stopped_by_user=False, proc=Mock(returncode=None))
+            tab.app.settings, tab.client.me = {}, dict(name="Local", guest=True)
+            tab.call.side_effect = lambda fn, *args: fn(*args)
+            game.running.return_value = True
+
+            def launch(env):
+                (root / "net.log").write_text("connected (join, P2), peer x\n" + lost, encoding="ascii")
+                return game
+            driver = MatchDriver(tab, launch, root)
+            driver.on_event({"t": "match_start", "ticket": MatchTicket(
+                "abcd", "join", 1, 13000, ("127.0.0.1", 14000), "lan", 12, 0, 2, ranked=True,
+                opponent=dict(name="Other", guest=True), build="b" * 16, key="f" * 32, seed=100)})
+            now = 1000.0
+            with patch("t4lobby.match_driver.time.monotonic", side_effect=lambda: now):
+                driver.poll()
+                now += 1
+                driver.poll()
+                tab.client.report_result.assert_not_called()
+                now += 3                                        # never longer than this
+                driver.poll()
+            self.assertEqual(tab.client.report_result.call_args.kwargs["source"], "disconnect")
+
+    def test_unconnected_and_casual_games_as_before(self):
+        fail = "[tekken4-net] cannot connect (build_mismatch): other build\n"
+        self.assertEqual(self.ended(0, connected=False), ("manual", "no_peer"))
+        self.assertEqual(self.ended(0, connected=False, log=fail), ("manual", "build_mismatch"))
+        self.assertEqual(self.ended(0, ranked=False), ["ask_result"])
 
 
 if __name__ == "__main__":

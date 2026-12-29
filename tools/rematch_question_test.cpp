@@ -311,8 +311,37 @@ namespace
     }
 }
 
+// The window is closed right after the deciding round: main() ends with std::quick_exit (patch 99o). The result must
+// still reach the file (tools/test_rematch_question.py reads it after this process has ended).
+void closeRightAfterTheEnd(const std::string &dir, bool decided)
+{
+    namespace r = tekken4_online_result;
+#ifdef _WIN32
+    _putenv_s("TEKKEN4_NET_RESULT", (dir + "/closed.json").c_str());
+    _putenv_s("TEKKEN4_NET_MATCH", "closed");
+#else
+    setenv("TEKKEN4_NET_RESULT", (dir + "/closed.json").c_str(), 1);
+    setenv("TEKKEN4_NET_MATCH", "closed", 1);
+#endif
+    r::configure(1);
+    r::started(0);
+    if (decided)
+    {
+        tekken4_match::MatchEnd end;
+        end.frame = 4000;
+        end.winner = 1;
+        end.score[0] = 1;
+        end.score[1] = 3;
+        end.consistent = true;
+        r::matchEnded(end, 30); // its state hash has not been compared yet
+    }
+    std::quick_exit(0);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 2)
+        closeRightAfterTheEnd(argv[1], std::string(argv[2]) == "decided");
     testBothYes();
     testDeclineAndTimeout();
     testLockAndHeldButtons();
