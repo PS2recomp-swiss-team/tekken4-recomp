@@ -21,8 +21,11 @@ set "TESTEXE="
 for /r "%SRC%\out\test" %%e in (ps2x_tests.exe) do if exist "%%e" set "TESTEXE=%%e"
 if not defined TESTEXE (echo ps2x_tests.exe not found & exit /b 1)
 pushd "%SRC%"
-rem These tests inspect VU1 memory immediately and destroy their fixtures after each case.
-rem Keep the game default separate. An explicit setting still allows threaded diagnostics.
+rem All cases share the main thread and each makes and destroys its own PS2Runtime. With the VU1 worker (the game's
+rem default) the first case that runs an EeScheduler makes that thread the worker's producer for good, and the worker
+rem keeps pointing at that case's destroyed runtime: later cases then fail or end the process with 0xC0000005. The game
+rem has one PS2Runtime per process and is not affected. For the threaded suite apply
+rem patches\debug\ps2x-tests-one-thread-per-case.patch to the tree first and set PS2X_VU1_ASYNC=1.
 if not defined PS2X_VU1_ASYNC set "PS2X_VU1_ASYNC=0"
 "%TESTEXE%"
 set "RC=%errorlevel%"
