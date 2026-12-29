@@ -1,4 +1,4 @@
-From: t5dr <t5dr@users.noreply.github.com>
+From: t5dr <t5dr@local>
 Subject: [PATCH 99za] ps2xRuntime: a click on the window's X is never lost
 
 raylib keeps the close request of the window only until the next PollInputEvents(). The run loop polls twice per

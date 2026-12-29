@@ -112,6 +112,10 @@ class LeaveTexts(unittest.TestCase):
         self.assertEqual(lines[poll + 1], "+            closeRequested();")
         self.assertEqual(sum(line.strip("+ ") == "if (closeRequested())" for line in lines if line.startswith("+")), 3)
         self.assertEqual(sum("WindowShouldClose()" in line for line in lines if line.startswith("+")), 1)
+        # a minimised window: raylib's poll waits until it is back, so WM_CLOSE brings it back first (patch 99zb)
+        added = [line[1:].strip() for line in patches[first + 1].read_text(encoding="utf-8").splitlines() if line.startswith("+")]
+        shown = added.index("if (msg == WM_CLOSE && IsIconic(hwnd))")
+        self.assertEqual(added[shown + 1], "ShowWindow(hwnd, SW_SHOWNOACTIVATE);")
         for later in patches[first + 1:]:
             for line in later.read_text(encoding="utf-8", errors="replace").splitlines():
                 if line.startswith("+"):

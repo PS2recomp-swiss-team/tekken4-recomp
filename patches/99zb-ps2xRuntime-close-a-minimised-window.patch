@@ -1,0 +1,23 @@
+From: t5dr <t5dr@local>
+Subject: [PATCH 99zb] ps2xRuntime: a minimised game closes from the taskbar
+
+raylib waits in its event poll while the window is minimised. "Close window" in the taskbar only set the close
+request there: the game ran on unseen, an online opponent heard nothing, and the request was lost when the window
+came back. Show the window again as part of WM_CLOSE, so the poll returns and the run loop ends the game.
+
+diff --git a/ps2xRuntime/src/lib/ps2_input_latency.cpp b/ps2xRuntime/src/lib/ps2_input_latency.cpp
+index 25c9afb..28a03f5 100644
+--- a/ps2xRuntime/src/lib/ps2_input_latency.cpp
++++ b/ps2xRuntime/src/lib/ps2_input_latency.cpp
+@@ -269,6 +269,11 @@ namespace
+                     openPress(static_cast<uint32_t>(wp), bit);
+             }
+         }
++        // Closed from the taskbar while minimised: raylib's poll does not return before the window is back, so the game
++        // ran on unseen. Bring the window back first, on this thread, the one that polls; then the run loop gets the
++        // close request.
++        if (msg == WM_CLOSE && IsIconic(hwnd))
++            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+         if (g_oldProc)
+             return CallWindowProcW(g_oldProc, hwnd, msg, wp, lp);
+         return DefWindowProcW(hwnd, msg, wp, lp);

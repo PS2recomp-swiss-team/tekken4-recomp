@@ -44,6 +44,8 @@ class PadBindingsPatch(unittest.TestCase):
             elif p.name == "99s-Keyboard-consumes-fullscreen-Enter.patch":
                 self.assertLessEqual(clash, {"ps2xRuntime/src/lib/ps2_input_latency.cpp",
                                              "ps2xRuntime/src/lib/ps2_pad.cpp"}, p.name)
+            elif p.name == "99zb-ps2xRuntime-close-a-minimised-window.patch":  # WM_CLOSE in the window procedure
+                self.assertLessEqual(clash, {"ps2xRuntime/src/lib/ps2_input_latency.cpp"}, p.name)
             elif p.name == "99t-Stable-pad-ports-and-worker-shutdown.patch":
                 self.assertLessEqual(clash, {"ps2xRuntime/src/lib/ps2_host_pad.cpp"}, p.name)
             else:
