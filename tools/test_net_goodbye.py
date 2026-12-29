@@ -38,7 +38,10 @@ class NetGoodbyeSource(unittest.TestCase):
         self.assertNotIn("std::exit(", text, name + ": a full exit would run static destructors")
 
     def test_goodbye_registered_for_quick_exit(self):
-        self.assertEqual(len(re.findall(r"std::at_quick_exit\(\[\]\s*\{\s*bye\(\);\s*\}\);", NET)), 1)
+        self.assertEqual(NET.count("std::at_quick_exit(closedByPlayer);"), 1)
+        # the guard first (nothing may hold the end of a closed game for ever), then the goodbye
+        body = re.search(r"\n        void closedByPlayer\(\)\n        \{(.*?)\n        \}\n", NET.replace("\r\n", "\n"), re.S).group(1)
+        self.assertLess(body.index("CreateThread(nullptr, 0, endGuard"), body.index("bye();"))
         # still registered with atexit for any path that ends through exit()
         self.assertEqual(len(re.findall(r"std::atexit\(\[\]\s*\{\s*bye\(\);\s*\}\);", NET)), 1)
 
@@ -66,6 +69,10 @@ class NetGoodbyeSource(unittest.TestCase):
         self.assertIn("std::atexit(atExit) != 0 || std::at_quick_exit(atExit) != 0", result)
         self.assertRegex(NET.replace("\r\n", "\n"),
                          r"std::atexit\(asyncLogExit\);\n\s*std::at_quick_exit\(asyncLogExit\);")
+        # How the process really ends: tools/test_net_end.py. These two calls can hold it for ever or for long.
+        code = re.sub(r"//[^\n]*", "", NET)
+        self.assertNotIn("PeekNamedPipe", code)
+        self.assertNotIn("FlushFileBuffers", code)
 
     def test_session_ends_after_the_last_received_input(self):
         # The goodbye arrives at once: a match the last received inputs decide must still be reported.

@@ -166,7 +166,7 @@ namespace t4net
     // end of an in-process pipe (4 MB, text mode like fopen "w"), a "t4net-log" thread copies it into `path`. An
     // fflush is a pipe write of a few microseconds; a stalled disk or a virus scanner holds only the writer thread
     // (the netsmooth-015 pairs saw single fflush calls of rb_frames.log block the game thread for 0.08-3 s). The pipe
-    // only blocks the caller once 4 MB are queued. At exit (atexit) the queued lines are written out (up to 2 s).
+    // only blocks the caller once 4 MB are queued. At exit the queued lines are written out (up to 2 s).
     // nullptr if the file or the pipe cannot be made (the caller falls back to fopen).
     FILE *openAsyncLog(const char *path);
 }

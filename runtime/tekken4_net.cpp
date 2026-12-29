@@ -1165,6 +1165,11 @@ namespace t4net
         va_end(ap);
     }
 
+    namespace
+    {
+        void closedByPlayer(); // the first exit step of a session (below)
+    }
+
     bool start(const Config &config)
     {
         State &s = S();
@@ -1341,7 +1346,7 @@ namespace t4net
         }
         std::atexit([] { bye(); });
         // The runner's normal end (window closed) is std::quick_exit since patch 99o, which skips atexit handlers.
-        std::at_quick_exit([] { bye(); });
+        std::at_quick_exit(closedByPlayer);
         return true;
     }
 
@@ -1758,6 +1763,7 @@ namespace t4net
         struct AsyncLog
         {
             HANDLE read = nullptr, file = INVALID_HANDLE_VALUE;
+            HANDLE drained = nullptr; // set by the writer when the end mark has come through
             FILE *stream = nullptr;
             std::thread writer;
         };
@@ -1768,22 +1774,37 @@ namespace t4net
             return *log;
         }
 
+        constexpr char kLogEnd = '\0'; // the end mark: never part of the text, never written to the file
+
         void asyncLogExit()
         {
             AsyncLog &a = asyncLog();
             if (!a.stream)
                 return;
+            // Send an end mark behind the last line and wait (bounded) until the writer has seen it. Not
+            // PeekNamedPipe: it waits for the writer's pending ReadFile on the same handle, and with an empty pipe
+            // that never returns (a closed game stayed alive without a window). Not FlushFileBuffers: Windows writes
+            // the file after the process has ended too, and on a busy disk the call can take many seconds.
+            ResetEvent(a.drained);
+            std::fputc(kLogEnd, a.stream);
             std::fflush(a.stream);
-            // wait (bounded) until the writer has taken everything out of the pipe and written it
-            for (int i = 0; i < 200; ++i)
-            {
-                DWORD avail = 0;
-                if (!PeekNamedPipe(a.read, nullptr, 0, nullptr, &avail, nullptr) || avail == 0)
-                    break;
-                Sleep(10);
-            }
-            Sleep(20); // the last ReadFile's WriteFile
-            FlushFileBuffers(a.file);
+            WaitForSingleObject(a.drained, 2000);
+        }
+
+        // The end of a session's process must not hang: its window is gone, and the launcher reports the result only
+        // after the process has ended. The exit steps need about 5 s at worst (result 3 s, log 2 s).
+        DWORD WINAPI endGuard(void *)
+        {
+            Sleep(10000);
+            TerminateProcess(GetCurrentProcess(), 0);
+            return 0;
+        }
+
+        void closedByPlayer()
+        {
+            if (const HANDLE guard = CreateThread(nullptr, 0, endGuard, nullptr, 0, nullptr))
+                CloseHandle(guard);
+            bye();
         }
     }
 
@@ -1797,8 +1818,11 @@ namespace t4net
         if (file == INVALID_HANDLE_VALUE)
             return nullptr;
         HANDLE rd = nullptr, wr = nullptr;
-        if (!CreatePipe(&rd, &wr, nullptr, 4u << 20))
+        const HANDLE drained = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!drained || !CreatePipe(&rd, &wr, nullptr, 4u << 20))
         {
+            if (drained)
+                CloseHandle(drained);
             CloseHandle(file);
             return nullptr;
         }
@@ -1811,14 +1835,16 @@ namespace t4net
             else
                 CloseHandle(wr);
             CloseHandle(rd);
+            CloseHandle(drained);
             CloseHandle(file);
             return nullptr;
         }
         std::setvbuf(stream, nullptr, _IOFBF, 1u << 16);
         a.read = rd;
         a.file = file;
+        a.drained = drained;
         a.stream = stream;
-        a.writer = std::thread([rd, file]() {
+        a.writer = std::thread([rd, file, drained]() {
             SetThreadDescription(GetCurrentThread(), L"t4net-log");
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             std::vector<char> buf(1u << 16);
@@ -1828,7 +1854,15 @@ namespace t4net
                 if (!ReadFile(rd, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr) || got == 0)
                     break; // the write end is gone (process ending)
                 DWORD done = 0;
-                WriteFile(file, buf.data(), got, &done, nullptr);
+                const char *const mark = static_cast<const char *>(std::memchr(buf.data(), kLogEnd, got));
+                const DWORD head = mark ? static_cast<DWORD>(mark - buf.data()) : got;
+                if (head)
+                    WriteFile(file, buf.data(), head, &done, nullptr);
+                if (!mark)
+                    continue;
+                if (head + 1u < got) // another thread still wrote a line behind the mark
+                    WriteFile(file, mark + 1, got - head - 1u, &done, nullptr);
+                SetEvent(drained);
             }
         });
         a.writer.detach();

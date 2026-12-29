@@ -73,6 +73,8 @@ The lobby's `data/fighters.json` (`"fighter_ids": "game"`, `"stage_ids": "game"`
    arrived are played, so a match they decide still counts. Closing the window ends an open report with `process_exit`;
    a match decided by then is written with `hash_agreed` null. `net.log` then says how old the opponent's last packet
    was (`goodbye: the last packet from the opponent came N ms ago`).
+   These steps are bounded (log 2 s, result 3 s), and a guard ends the process 10 s after the window was closed
+   whatever happens: the launcher reports only when the process is gone (`tools/test_net_end.py`).
 
 What the launcher reports when a ranked game ends without a result (`online/t4lobby/match_driver.py`): `quit` when the
 player closed it (a loss), `crash` for any other exit code (does not count), `disconnect` when the opponent was gone
