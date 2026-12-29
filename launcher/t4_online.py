@@ -132,6 +132,19 @@ class LobbyGame(core.GameRun):
             self.proc.kill()
             self.proc.wait(timeout=5)
 
+    @staticmethod
+    def fresh_cards():
+        """Online matches use the memory cards save/mc0 and mc1 (offline play keeps its own beside the game program).
+        Both PCs must start with empty ones; a card that holds something is moved aside, never deleted."""
+        for name in ("mc0", "mc1"):
+            card = os.path.join(core.SAVE_DIR, name)
+            if os.path.isdir(card) and os.listdir(card):
+                stem = aside = card + time.strftime("-%Y%m%d-%H%M%S")
+                number = 2
+                while os.path.exists(aside):
+                    aside, number = "%s-%d" % (stem, number), number + 1
+                os.replace(card, aside)
+
     def start_match(self, match):
         env = core.game_env(self.s, self.exe)
         if not core.IS_RELEASE:
@@ -140,7 +153,13 @@ class LobbyGame(core.GameRun):
                        TEKKEN4_RB_AUDIO_TIMELINE="0", TEKKEN4_NET_REFRESH_RC="0",
                        TEKKEN4_NET_TIMESYNC="1", TEKKEN4_NET_MAXPRED="8", TEKKEN4_NET_EARLY="1",
                        TEKKEN4_NET_LAZY="1", TEKKEN4_NET_LOCALPAD="1")
+        # The sound driver's answers are part of the game state both PCs compare: it always runs online.
+        # With Sound off only this PC's speakers stay silent.
+        env["TEKKEN4_SOUND"] = "1"
+        if not self.s.get("sound"):
+            env["TEKKEN4_AUDIO_MUTE"] = "1"
         env.update(match)
+        self.fresh_cards()
         os.makedirs(core.LAUNCHER_LOG_DIR, exist_ok=True)
         self.started = time.time()
         flags = core.NO_WINDOW

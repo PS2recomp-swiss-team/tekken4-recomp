@@ -62,8 +62,12 @@ compiler version and three game file digests. Never add UI files to
 `tools/t4_buildid.py`. The lobby uses the shared T4 server entry. Optional
 account and matchmaking controls depend on the server greeting.
 
-Each accepted match gets its own punched ticket, working directory under the
-installation's save path and match-specific result file. The generated
+Each accepted match gets its own punched ticket and result file in the
+installation's save folder, where the game writes its logs. The online memory
+cards there (`save/mc0`, `save/mc1`) start empty: one that holds something is
+moved aside. Offline play uses the cards beside the game program. The game's
+sound always runs online because both PCs compare its state. Turning Sound off
+only silences this PC. The generated
 `match_driver.py` gives the game the ticket through `t4game.game_env`,
 monitors its logs and reports the verified result for that match. A rematch or
 another game of a set starts a new process. No player enters a match key.
