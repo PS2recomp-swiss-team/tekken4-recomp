@@ -197,6 +197,42 @@ class Sessions(unittest.TestCase):
             self.assertIsNone(online.shared_login("other", entries))
 
 
+class StartMatch(unittest.TestCase):
+    def start(self, root, **settings):
+        game = object.__new__(online.LobbyGame)
+        game.s, game.exe = settings, str(root / "ps2EntryRunner.exe")
+        with patch.multiple(online.core, SAVE_DIR=str(root / "save"), LAUNCHER_LOG_DIR=str(root / "logs"),
+                            LAST_RUN_LOG=str(root / "logs/last_run.log"), GAME_ELF="elf"), \
+                patch.object(online.core, "exe_knows", return_value=False), \
+                patch.object(online.subprocess, "Popen") as popen:
+            game.start_match({"TEKKEN4_NET": "join:127.0.0.1:14000"})
+        return popen.call_args.kwargs["env"]
+
+    def test_sound_always_runs_online(self):
+        # Both PCs compare the sound driver's answers: Sound off must not change the game state.
+        with isolated() as root, patch.dict(os.environ):
+            os.environ.pop("TEKKEN4_AUDIO_MUTE", None)
+            (root / "save").mkdir()
+            silent, loud = self.start(root, sound=False), self.start(root, sound=True)
+            self.assertEqual((silent["TEKKEN4_SOUND"], silent["TEKKEN4_AUDIO_MUTE"]), ("1", "1"))
+            self.assertEqual(loud["TEKKEN4_SOUND"], "1")
+            self.assertNotIn("TEKKEN4_AUDIO_MUTE", loud)
+            self.assertEqual(silent["TEKKEN4_NET"], "join:127.0.0.1:14000")
+
+    def test_online_memory_card_starts_empty(self):
+        with isolated() as root:
+            card = root / "save/mc0/BASLUS-20328"
+            card.mkdir(parents=True)
+            (card / "data").write_bytes(b"saved")
+            (root / "save/mc1").mkdir()
+            self.start(root, sound=True)
+            self.start(root, sound=True)
+            self.assertFalse((root / "save/mc0").exists() and os.listdir(root / "save/mc0"))
+            kept = [p for p in (root / "save").glob("mc0-*") if (p / "BASLUS-20328/data").read_bytes() == b"saved"]
+            self.assertEqual(len(kept), 1)
+            self.assertTrue((root / "save/mc1").is_dir())       # an empty one stays where it is
+
+
 class ControlsAndActivity(unittest.TestCase):
     def test_lobby_stop_waits_for_process(self):
         game = object.__new__(online.LobbyGame)

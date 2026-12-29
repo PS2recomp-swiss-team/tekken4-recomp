@@ -281,7 +281,7 @@ def child(args):
         proc = t4_online.LobbyGame(app.settings)
         Path(core.SAVE_DIR).mkdir(exist_ok=True)
         if args.real:
-            env.update(TEKKEN4_SOUND="0", TEKKEN4_NET_BIND=LOOP, TEKKEN4_AUDIO_MUTE="1", TEKKEN4_MOVIE_GAIN="0", TEKKEN4_UNLOCK_ALL="1", TEKKEN4_AA="off",
+            env.update(TEKKEN4_SOUND="1", TEKKEN4_NET_BIND=LOOP, TEKKEN4_AUDIO_MUTE="1", TEKKEN4_MOVIE_GAIN="0", TEKKEN4_UNLOCK_ALL="1", TEKKEN4_AA="off",
                        TEKKEN4_INTERNAL_RES="native", TEKKEN4_PROGRESSIVE="1",
                        PS2X_NO_MESSAGE_BOX="1", TEKKEN4_NET_LOCALPAD="0",
                        TEKKEN4_RB_INPUT="500:Start,800:Start,1100:Down,1140:Down,1180:Cross,1500:Cross,1700:Cross",

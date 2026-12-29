@@ -677,7 +677,7 @@
  
  def processes_under(dirs, exclude=()):
      """[(pid, exe path)] of the processes whose program lies in one of dirs (Windows; else [])."""
-@@ -901,728 +388,359 @@
+@@ -901,728 +388,397 @@
      return False
  
  
@@ -686,8 +686,7 @@
 -    if getattr(app, "build", None):
 -        return "A build is running. Update when it is finished."
 -    game = getattr(app, "game", None)
-+def standalone(root=ROOT):
-     try:
+-    try:
 -        if game is not None and game.running():
 -            return "The game is running. Close it first, then update."
 -    except Exception:          # noqa: BLE001 -- a half-started game counts as running
@@ -722,6 +721,8 @@
 -    end = time.time() + timeout
 -    delay = 0.1
 -    while True:
++def standalone(root=ROOT):
++    try:
 +        info = json.loads((Path(root) / "release.json").read_text("utf-8"))
 +        return info.get("package") == "standalone" and version_key(info.get("version")) is not None
 +    except (OSError, ValueError, AttributeError):
@@ -833,7 +834,10 @@
 +            shutil.copy2(dst, old / name)
 +        entries.append([name, dst.exists()])
 +    tmp = work / "journal.tmp"
-+    tmp.write_text(json.dumps(entries), encoding="utf-8")
++    with open(tmp, "w", encoding="utf-8") as stream:
++        json.dump(entries, stream)
++        stream.flush()
++        os.fsync(stream.fileno())       # on the disk before the first move: a power cut must not leave it empty
 +    tmp.replace(work / "plan.json")
 +    return entries
 +
@@ -849,12 +853,13 @@
 +
 +
 +def recover(root):
-+    """Idempotent, including an interruption during rollback itself."""
++    """Idempotent, including an interruption during rollback itself. True when the previous version was put back."""
 +    work = root / WORK
 +    plan = work / "plan.json"
 +    if not plan.exists():
-+        return
-+    if not (work / "started").exists():
++        return False
++    undo = not (work / "started").exists()
++    if undo:
 +        for name, existed in reversed(json.loads(plan.read_text("utf-8"))):
 +            if _member_problem("top/" + name, "top") or name.lower().startswith("launcher/settings.json"):
 +                raise UpdateError("Invalid journal entry.")
@@ -864,6 +869,7 @@
 +            if old.exists():
 +                os.replace(old, dst)
 +    plan.unlink()
++    return undo
 +
 +
 +def _key(root):
@@ -949,6 +955,42 @@
 +                            cwd=root, env=env, close_fds=True)
 +
 +
++UNPACK_AGAIN = ("The last update was interrupted and cannot be undone automatically.\n\nUnpack the newest Tekken 4 "
++                "Online zip over this folder. Your game, saves and settings stay.")
++FOLDER_IN_USE = ("The last update was interrupted. The previous version cannot be put back yet because another program "
++                 "is using this folder.\n\nClose programs that use it, such as File Explorer or a virus scan, then "
++                 "start Tekken 4 Online again.")
++
++
++def _message(text):
++    """The worker has no window: without this a failure would look as if nothing had happened."""
++    if IS_WIN:
++        import ctypes
++        ctypes.windll.user32.MessageBoxW(None, text, "Tekken 4 Online", 0x30)
++
++
++def finish_recovery(root):
++    """Undo an interrupted update and start the launcher, or say what the player can do."""
++    work = root / WORK
++    try:
+         try:
+-            os.rename(src, dst)
++            undone = recover(root)
++        except (ValueError, TypeError, UpdateError):        # a damaged journal
++            if not complete(root, local_version(root)):
++                return _message(UNPACK_AGAIN)
++            os.replace(work / "plan.json", work / "plan.bad")
++            undone = False
++        if undone:
++            (work / "rolled-back").touch()
++    except OSError:
++        return _message(FOLDER_IN_USE)
++    try:
++        _launch(root)
++    except OSError:
++        _message(UNPACK_AGAIN)
++
++
 +def _worker():
 +    # This copy lives at <root>/.t4-update/updater.py. No imports from the moving install.
 +    root = ROOT
@@ -957,89 +999,6 @@
 +        return
 +    if sys.argv[1] == "--recover":
 +        if not (work / "plan.json").exists():
-+            return
-+    elif sys.argv[1] != "--apply" or not wait_for_exit(int(sys.argv[3]), 60):
-+        return
-+    if processes_under([root], exclude=(os.getpid(),)):
-+        _raise_window(_key(root))
-+        return
-+    if sys.argv[1] == "--apply":
-         try:
--            os.rename(src, dst)
-+            swap(root, sys.argv[2])
-+            process = _launch(root, True)
-+            deadline = time.monotonic() + 120
-+            while process.poll() is None and not (work / "started").exists():
-+                if time.monotonic() > deadline:
-+                    return  # Never roll back under a live process. Retry at the next start.
-+                time.sleep(.2)
-+            if (work / "started").exists():
-+                recover(root)
-+                return
-+        except (OSError, ValueError, UpdateError):
-+            pass
-+    recover(root)
-+    (work / "rolled-back").touch()
-+    _launch(root)
-+
-+
-+
-+def attach(app, parent, t, busy=lambda: False):
-+    """The settings panel owns this widget. All UI and launch decisions stay on Tk's thread."""
-+    from tkinter import messagebox, ttk
-+    frame = ttk.Frame(parent)
-+    if not enabled():
-+        if os.environ.get("RECOMPLAUNCHER") == "1":
-+            text = t("RecompLauncher handles updates.")
-+        elif (ROOT / "release.json").exists():
-+            text = t("OpenRecomp-FGC handles updates.")
-+        else:
-+            text = t("Updates require a standalone release.")
-+        ttk.Label(frame, text=text, wraplength=400).pack(anchor="w")
-+        return frame
-+
-+    def status(text):
-+        app.set_status(text)
-+    events = queue.Queue()
-+    cancel = threading.Event()
-+    title = t("Check for updates")
-+
-+    def run(action):
-+        cancel.clear()
-+        button.configure(state="disabled")
-+        status(t("Checking…") if action is None else t("Downloading and checking…"))
-+        if action:
-+            stop.pack(side="left", padx=4)
-+        def job():
-+            try:
-+                if action is None:
-+                    events.put(("offer", check_latest()))
-+                else:
-+                    def progress(n, total):
-+                        if total:
-+                            events.put(("progress", n * 100 // total))
-+                    events.put(("ready", prepare_update(action, progress=progress, cancel=cancel)))
-+            except Cancelled:
-+                events.put(("cancel", None))
-+            except Exception:
-+                events.put(("error", None))
-+        threading.Thread(target=job, daemon=True).start()
-+        frame.after(100, poll)
-+
-+    def poll():
-+        while True:
-+            try:
-+                kind, value = events.get_nowait()
-+            except queue.Empty:
-+                frame.after(100, poll)
-+                return
-+            if kind != "progress":
-+                break
-+            status(t("Downloading and checking…") + f" {value}%")
-+        stop.pack_forget()
-+        button.configure(state="normal")
-+        status("")
-+        if cancel.is_set():
              return
 -        except (FileExistsError, FileNotFoundError):
 -            raise
@@ -1080,18 +1039,56 @@
 -    for n in reversed(list(new_items)):
 -        src = os.path.join(install, n)
 -        if os.path.lexists(src):
-+        if kind == "error":
-+            status(t("Update failed. Check your connection and folder permissions."))
-+        elif not value:
-+            status(t("No update available."))
-+        elif busy():
-+            status(t("Finish playing, searching or building first."))
-+        elif kind == "offer":
-+            if messagebox.askyesno(title, t("Install {version} and restart?", version=value["version"]), parent=app):
-+                run(value)
-+        elif kind == "ready":
-+            if not app.confirm_controls() or busy():
++    elif sys.argv[1] != "--apply" or not wait_for_exit(int(sys.argv[3]), 60):
++        return
++    if processes_under([root], exclude=(os.getpid(),)):
++        _raise_window(_key(root))
++        return
++    if sys.argv[1] == "--apply":
++        try:
++            swap(root, sys.argv[2])
++            process = _launch(root, True)
++            deadline = time.monotonic() + 120
++            while process.poll() is None and not (work / "started").exists():
++                if time.monotonic() > deadline:
++                    return  # Never roll back under a live process. Retry at the next start.
++                time.sleep(.2)
++            if (work / "started").exists():
++                recover(root)
 +                return
++        except (OSError, ValueError, UpdateError):
++            pass
++    finish_recovery(root)
++
++
++
++def attach(app, parent, t, busy=lambda: False):
++    """The settings panel owns this widget. All UI and launch decisions stay on Tk's thread."""
++    from tkinter import messagebox, ttk
++    frame = ttk.Frame(parent)
++    if not enabled():
++        if os.environ.get("RECOMPLAUNCHER") == "1":
++            text = t("RecompLauncher handles updates.")
++        elif (ROOT / "release.json").exists():
++            text = t("OpenRecomp-FGC handles updates.")
++        else:
++            text = t("Updates require a standalone release.")
++        ttk.Label(frame, text=text, wraplength=400).pack(anchor="w")
++        return frame
++
++    def status(text):
++        app.set_status(text)
++    events = queue.Queue()
++    cancel = threading.Event()
++    title = t("Check for updates")
++
++    def run(action):
++        cancel.clear()
++        button.configure(state="disabled")
++        status(t("Checking…") if action is None else t("Downloading and checking…"))
++        if action:
++            stop.pack(side="left", padx=4)
++        def job():
              try:
 -                move(src, os.path.join(new_dir, n))
 -                log(f"undo: {n} back to the staging folder")
@@ -1209,10 +1206,31 @@
 -            return 3
 -        dirs = [install] + ([plan["out_dir"]] if plan.get("out_dir") else [])
 -        end = time.time() + 30
--        while True:
++                if action is None:
++                    events.put(("offer", check_latest()))
++                else:
++                    def progress(n, total):
++                        if total:
++                            events.put(("progress", n * 100 // total))
++                    events.put(("ready", prepare_update(action, progress=progress, cancel=cancel)))
++            except Cancelled:
++                events.put(("cancel", None))
++            except Exception:
++                events.put(("error", None))
++        threading.Thread(target=job, daemon=True).start()
++        frame.after(100, poll)
++
++    def poll():
+         while True:
 -            busy = list_processes(dirs, exclude={os.getpid()})
 -            if not busy or time.time() >= end:
--                break
++            try:
++                kind, value = events.get_nowait()
++            except queue.Empty:
++                frame.after(100, poll)
++                return
++            if kind != "progress":
+                 break
 -            time.sleep(1)
 -        if busy:
 -            names = ", ".join(sorted({os.path.basename(p) for _, p in busy}))
@@ -1328,6 +1346,27 @@
 -    out = []
 -    for d in stage_roots(root):
 -        if os.path.isdir(d) and not os.path.exists(os.path.join(d, "result.json")):
++            status(t("Downloading and checking…") + f" {value}%")
++        stop.pack_forget()
++        button.configure(state="normal")
++        status("")
++        if cancel.is_set():
++            return
++        if kind == "error":
++            status(t("Update failed. Check your connection and folder permissions."))
++        elif not value:
++            status(t("No update available."))
++        elif busy():
++            status(t("Finish playing, searching or building first."))
++        elif kind == "offer":
++            if messagebox.askyesno(title, t("Install {version} and restart?", version=value["version"]), parent=app):
++                run(value)
++        elif kind == "ready":
++            if not app.confirm_controls() or busy():
++                return
+             try:
+-                if now - os.path.getmtime(d) > age:
+-                    out.append(d)
 +                start_swap(value)
 +            except (OSError, UpdateError):
 +                status(t("Update failed. Check your connection and folder permissions."))
@@ -1341,9 +1380,7 @@
 +        # attach() runs before the shell creates its footer.
 +        def restored():
 +            status(t("Previous version restored."))
-             try:
--                if now - os.path.getmtime(d) > age:
--                    out.append(d)
++            try:
 +                (ROOT / WORK / "rolled-back").unlink()
              except OSError:
                  pass
