@@ -59,7 +59,7 @@ REVIEWED_CLIENT = {
         "158336d95a76ee2c5ff601a605991d00d8fbc8f322e0bdc27179ad69af037215",
         ('unreviewed server URL',)),
     "launcher/t4_online.py": (
-        "d84cb465a345b8cfc3d8f9294a4b3b611269b81cfdfbc7978f9fbf1f254d8871",
+        "097a09715b13fa6ab7933ca51afa6a6bf16093b7c606ed8f0fa8867dcd661c24",
         ('server hostname assignment',)),
     "online/servers.json": (
         "60426d82c157e053f67af725b4e3f8f667c278a041937a73ce8582c11874f90b",
