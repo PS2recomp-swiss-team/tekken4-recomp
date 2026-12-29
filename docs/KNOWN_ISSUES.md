@@ -18,8 +18,7 @@ Both players must update and rebuild. Two-PC internet play still needs testing.
 * **Both players should use the same launcher.** The Tekken 4 launcher's direct play together with OpenRecomp-FGC's
   Direct IP page has not been tested.
 * **A stopped game is noticed late.** When a game window is closed normally, the other game notices at once; when a
-  game is ended with Stop session, killed or crashes, after about 20 seconds. A click on the window's X is
-  sometimes not taken: click it again.
+  game is ended with Stop session, killed or crashes, after about 20 seconds.
 * **Online still pays the boot cost.** Every online match or new opponent starts both games again (about 20
   seconds). The rematch question in the game is off by default and not tested between two PCs.
 * Online games use an empty memory card in their own log folder, not your offline save. Sound is always on online.

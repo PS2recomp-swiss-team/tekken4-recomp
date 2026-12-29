@@ -60,9 +60,8 @@ PORT_HELP = ("UDP port, 7400 unless you both choose another one; it must be the 
              "Radmin VPN) nothing needs forwarding. If your internet line has no public IPv4 address of its own "
              "(DS-Lite or CGNAT), forwarding cannot work: use a VPN. Windows Firewall asks twice (first for Python, "
              "which runs the check, then for the game): allow both.")
-LEAVE_NOTE = ("Sound is always on online. To leave, close the game window (if it stays open, click its X again): "
-              "the other game notices at once. 'Stop session' ends the game at once; the other game then notices "
-              "after about 20 seconds.")
+LEAVE_NOTE = ("Sound is always on online. To leave, close the game window: the other game notices at once. "
+              "'Stop session' ends the game at once; the other game then notices after about 20 seconds.")
 # Status line of the Online tab: one plain text per state of core.online_state() (and the window's own states).
 # {port} and {secs} are filled in; colour names are keys of COL.
 ONLINE_TEXT = {

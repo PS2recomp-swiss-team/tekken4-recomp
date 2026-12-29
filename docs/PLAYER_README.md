@@ -37,7 +37,7 @@ Use the same port (UDP 7400 by default) and the same **Start at VS character sel
 The host forwards the port or both players use a shared VPN. Only share your address
 with your opponent. There is no password. Start on both PCs at about the same time.
 
-To leave, close the window. If it stays open, click its X again. On normal exit the other game notices at once.
+To leave, close the window: the other game notices at once.
 After **Stop session** or a crash, the other player may wait about 20 seconds.
 
 ## Updates

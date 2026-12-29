@@ -21,4 +21,5 @@ The build runs locally and can take several minutes. No BIOS or game files are i
 
 Both players must update and rebuild before playing online.
 In this launcher, closing the game during a **Ranked** fight counts as a loss, as in T5DR Online. A crash does not.
+One click on the X now closes the game window. Before, the game sometimes ignored it.
 The other game now notices a closed window at once. Before, it stood still for 20 seconds.

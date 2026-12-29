@@ -16,7 +16,7 @@
     "tools/lobby_changes/launcher.release_sig.py.diff": "75739cd517243543ba5c771870364b91161959971718707c980fa0db1f2ee55f",
     "tools/lobby_changes/launcher.stub.t4_stub.c.diff": "96c60835d77d004093d04f95f767b3074b0c98f407b663aded4ff2f5033a520e",
     "tools/lobby_changes/launcher.stub.t4_stub.manifest.diff": "892ba6afd4e6ccd8780e53331192e38dc5df37447c9784f537aea6047a070bf8",
-    "tools/lobby_changes/launcher.t4_launcher.pyw.diff": "e9aeb576d0b3bd15f547df5695b8b39ba22b605f1b6e9ccc07f153aff20a577a",
+    "tools/lobby_changes/launcher.t4_launcher.pyw.diff": "07bae0bade10d23fa48f6fddce8415d680ed9473d33259288c095d92133e58a6",
     "tools/lobby_changes/launcher.updater.py.diff": "b41e6b4613fd8341b50cca4ef0c3dc65dd9f7ad3a15074709201a99a24f84d09",
     "tools/lobby_changes/match_driver.py.in": "c735c02edaf5fd74a1bf35c973df0e4d814bae705421208ca177fbd588948f5d",
     "tools/lobby_changes/notify.py.diff": "6aeb87b76465af2c0fb1f87e847db5eca371e8e13644c2d84a717e47828909ac",
@@ -137,7 +137,7 @@
       "source_sha256": "2fb579b4fc812258903551666b577d5111f76f03294f733bde828cb85a052006"
     },
     "t4_launcher.pyw": {
-      "sha256": "158336d95a76ee2c5ff601a605991d00d8fbc8f322e0bdc27179ad69af037215",
+      "sha256": "4f80eecb4ecb7e52b23a5f16c17e5f49370cca090482af720d4003a9c275bcec",
       "source": "launcher/t5dr_launcher.pyw",
       "source_sha256": "a8bc392e1f50b1af65b02678565547c67e2ed4db7fa14a64f0c593b601b60eca"
     },

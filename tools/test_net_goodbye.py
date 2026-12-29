@@ -101,12 +101,25 @@ class LeaveTexts(unittest.TestCase):
                 self.assertEqual("the other game notices at once" in text, wired, rel)
                 self.assertIn("about 20 seconds", text, rel)        # Stop session / kill / crash: the timeout
 
-    def test_a_dropped_close_click_is_named(self):
-        # direct_pair_check: a WM_CLOSE is sometimes not taken (up to 5 in one run on 0.1.6-beta); players click again
+    def test_one_click_on_the_x_is_enough(self):
+        # 0.1.6-beta lost clicks (up to 5 in one run of direct_pair_check): raylib clears the window's close request at
+        # the next PollInputEvents(), and only the second poll of a frame was followed by a question. Patch 99za asks
+        # after every poll. A later patch that polls or asks again must keep it that way.
+        patches = sorted((ROOT / "patches").glob("*.patch"))
+        first = [p.name for p in patches].index("99za-ps2xRuntime-window-close-request-kept.patch")
+        lines = patches[first].read_text(encoding="utf-8").splitlines()
+        poll = lines.index("             PollInputEvents();")
+        self.assertEqual(lines[poll + 1], "+            closeRequested();")
+        self.assertEqual(sum(line.strip("+ ") == "if (closeRequested())" for line in lines if line.startswith("+")), 3)
+        self.assertEqual(sum("WindowShouldClose()" in line for line in lines if line.startswith("+")), 1)
+        for later in patches[first + 1:]:
+            for line in later.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("+"):
+                    self.assertNotRegex(line, r"PollInputEvents\(\)|WindowShouldClose\(\)|EndDrawing\(\)", later.name)
         for rel in self.TEXTS:
             text = re.sub(r"\s+", " ", (ROOT / rel).read_text(encoding="utf-8-sig")).replace('" "', "")
             with self.subTest(rel):
-                self.assertRegex(text, r"click (its|it) (X )?again", rel)
+                self.assertNotRegex(text, r"click (its|it) (X )?again", rel)
 
 
 if __name__ == "__main__":

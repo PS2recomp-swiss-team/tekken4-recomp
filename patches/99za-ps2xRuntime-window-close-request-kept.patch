@@ -1,0 +1,65 @@
+From: t5dr <t5dr@users.noreply.github.com>
+Subject: [PATCH 99za] ps2xRuntime: a click on the window's X is never lost
+
+raylib keeps the close request of the window only until the next PollInputEvents(). The run loop polls twice per
+picture (before the draw since the input latency work, and in EndDrawing), and asked only after the second one: a
+click that arrived while the picture was fetched did nothing. The game ran on and the player had to click again,
+more often on a slow or busy PC. Ask after every poll and keep the answer.
+
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index ec70db4..9542fd0 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -2755,7 +2755,16 @@ void PS2Runtime::run()
+     }
+     ps2_input_latency::attachWindow(GetWindowHandle());
+ 
+-    auto presentHostFrame = [this, &frameTex]()
++    // raylib hands out a click on the window's X only until the next PollInputEvents(), and a frame polls twice (before
++    // the draw and in EndDrawing). Ask after every poll and keep the answer, or the click is lost and the game runs on.
++    bool windowClosed = false;
++    const auto closeRequested = [&windowClosed]()
++    {
++        windowClosed = windowClosed || WindowShouldClose();
++        return windowClosed;
++    };
++
++    auto presentHostFrame = [this, &frameTex, &closeRequested]()
+     {
+         // Tekken 4 port (PC graphics options, docs/GRAPHICS.md): TEKKEN4_FULLSCREEN=1 (or borderless) starts in
+         // borderless fullscreen on the window's monitor, =exclusive in exclusive fullscreen at the monitor's
+@@ -2848,6 +2857,7 @@ void PS2Runtime::run()
+         if (!ps2_input_latency::legacy())
+         {
+             PollInputEvents();
++            closeRequested();
+             padBackend().publishHostPads();
+         }
+ 
+@@ -3036,7 +3046,7 @@ void PS2Runtime::run()
+                 ps2_input_latency::waitMessage(1);
+                 PollInputEvents();
+                 padBackend().publishHostPads();
+-                if (WindowShouldClose())
++                if (closeRequested())
+                 {
+                     RUNTIME_LOG("[run] window close requested, breaking out of loop");
+                     requestStop();
+@@ -3085,7 +3095,7 @@ void PS2Runtime::run()
+                 ps2_input_latency::waitMessage(1);
+                 PollInputEvents();
+                 padBackend().publishHostPads();
+-                if (WindowShouldClose())
++                if (closeRequested())
+                 {
+                     RUNTIME_LOG("[run] window close requested, breaking out of loop");
+                     requestStop();
+@@ -3116,7 +3126,7 @@ void PS2Runtime::run()
+             }
+         }
+ 
+-        if (WindowShouldClose())
++        if (closeRequested())
+         {
+             RUNTIME_LOG("[run] window close requested, breaking out of loop");
+             requestStop();
