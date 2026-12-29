@@ -200,6 +200,62 @@ class Tests(unittest.TestCase):
                 break
         self.assertGreater(count, 10)
 
+    def interrupted(self):
+        """An update stopped after its first moves."""
+        write(self.work / "new", payload(NEW))
+        with patch.object(u, "complete", side_effect=[True, KeyboardInterrupt]), self.assertRaises(KeyboardInterrupt):
+            u.swap(self.root, NEW)
+        self.assertEqual(u.local_version(self.root), NEW)
+
+    def finish(self):
+        with patch.object(u, "_launch") as launch, patch.object(u, "_message") as message:
+            u.finish_recovery(self.root)
+        return launch.call_count, [call.args[0] for call in message.call_args_list]
+
+    def test_recovery_restores_and_starts(self):
+        self.interrupted()
+        self.assertEqual(self.finish(), (1, []))
+        self.assertEqual(u.local_version(self.root), OLD)
+        self.assertTrue((self.work / "rolled-back").exists())
+
+    def test_late_confirmation_is_not_called_a_rollback(self):
+        self.interrupted()
+        (self.work / "started").touch()
+        self.assertEqual(self.finish(), (1, []))
+        self.assertEqual(u.local_version(self.root), NEW)
+        self.assertFalse((self.work / "rolled-back").exists())
+
+    def test_damaged_journal_does_not_block_the_launcher(self):
+        for text in ("", "null", "[1]", "{"):
+            with self.subTest(text=text):
+                self.work.mkdir(exist_ok=True)
+                (self.work / "plan.json").write_text(text)
+                self.assertEqual(self.finish(), (1, []))
+                self.assertFalse((self.work / "plan.json").exists())
+                self.assertFalse((self.work / "rolled-back").exists())
+        (self.work / "plan.json").write_text("")
+        (self.root / "launcher/updater.py").unlink()
+        self.assertEqual(self.finish(), (0, [u.UNPACK_AGAIN]))
+        self.assertTrue((self.work / "plan.json").exists())
+
+    def test_busy_folder_is_said_and_the_next_start_goes_on(self):
+        self.interrupted()
+        with patch.object(os, "replace", side_effect=PermissionError):
+            self.assertEqual(self.finish(), (0, [u.FOLDER_IN_USE]))
+        self.assertEqual(self.finish(), (1, []))
+        self.assertEqual(u.local_version(self.root), OLD)
+        self.assert_player_data()
+
+    def test_journal_is_on_disk_before_the_first_move(self):
+        order = []
+        sync, replace = os.fsync, os.replace
+        write(self.work / "new", payload(NEW))
+        with patch.object(os, "fsync", side_effect=lambda fd: (order.append("sync"), sync(fd))), \
+                patch.object(os, "replace", side_effect=lambda a, b: (order.append("move"), replace(a, b))):
+            u.swap(self.root, NEW)
+        self.assertEqual(order[0], "sync")
+        self.assertGreater(len(order), 2)
+
     @unittest.skipUnless(os.name == "nt", "Win32 window activation")
     def test_second_start(self):
         import tkinter as tk

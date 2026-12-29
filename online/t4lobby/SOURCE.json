@@ -17,7 +17,7 @@
     "tools/lobby_changes/launcher.stub.t4_stub.c.diff": "96c60835d77d004093d04f95f767b3074b0c98f407b663aded4ff2f5033a520e",
     "tools/lobby_changes/launcher.stub.t4_stub.manifest.diff": "892ba6afd4e6ccd8780e53331192e38dc5df37447c9784f537aea6047a070bf8",
     "tools/lobby_changes/launcher.t4_launcher.pyw.diff": "e5daf6a4c65d2389b5a30828efbeabe0e0ce32114afbdadef95610c62fe24c5f",
-    "tools/lobby_changes/launcher.updater.py.diff": "062d2d922c410d7c62dbd4df16e8e5582d0c635f80aaf3a3d7b671dd9dd6cfb1",
+    "tools/lobby_changes/launcher.updater.py.diff": "212e46af9054cc7344c78bb33d41bfac65e579f5efc17107380b295585d959b4",
     "tools/lobby_changes/match_driver.py.in": "718fccb6fdf037d5d608e294e27b20a931e2c9ed8bcc6741cf21a94647c1205c",
     "tools/lobby_changes/notify.py.diff": "6aeb87b76465af2c0fb1f87e847db5eca371e8e13644c2d84a717e47828909ac",
     "tools/lobby_changes/padmap.py.diff": "9f579d9c656172d48d34db2a5892ee19cd7896bbc637358fde82012922bde725",
@@ -147,7 +147,7 @@
       "source_sha256": "02286b6edc8d4ec059ce8cfa5f55d59c13e035c0c09da0360b497740fbc19ca4"
     },
     "updater.py": {
-      "sha256": "0513ad554a9b094eb55274137bc95b73dea4ab12cee9abd59c50bd1b687b062c",
+      "sha256": "2558d04800586f82d6fe9c647c73c399ae80038eab2f89e503ce074a98adcfc2",
       "source": "launcher/updater.py",
       "source_sha256": "5340c0386cbd5eed8c51d72619f45bd2c776122c4578cfb3b12e29a45d4f6dd6"
     }

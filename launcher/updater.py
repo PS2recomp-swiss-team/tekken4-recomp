@@ -505,7 +505,10 @@ def begin(root, version):
             shutil.copy2(dst, old / name)
         entries.append([name, dst.exists()])
     tmp = work / "journal.tmp"
-    tmp.write_text(json.dumps(entries), encoding="utf-8")
+    with open(tmp, "w", encoding="utf-8") as stream:
+        json.dump(entries, stream)
+        stream.flush()
+        os.fsync(stream.fileno())       # on the disk before the first move: a power cut must not leave it empty
     tmp.replace(work / "plan.json")
     return entries
 
@@ -521,12 +524,13 @@ def swap(root, version):
 
 
 def recover(root):
-    """Idempotent, including an interruption during rollback itself."""
+    """Idempotent, including an interruption during rollback itself. True when the previous version was put back."""
     work = root / WORK
     plan = work / "plan.json"
     if not plan.exists():
-        return
-    if not (work / "started").exists():
+        return False
+    undo = not (work / "started").exists()
+    if undo:
         for name, existed in reversed(json.loads(plan.read_text("utf-8"))):
             if _member_problem("top/" + name, "top") or name.lower().startswith("launcher/settings.json"):
                 raise UpdateError("Invalid journal entry.")
@@ -536,6 +540,7 @@ def recover(root):
             if old.exists():
                 os.replace(old, dst)
     plan.unlink()
+    return undo
 
 
 def _key(root):
@@ -621,6 +626,41 @@ def _launch(root, confirm=False):
                             cwd=root, env=env, close_fds=True)
 
 
+UNPACK_AGAIN = ("The last update was interrupted and cannot be undone automatically.\n\nUnpack the newest Tekken 4 "
+                "Online zip over this folder. Your game, saves and settings stay.")
+FOLDER_IN_USE = ("The last update was interrupted. The previous version cannot be put back yet because another program "
+                 "is using this folder.\n\nClose programs that use it, such as File Explorer or a virus scan, then "
+                 "start Tekken 4 Online again.")
+
+
+def _message(text):
+    """The worker has no window: without this a failure would look as if nothing had happened."""
+    if IS_WIN:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, "Tekken 4 Online", 0x30)
+
+
+def finish_recovery(root):
+    """Undo an interrupted update and start the launcher, or say what the player can do."""
+    work = root / WORK
+    try:
+        try:
+            undone = recover(root)
+        except (ValueError, TypeError, UpdateError):        # a damaged journal
+            if not complete(root, local_version(root)):
+                return _message(UNPACK_AGAIN)
+            os.replace(work / "plan.json", work / "plan.bad")
+            undone = False
+        if undone:
+            (work / "rolled-back").touch()
+    except OSError:
+        return _message(FOLDER_IN_USE)
+    try:
+        _launch(root)
+    except OSError:
+        _message(UNPACK_AGAIN)
+
+
 def _worker():
     # This copy lives at <root>/.t4-update/updater.py. No imports from the moving install.
     root = ROOT
@@ -649,9 +689,7 @@ def _worker():
                 return
         except (OSError, ValueError, UpdateError):
             pass
-    recover(root)
-    (work / "rolled-back").touch()
-    _launch(root)
+    finish_recovery(root)
 
 
 
