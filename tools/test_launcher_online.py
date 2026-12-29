@@ -195,7 +195,7 @@ class PreflightAndPeerCommandTests(unittest.TestCase):
         self.ready()
         with patch.object(core, "iso_disc_id", return_value="SLUS_209.67"):
             for role in ("host", "join"):
-                with self.subTest(role=role), self.assertRaisesRegex(ValueError, "another disc.*Build game"):
+                with self.subTest(role=role), self.assertRaisesRegex(ValueError, "another disc.*in the 'Build' tab"):
                     core.online_command({}, role, "127.0.0.1")
         for found in (core.TEKKEN4_DISC_ID, None):      # proven Tekken 4, or unreadable: the build's check decides
             with patch.object(core, "iso_disc_id", return_value=found):

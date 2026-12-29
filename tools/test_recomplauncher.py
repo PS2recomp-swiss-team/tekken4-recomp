@@ -264,8 +264,14 @@ assert t4_cli.play(Path('disc.iso'), {}) == 24
             "{install}/save", "{install}/launcher/settings.json",
             "{install}/game/disc/mc0", "{install}/game/disc/mc1",
         })
-        self.assertEqual({v[0]["path"] for v in manifest["folders"].values()},
-                         {"{install}/logs", "{install}/save"})
+        folders = manifest["folders"]
+        self.assertEqual(folders["logs"], [{"path": "{install}/logs"}])
+        # "Open offline saves": memory card 1 once the game has saved, before that the folder it will appear in
+        card = "{install}/game/disc/mc0"
+        self.assertEqual(folders["saves"], [{"path": card, "if": card}, {"path": "{install}/game/disc"}])
+        self.assertEqual(folders["controls"], [{"path": "{install}/save"}])      # controls.ini, online logs
+        self.assertEqual([(a["label"], a["open"]) for a in manifest["actions"]], [
+            ("Open logs", "logs"), ("Open offline saves", "saves"), ("Open controls and online logs", "controls")])
 
     def expand(self, value):
         return value.replace("{install}", str(self.root)).replace("{input:game}", str(self.iso)).replace(

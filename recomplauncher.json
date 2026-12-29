@@ -64,8 +64,16 @@
       "choices": [{"label": "On", "set": {"sound": "true"}},{"label": "Off", "set": {"sound": "false"}}]
     }
   ],
-  "folders": {"logs": [{"path": "{install}/logs"}], "saves": [{"path": "{install}/save"}]},
-  "actions": [{"id": "logs", "label": "Open logs", "open": "logs"},{"id": "saves", "label": "Open saves", "open": "saves"}],
+  "folders": {
+    "logs": [{"path": "{install}/logs"}],
+    "saves": [{"path": "{install}/game/disc/mc0", "if": "{install}/game/disc/mc0"}, {"path": "{install}/game/disc"}],
+    "controls": [{"path": "{install}/save"}]
+  },
+  "actions": [
+    {"id": "logs", "label": "Open logs", "open": "logs"},
+    {"id": "saves", "label": "Open offline saves", "open": "saves"},
+    {"id": "controls", "label": "Open controls and online logs", "open": "controls"}
+  ],
   "exit_codes": {
     "1": "Tekken 4 could not start. Check the logs and extract the complete release again.",
     "2": "Check the launch options for Tekken 4.",

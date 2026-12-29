@@ -1,6 +1,6 @@
 --- a/launcher/problem_report_ui.py
 +++ b/launcher/problem_report_ui.py
-@@ -1,55 +1,61 @@
+@@ -1,55 +1,64 @@
 -"""The 'Report a problem' window of the launcher: tkinter front end of problem_report.py.
 -
 -    ReportDialog(parent, make_context, dest_dir, reveal=..., issues_url=..., sender=report_send.Sender | None)
@@ -83,8 +83,11 @@
 +
 +def discover(root):
 +    groups = []
-+    for name, title in zip(report.LOG_FILES, (N_("Last run"), N_("Previous run"), N_("Build log"))):
-+        path = Path(root) / name
++    titles = (N_("Last run"), N_("Previous run"), N_("Build log"), N_("Last online match"),
++              N_("Last online match, frame by frame"))
++    assert len(titles) == len(report.LOG_FILES)
++    for name, title in zip(report.LOG_FILES, titles):
++        path = report.source_path(root, name)
 +        report._no_links(path)
 +        if path.is_file() and path.stat().st_size <= report.MAX_LOG_BYTES:
 +            groups.append(Group(name, title, path.stat().st_size))
@@ -103,7 +106,7 @@
  
  
  def human(n):
-@@ -64,29 +70,33 @@
+@@ -64,29 +73,33 @@
  def _work(q, make_context, dest_dir, note, enabled):
      """Worker thread body (a module function: it holds no Tk object)."""
      try:
@@ -142,7 +145,7 @@
          q.put(("probe", None))
  
  
-@@ -106,15 +116,15 @@
+@@ -106,15 +119,15 @@
  
  class ReportDialog:
      def __init__(self, parent, make_context, dest_dir, reveal=None, issues_url="", log=None, visible=True,
@@ -160,7 +163,7 @@
          self.result = None
          self.error = None
          self.sent = None                     # the server's reply after Send: {"id", "webhook"}
-@@ -127,16 +137,22 @@
+@@ -127,16 +140,22 @@
          if not visible:
              self.top.withdraw()              # tests: never mapped, never takes the focus
          self.top.title(t("Report a problem"))
@@ -187,7 +190,7 @@
          if self.sender is not None:
              self.pending += 1
              threading.Thread(target=_probe_work, args=(self.q, self.sender), daemon=True).start()
-@@ -147,34 +163,34 @@
+@@ -147,34 +166,34 @@
          b = self.body
          b.columnconfigure(0, weight=1)
          ttk.Label(b, text=t("Report a problem"), style="H1.TLabel").grid(row=0, column=0, sticky="w")
@@ -232,7 +235,7 @@
          self.cancel_btn = ttk.Button(row, text=t("Cancel"), command=self.close)
          if self.sender is not None:
              self.send_btn.pack(side="left")
-@@ -192,13 +208,11 @@
+@@ -192,13 +211,11 @@
          box.grid(row=8, column=0, sticky="we")
          box.columnconfigure(0, weight=1)
          for r, g in enumerate(self.groups):
@@ -249,7 +252,7 @@
              cb.grid(row=r * 2, column=0, sticky="w")
              ttk.Label(box, text=(names if len(names) < 110 else names[:107] + "..."), style="Muted.TLabel").grid(
                  row=r * 2 + 1, column=0, sticky="w", padx=(24, 0), pady=(0, 3))
-@@ -207,20 +221,19 @@
+@@ -207,20 +224,19 @@
                        t("Could not look at the files: {error}", error=self.error)).grid(row=0, column=0, sticky="w")
          self.total_var = tk.StringVar()
          ttk.Label(b, textvariable=self.total_var, style="Muted.TLabel").grid(row=9, column=0, sticky="w", pady=(4, 0))
@@ -277,7 +280,7 @@
          return "break"
  
      def enabled(self):
-@@ -230,15 +243,12 @@
+@@ -230,15 +246,12 @@
          on = self.enabled()
          size = sum(g.size for g in self.groups if on.get(g.key))
          txt = t("About {size} before it is packed (a zip is smaller).", size=human(size))
@@ -294,7 +297,7 @@
              except tk.TclError:
                  pass
  
-@@ -249,6 +259,8 @@
+@@ -249,6 +262,8 @@
      def send(self):
          if self.sender is None:
              return self.save()
@@ -303,7 +306,7 @@
          self._busy(True)
          self.send_error = None
          self.status_var.set(t("Making the report and sending it..."))
-@@ -260,15 +272,19 @@
+@@ -260,15 +275,19 @@
  
      def _hide_send(self, why):
          """The server takes no reports: Save is the way (the window keeps its fields)."""
@@ -324,7 +327,7 @@
          self._busy(True)
          self.status_var.set(t("Making the report..."))
          self.pending += 1
-@@ -306,7 +322,13 @@
+@@ -306,7 +325,13 @@
          except tk.TclError:
              return True
          if kind == "probe":
@@ -339,7 +342,7 @@
                  self._hide_send(t("The server cannot take reports yet. Save the zip and send it yourself: to the "
                                    "person who gave you the game, or attach it to an issue."))
              return False
-@@ -327,9 +349,9 @@
+@@ -327,9 +352,9 @@
          if kind == "sent":
              res, reply = val
              self.sent = reply
@@ -351,7 +354,7 @@
              return True
          if kind == "err":
              self.error = val
-@@ -338,9 +360,9 @@
+@@ -338,9 +363,9 @@
              self.log(f"report failed: {val}")
              return False
          self.result = val
@@ -363,7 +366,7 @@
          self.open_folder()
          return True
  
-@@ -349,32 +371,22 @@
+@@ -349,32 +374,22 @@
          for w in self.body.winfo_children():
              w.destroy()
          self.top.unbind("<Return>")
@@ -401,7 +404,7 @@
          box.insert("1.0", "\n".join(self._member_lines(res)))
          box.configure(state="disabled")
          box.grid(row=2, column=0, sticky="nsew")
-@@ -387,20 +399,18 @@
+@@ -387,20 +402,18 @@
      def _done(self, res):
          b = self._clear()
          ttk.Label(b, text=t("Report saved"), style="H1.TLabel").grid(row=0, column=0, sticky="w")
@@ -426,7 +429,7 @@
          box.insert("1.0", "\n".join(self._member_lines(res)))
          box.configure(state="disabled")
          box.grid(row=4, column=0, sticky="nsew")
-@@ -423,3 +433,19 @@
+@@ -423,3 +436,19 @@
              self.top.destroy()
          except tk.TclError:
              pass

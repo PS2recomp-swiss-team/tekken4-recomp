@@ -168,8 +168,8 @@ class Layout(unittest.TestCase):
             with patch.dict(os.environ, env), patch("socket.create_connection", side_effect=OSError("offline")):
                 window = load()
                 window.enable_dpi_awareness()
-                for lang in ("en", "de"):
-                    for scale in (1, 1.5, 1.25, 2):
+                for lang in ("en", "de", "es", "fr", "pt-BR", "ja", "ko"):
+                    for scale in (1, 1.5, 1.25, 2) if lang in ("en", "de") else (1,):
                         with self.subTest(language=lang, scale=scale):
                             self.pages(window, folder, lang, scale)
 

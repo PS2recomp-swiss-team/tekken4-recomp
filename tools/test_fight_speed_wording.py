@@ -64,7 +64,9 @@ class FightSpeedWordingTests(unittest.TestCase):
 
     def test_packaged_readme_names_report_button_and_previous_log(self):
         text = plain_text("docs/PLAYER_README.md")
-        self.assertIn("save problem report", text)
+        self.assertIn("report a problem...", text)
+        self.assertIn("save report lets you review the zip first", text)      # the button's name in the launcher
+        self.assertNotIn("save problem report", text)
         self.assertIn("logs\\launcher\\previous_run.log", text)
         self.assertIn("likely limit is a hint", text)
 

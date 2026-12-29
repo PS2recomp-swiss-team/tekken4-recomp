@@ -11,7 +11,10 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parent.parent
-LOG_FILES = ("logs/launcher/last_run.log", "logs/launcher/previous_run.log", "logs/build_game.log")
+# save/ is the game's working folder in a lobby match: the game writes net.log and rb_frames.log there (Play by IP
+# keeps its own under logs/net). Neither holds a player name; scrub_text takes the addresses out.
+LOG_FILES = ("logs/launcher/last_run.log", "logs/launcher/previous_run.log", "logs/build_game.log",
+             "save/net.log", "save/rb_frames.log")
 MAX_LOG_BYTES = 64 * 1024 * 1024
 
 
@@ -32,6 +35,14 @@ def scrub_text(text):
         line = re.sub(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[email]", line, flags=re.I)
         safe.append(line)
     return "\n".join(safe) + ("\n" if safe else "")
+
+
+def source_path(root, name):
+    """Where the log `name` is on disk. A source checkout keeps save/ in launcher/ (t4core.SAVE_DIR)."""
+    path = Path(root) / name
+    if name.startswith("save/") and not path.is_file() and (Path(root) / "launcher" / name).is_file():
+        return Path(root) / "launcher" / name
+    return path
 
 
 def _no_links(path):
@@ -55,7 +66,7 @@ def create_report(output, root=None, *, selected=None, note="", include_index=Fa
     for name in LOG_FILES:
         if selected is not None and not selected.get(name, False):
             continue
-        path = root / name
+        path = source_path(root, name)
         _no_links(path)
         if not path.is_file():
             notes.append(name + ": not found.")

@@ -216,10 +216,15 @@ class FilesTests(unittest.TestCase):
         (self.tmp / "logs/build_game.log").write_text(private, encoding="utf-8")
         (self.tmp / "save").mkdir()
         (self.tmp / "save/card.ps2").write_text("must not be copied")
+        for name in ("net.log", "rb_frames.log"):       # the last lobby match (the game's working folder)
+            (self.tmp / "save" / name).write_text("NET connected: slot 1" + private, encoding="utf-8")
         output = self.tmp / "report.zip"
         report.create_report(output, self.tmp)
         with zipfile.ZipFile(output) as archive:
             self.assertEqual(set(archive.namelist()), {*report.LOG_FILES, "report.txt"})
+            self.assertEqual(set(archive.namelist()), {
+                "logs/launcher/last_run.log", "logs/launcher/previous_run.log", "logs/build_game.log",
+                "save/net.log", "save/rb_frames.log", "report.txt"})
             for name in report.LOG_FILES:
                 text = archive.read(name).decode("utf-8")
                 for excluded in ("C:\\Users", "Player Name", "game file.exe", "192.0.2.7", "https://", "remove-me", "player@example.invalid"):

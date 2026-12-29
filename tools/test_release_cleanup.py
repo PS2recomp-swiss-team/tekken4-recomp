@@ -1,6 +1,7 @@
 """Release clean-up: game pictures, internal logs, console modules and unused DLLs stay out of the player zip.
 0.1.6: the stage holds only what build and play need (lists in package_release.py), checked on fake trees."""
 import io
+import json
 import re
 import struct
 import sys
@@ -421,6 +422,46 @@ class PlayerTextClaims(unittest.TestCase):
         self.assertNotIn("| CMake", table)
         self.assertNotIn("| Ninja", table)
         self.assertIn("not in the zip: CMake", third)
+
+    def test_buttons_and_tabs_are_named_as_the_launcher_shows_them(self):
+        readme, known = self.read("docs/PLAYER_README.md"), self.read("docs/KNOWN_ISSUES.md")
+        for gone in ("Save problem report", "Quick Match", "**Ranked** ", "Build game", "START ONLINE", "build.log"):
+            self.assertNotIn(gone, readme + known, gone)
+        window = self.read("launcher/t4_launcher.pyw")
+        views = self.read("online/t4lobby/tk_views.py")
+        report = self.read("launcher/problem_report_ui.py")
+        for name, source in (("Build", window), ("BUILD GAME", window), ("Play offline", window), ("Settings", window),
+                             ("Play by IP", window), ("Stop session", window), ("Check my problem...", window),
+                             ("Report a problem...", window),
+                             ("Start at VS character select on both PCs", window), ("Quick match", views),
+                             ("Ranked match", views), ("Remember me", views), ("Save report", report)):
+            with self.subTest(name=name):
+                self.assertIn('t("%s")' % name, source)
+                self.assertIn(name, readme)
+        self.assertIn('"Start at VS character select on both PCs"', known)
+
+    def test_saves_and_logs_are_where_the_texts_say(self):
+        """Offline cards beside the game program, controls and lobby match logs in save, Play by IP in logs/net."""
+        sys.path.insert(0, str(ROOT / "launcher"))
+        try:
+            import t4_report
+            import updater
+        finally:
+            sys.path.pop(0)
+        readme, known = self.read("docs/PLAYER_README.md"), self.read("docs/KNOWN_ISSUES.md")
+        for keep in ("`save\\`", "`game\\disc\\mc0`", "`game\\disc\\mc1`", "`launcher\\settings.json`"):
+            self.assertIn(keep, readme)
+            self.assertIn(keep.strip("`").rstrip("\\"), updater.UNPACK_AGAIN)
+        self.assertNotIn("keep your old saves and settings", readme)
+        self.assertNotIn("in their own log folder", known)
+        for text in (readme, known):
+            for name in t4_report.LOG_FILES[3:]:
+                self.assertIn("`%s`" % name.replace("/", "\\"), text)
+        self.assertIn("`save\\mc0`", known)
+        self.assertIn("after Play by IP the newest folder under `logs\\net\\`", known)
+        manifest = json.loads(self.read("recomplauncher.json"))
+        self.assertLessEqual({"{install}/game/disc/mc0", "{install}/game/disc/mc1", "{install}/save"},
+                             set(manifest["saves"]))
 
     def test_build_time_is_not_understated_and_updates_go_into_a_new_folder(self):
         for rel in ("docs/PLAYER_README.md", "START_HIER.txt"):

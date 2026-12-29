@@ -677,7 +677,7 @@
  
  def processes_under(dirs, exclude=()):
      """[(pid, exe path)] of the processes whose program lies in one of dirs (Windows; else [])."""
-@@ -901,728 +388,412 @@
+@@ -901,728 +388,414 @@
      return False
  
  
@@ -686,7 +686,8 @@
 -    if getattr(app, "build", None):
 -        return "A build is running. Update when it is finished."
 -    game = getattr(app, "game", None)
--    try:
++def standalone(root=ROOT):
+     try:
 -        if game is not None and game.running():
 -            return "The game is running. Close it first, then update."
 -    except Exception:          # noqa: BLE001 -- a half-started game counts as running
@@ -721,8 +722,6 @@
 -    end = time.time() + timeout
 -    delay = 0.1
 -    while True:
-+def standalone(root=ROOT):
-+    try:
 +        info = json.loads((Path(root) / "release.json").read_text("utf-8"))
 +        return info.get("package") == "standalone" and version_key(info.get("version")) is not None
 +    except (OSError, ValueError, AttributeError):
@@ -957,7 +956,9 @@
 +
 +
 +UNPACK_AGAIN = ("The last update was interrupted and cannot be undone automatically.\n\nUnpack the newest Tekken 4 "
-+                "Online zip over this folder. Your game, saves and settings stay.")
++                "Online zip into a new folder and use that one. To keep your saves and settings, copy save, "
++                "game\\disc\\mc0, game\\disc\\mc1 and launcher\\settings.json from this folder into it. Then build "
++                "the game again.")
 +FOLDER_IN_USE = ("The last update was interrupted. The previous version cannot be put back yet because another program "
 +                 "is using this folder.\n\nClose programs that use it, such as File Explorer or a virus scan, then "
 +                 "start Tekken 4 Online again.")

@@ -86,7 +86,8 @@ folders. To play offline immediately, run the second command below from the unwr
 Settings live in `launcher/settings.json`. The manifest writes the launcher's own resolution keys
 and boolean text. In managed mode the loader accepts both those strings and JSON booleans.
 Backups include `save/` for controls, `game/disc/mc0/` and `game/disc/mc1/` for offline
-memory cards, and `launcher/settings.json`. Logs go under `logs/`. The setup cache compares build inputs,
+memory cards, and `launcher/settings.json`. "Open offline saves" opens `game/disc/mc0` (before the first save,
+`game/disc`); "Open controls and online logs" opens `save/`. Logs go under `logs/`. The setup cache compares build inputs,
 disc identity and installed outputs. It keeps completed steps across cancellation and removes
 unfinished extraction and replacement files on retry. Personal files, including the setup cache,
 settings and `recompdata/`, stay out of the zip. RecompLauncher handles updates in this mode.

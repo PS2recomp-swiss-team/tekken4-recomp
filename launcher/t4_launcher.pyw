@@ -66,10 +66,10 @@ LEAVE_NOTE = ("Sound is always on online. To leave, close the game window: the o
 # {port} and {secs} are filled in; colour names are keys of COL.
 ONLINE_TEXT = {
     "idle": ("Not started yet.", "muted"),
-    "not_ready": ("Not ready: build the game first ('Build game' tab).", "warn"),
+    "not_ready": ("Not ready: build the game first ('Build' tab).", "warn"),
     "starting": ("Starting. Each PC first checks its own game files; this can take a few minutes.", "muted"),
     "checking": ("Checking the game files and comparing them with the other PC. This can take a few minutes.", "warn"),
-    "waiting": ("Waiting for the other player (up to {secs} seconds). They must press START ONLINE too.", "warn"),
+    "waiting": ("Waiting for the other player (up to {secs} seconds). They must press 'Start online' too.", "warn"),
     "check_passed": ("Check passed: both PCs answered and have the same game. The game starts now.", "ok"),
     "playing": ("Connected: you are playing online.", "ok"),
     "ended": ("The online game has ended.", "muted"),
@@ -83,14 +83,14 @@ ONLINE_TEXT = {
                   "bad"),
     "desync": ("The two games went out of sync. Close both and send us the logs.", "bad"),
     "settings": ("The box 'Start at VS character select' must be the same on both PCs.", "bad"),
-    "timeout": ("The other PC did not answer within {secs} seconds. Check that the other player pressed START ONLINE "
+    "timeout": ("The other PC did not answer within {secs} seconds. Check that the other player pressed 'Start online' "
                 "too, that the address and UDP port {port} are right, that the host forwards UDP {port} in the router "
                 "(or that you both use the same VPN), and that Windows Firewall allows Python and the game.", "bad"),
     "mismatch": ("Both players need the same Tekken 4 version and the same USA disc image. Update both, build again.",
                  "bad"),
     "port_busy": ("UDP port {port} is already in use on this PC. Close the other game or launcher, or choose another "
                   "port on both PCs.", "bad"),
-    "identity": ("The build check failed. Build the game again in the 'Build game' tab.", "bad"),
+    "identity": ("The build check failed. Build the game again in the 'Build' tab.", "bad"),
     "config": ("An online setting is not valid. Read the lines below.", "bad"),
     "peer": ("The host's address is not valid. Enter the host's IPv4 address, for example 203.0.113.5.", "bad"),
 }
@@ -452,7 +452,7 @@ class App(tk.Tk):
         links.pack(anchor="w", pady=(4, 0))
         self.btn_log = ttk.Button(links, text=t("Open newest game log"), command=lambda: self.open_path(core.LAST_RUN_LOG))
         self.btn_log.pack(side="left")
-        self.btn_save = ttk.Button(links, text=t("Open saves folder"), command=lambda: self.open_path(core.SAVE_DIR, True))
+        self.btn_save = ttk.Button(links, text=t("Open saves folder"), command=lambda: self.open_path(core.offline_saves_dir()))
         self.btn_save.pack(side="left", padx=8)
         self.btn_report = ttk.Button(links, text=t("Report a problem..."), command=self.report_problem)
         self.btn_report.pack(side="left")
@@ -531,7 +531,7 @@ class App(tk.Tk):
             self.txt_crash.pack_forget()
         self.btn_online.config(state="normal" if ok else "disabled")
         if not running and getattr(self, "_online_kind", "idle") in ("idle", "not_ready"):
-            # Say why START ONLINE is greyed out; a finished run's state text stays until the next start.
+            # Say why 'Start online' is greyed out; a finished run's state text stays until the next start.
             if problems:
                 self._set_online_state("not_ready", "Not ready: " + problems[0] if i18n.language() == "en" else None)
             elif self.build_busy:
@@ -709,7 +709,7 @@ class App(tk.Tk):
         self.btn_cancel.pack(side="left", padx=8)
         self.btn_dry = ttk.Button(row, text=t("Dry run"), command=lambda: self.on_build(True))
         self.btn_dry.pack(side="left")
-        ttk.Button(row, text=t("Open build.log"), command=lambda: self.open_path(core.BUILD_LOG)).pack(side="right")
+        ttk.Button(row, text=t("Open build log"), command=lambda: self.open_path(core.BUILD_LOG)).pack(side="right")
         ttk.Button(row, text=t("Report a problem..."), command=self.report_problem).pack(side="right", padx=8)
         self.check_btn = ttk.Button(b, text=t("Check my problem..."), command=self.check_problem)
         # log
@@ -886,11 +886,6 @@ class App(tk.Tk):
             return
         self.settings["iso"] = iso
         self.save()
-        ps = core.powershell_problem()     # Wine/Proton: build_game.ps1 cannot run there ('' on Windows)
-        if ps:
-            messagebox.showerror(TITLE, ps if i18n.language() == "en" else
-                                 t("PowerShell is unavailable. Build the game on Windows. See docs/LINUX_STEAM_DECK.md."))
-            return
         accept_microsoft = False
         if not dry and core.bundled_toolchain() and not core.sysroot_ready():
             if not self.ask_microsoft_terms():
@@ -1095,7 +1090,10 @@ class App(tk.Tk):
         ttk.Label(paths, text=t("Game build:")).pack(anchor="w")
         self.lbl_exe = ttk.Label(paths, style="Muted.TLabel", wraplength=self.px(340))
         self.lbl_exe.pack(anchor="w")
-        ttk.Label(paths, text=t("Saves go to:")).pack(anchor="w", pady=(5, 0))
+        ttk.Label(paths, text=t("Offline saves:")).pack(anchor="w", pady=(5, 0))
+        ttk.Label(paths, text=core.OFFLINE_CARDS[0] + ", mc1", wraplength=self.px(340),
+                  style="Muted.TLabel").pack(anchor="w")
+        ttk.Label(paths, text=t("Controls and online logs:")).pack(anchor="w", pady=(5, 0))
         ttk.Label(paths, text=core.SAVE_DIR, wraplength=self.px(340), style="Muted.TLabel").pack(anchor="w")
         sound = group(right, t("Sound and start"))
         toggle(sound, "sound", t("Sound"))
@@ -1118,6 +1116,8 @@ class App(tk.Tk):
         for key in ("auto", "0", "1", "2", "3", "4"):
             ttk.Radiobutton(row, text=t("Auto") if key == "auto" else key, value=key, variable=self.input_delay,
                             command=self.on_setting).pack(side="left", padx=(0, 10))
+        ttk.Label(net, text=t("Used for lobby matches. Play by IP always uses Auto."), style="Muted.TLabel",
+                  wraplength=self.px(340), justify="left").pack(anchor="w", pady=(4, 0))
         unlock = group(right, t("Unlocks"))
         toggle(unlock, "unlock_all", t("Unlock all fighters without changing saves"))
         ctl = ttk.LabelFrame(box, text="  " + t("Controls") + "  ", padding=(12, 6))

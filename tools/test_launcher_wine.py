@@ -1,12 +1,12 @@
-"""Wine / Proton (Linux, Steam Deck; docs/LINUX_STEAM_DECK.md): the launcher core says that Tekken 4's PowerShell
-build and online helper cannot run there, and on Windows nothing changes. Mocked: no PowerShell is started.
+"""Wine / Proton (Linux, Steam Deck; docs/LINUX_STEAM_DECK.md): the build and Play by IP are plain Python, so the
+launcher refuses neither there, asks no PowerShell and starts none. Mocked: no process is started.
 
 python -B -m unittest discover -s tools -p test_launcher_wine.py -v
 """
 import importlib.util
 import os
 from pathlib import Path
-import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -34,7 +34,7 @@ class WindowsNtdll:
 
 
 def never(*_a, **_k):
-    raise AssertionError("PowerShell was started")
+    raise AssertionError("a process was started")
 
 
 class Detect(unittest.TestCase):
@@ -47,52 +47,56 @@ class Detect(unittest.TestCase):
         self.assertIsNone(core.wine_version())
 
 
-class PowerShell(unittest.TestCase):
-    def test_windows_never_asks(self):
-        self.assertEqual(core.powershell_problem(run=never, wine=""), "")
-        with patch.object(core, "wine_version", return_value=None), patch.object(core.subprocess, "run", never):
-            self.assertEqual(core.powershell_problem(), "")
+class NoPowerShell(unittest.TestCase):
+    """Wine without a working PowerShell: every process start is an error here."""
 
-    def test_wine_stand_in_powershell(self):
-        silent = lambda *a, **k: subprocess.CompletedProcess(a[0], 0, "", "")     # Wine's stub: no output
-        self.assertEqual(core.powershell_problem(run=silent, wine="Wine 10.0"), core.NO_POWERSHELL)
-        answers = lambda *a, **k: subprocess.CompletedProcess(a[0], 0, "t4psok\r\n", "")
-        self.assertEqual(core.powershell_problem(run=answers, wine="Wine 10.0"), "")
+    def setUp(self):
+        for target, name in ((core, "wine_version"), (core.subprocess, "run"), (core.subprocess, "Popen")):
+            patcher = patch.object(target, name, never if target is core.subprocess else Fn("Wine 10.0"))
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-        def missing(*_a, **_k):
-            raise FileNotFoundError("powershell.exe")
-        self.assertEqual(core.powershell_problem(run=missing, wine="Wine 10.0"), core.NO_POWERSHELL)
+    def test_the_gate_is_gone(self):
+        for name in ("powershell_problem", "NO_POWERSHELL", "POWERSHELL_PROBE"):
+            self.assertFalse(hasattr(core, name), name)
+        for path in sorted((ROOT / "launcher").glob("*.py*")):
+            text = path.read_text(encoding="utf-8").lower()
+            for word in ("powershell.exe", "pwsh", "powershell_problem"):
+                self.assertNotIn(word, text, "%s: %s" % (path.name, word))
+        for name in ("languages.json", "dialog_languages.json"):
+            self.assertNotIn("PowerShell", (ROOT / "launcher" / name).read_text(encoding="utf-8"), name)
 
-        def slow(*a, **_k):
-            raise subprocess.TimeoutExpired(a[0], 20)
-        self.assertEqual(core.powershell_problem(run=slow, wine="Wine 10.0"), core.NO_POWERSHELL)
-
-    def test_online_refused_under_wine_only(self):
-        with patch.object(core, "powershell_problem", return_value=core.NO_POWERSHELL):
-            with self.assertRaises(ValueError) as e:
-                core.online_command({}, "host")
-            self.assertIn("PowerShell", str(e.exception))
-        with patch.object(core, "powershell_problem", return_value=""), \
-                patch.object(core, "play_problems", return_value=["not built"]):
-            with self.assertRaises(ValueError) as e:      # Windows: on to the usual checks, as before
+    def test_play_by_ip_is_not_refused(self):
+        with patch.object(core, "play_problems", return_value=["not built"]):
+            with self.assertRaises(ValueError) as e:      # straight on to the usual checks
                 core.online_command({}, "host")
             self.assertEqual(str(e.exception), "not built")
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = os.path.join(tmp, "src", "out", "runtime", "ps2xRuntime", "ps2EntryRunner.exe")
+            os.makedirs(os.path.dirname(runtime))
+            for name in (runtime, os.path.join(os.path.dirname(runtime), "t4net_build.json")):
+                open(name, "w").close()
+            with patch.object(core, "find_runtime", return_value=(runtime, "settings")), \
+                    patch.object(core, "play_problems", return_value=[]), \
+                    patch.object(core, "effective_iso", return_value="game.iso"), \
+                    patch.object(core, "iso_disc_id", return_value=None):
+                for role, peer in (("host", ""), ("join", "203.0.113.5")):
+                    command = core.online_command({}, role, peer)
+                    self.assertTrue(command[3].endswith("net_play.py"), command)
+                    self.assertFalse(any("powershell" in arg.lower() or arg.lower().endswith(".ps1")
+                                         for arg in command), command)
 
-    def test_prereq_row_under_wine_only(self):
-        with patch.object(core, "wine_version", return_value="Wine 10.0"), \
-                patch.object(core, "powershell_problem", return_value=core.NO_POWERSHELL), \
-                patch.object(core, "bundled_toolchain", return_value=True), \
+    def test_the_build_is_not_refused(self):
+        command = core.build_command("game.iso")
+        self.assertTrue(command[3].endswith("build_game.py"), command)
+        self.assertFalse(any("powershell" in arg.lower() or arg.lower().endswith(".ps1") for arg in command))
+        with patch.object(core, "bundled_toolchain", return_value=True), \
+                patch.object(core, "prebuilt_release", return_value=False), \
                 patch.object(core, "sysroot_ready", return_value=False):
             rows = core.check_prereqs()
-        self.assertEqual(rows[0]["id"], "powershell")
-        self.assertFalse(rows[0]["ok"])
-        self.assertEqual(rows[0]["fix"], core.NO_POWERSHELL)
-        with patch.object(core, "wine_version", return_value=None), \
-                patch.object(core, "powershell_problem", never), \
-                patch.object(core, "bundled_toolchain", return_value=True), \
-                patch.object(core, "sysroot_ready", return_value=False):
-            rows = core.check_prereqs()
-        self.assertNotIn("powershell", [r["id"] for r in rows])
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertNotIn("powershell", (row["id"] + row["name"] + row["fix"]).lower(), row)
 
 
 if __name__ == "__main__":

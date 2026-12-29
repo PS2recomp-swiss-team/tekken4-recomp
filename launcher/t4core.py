@@ -47,8 +47,19 @@ DOCS_GRAPHICS = os.path.join(ROOT, "docs", "GRAPHICS.md")
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 IS_RELEASE = os.path.isfile(os.path.join(ROOT, "release.json"))   # unpacked release zip (docs/RELEASE_PLAN_T4.md)
-# Saves (memory cards) are written to the working directory of the game: the player's own folder.
+# The game's working directory: controls.ini, and for lobby matches the empty online memory cards (save\mc0, mc1)
+# and the online logs (net.log, rb_frames.log). Play by IP uses a folder of its own under logs\net.
 SAVE_DIR = os.path.join(ROOT, "save") if IS_RELEASE else os.path.join(HERE, "save")
+# Offline saves: the game keeps its memory cards beside the game program it loads (GAME_ELF), not in SAVE_DIR.
+OFFLINE_CARDS = tuple(os.path.join(os.path.dirname(GAME_ELF), name) for name in ("mc0", "mc1"))
+
+
+def offline_saves_dir():
+    """The folder a player copies to keep the offline saves: memory card 1, or card 2 when only that one exists."""
+    for card in OFFLINE_CARDS:
+        if os.path.isdir(card):
+            return card
+    return OFFLINE_CARDS[0]
 
 STEPS = [  # (script step name, short label shown in the Build tab)
     ("prereq", "Check the build tools"),
@@ -98,7 +109,7 @@ DEFAULTS = {
     "unlock_all": True,        # TEKKEN4_UNLOCK_ALL: all characters unlocked from the start (save file untouched)
     "aa": True,                # TEKKEN4_AA: on = fxaa (the runtime's default), off = off
     "progressive": True,       # TEKKEN4_PROGRESSIVE: the game's own 480p mode (no interlace lines)
-    "auto_vs": True,           # online: boot straight to VS character select (net_play.ps1 -NoAutoVs when off)
+    "auto_vs": True,           # online: boot straight to VS character select (net_play.py -NoAutoVs when off)
     "widescreen": False,       # TEKKEN4_WIDESCREEN: 16:9 fights (wider view, HUD kept 4:3); works online with any mix
     "runtime_exe": "",         # optional: use this ps2EntryRunner.exe instead of the one the build made
     "last_run": None,          # {"time":..., "seconds":..., "exit":..., "ok":bool, "log":path, "note":...}
@@ -231,7 +242,7 @@ def us_tree(root=None):
 
 
 def ps2recomp_tree():
-    """Same rule as tools\\build_game.ps1: TEKKEN4_SRC, else a vendored deps\\ps2recomp (release), else us_tree()."""
+    """Same rule as tools\\build_game.py: TEKKEN4_SRC, else a vendored deps\\ps2recomp (release), else us_tree()."""
     if bundled_toolchain() or IS_RELEASE:
         return os.path.join(ROOT, "deps", "ps2recomp")
     if os.environ.get("TEKKEN4_SRC"):
@@ -281,7 +292,7 @@ def find_runtime(s=None):
         if not _current_runner(path):
             continue
         return os.path.abspath(path), why
-    return None, "the game is not built yet: use the Build game tab"
+    return None, "the game is not built yet: use the Build tab"
 
 
 def inside_root(path):
@@ -512,17 +523,9 @@ if prebuilt_release():
 
 
 # ------------------------------------------------------------------ Wine / Proton (Linux, Steam Deck)
-# docs/LINUX_STEAM_DECK.md. The build (tools\build_game.ps1) and the online helper (tools\net_play.ps1) are PowerShell
-# scripts. Windows always has PowerShell; Wine and Proton ship only a stand-in powershell.exe that does not run
-# scripts (a build would stop at once or "finish" with nothing built; not seen live: no Linux PC here). Under Wine
-# the launcher asks PowerShell once whether it answers, and says so instead. On Windows nothing is asked.
+# docs/LINUX_STEAM_DECK.md. The build (tools\build_game.py) and Play by IP (tools\net_play.py) run on the Windows
+# Python of this folder: nothing the launcher starts needs PowerShell, so nothing is refused under Wine or Proton.
 _WINE = []
-_POWERSHELL = []
-POWERSHELL_PROBE = "Write-Output ('t4' + 'ps' + 'ok')"      # the answer is not in the command line itself
-NO_POWERSHELL = ("This PC runs the launcher under Wine or Proton (Linux, Steam Deck). Tekken 4's build and online "
-                 "helper are PowerShell scripts, and Wine/Proton have no working PowerShell. Build the game on "
-                 "Windows, or install PowerShell 7 into this Wine prefix (untested). Offline play of a game built "
-                 "here is not affected. See docs\\LINUX_STEAM_DECK.md.")
 
 
 def wine_version(nt=None):
@@ -545,37 +548,12 @@ def wine_version(nt=None):
     return found
 
 
-def powershell_problem(run=None, wine=None):
-    """'' when PowerShell can run the launcher's scripts, else NO_POWERSHELL. Only under Wine is PowerShell asked
-    (once per launcher start, 20 s at most); on Windows this returns '' at once. `run`/`wine`: tests."""
-    if not (wine if wine is not None else wine_version()):
-        return ""
-    if run is None and _POWERSHELL:
-        return _POWERSHELL[0]
-    try:
-        r = (run or subprocess.run)(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", POWERSHELL_PROBE],
-                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                                    timeout=20, creationflags=NO_WINDOW)
-        answer = "t4psok" in (r.stdout or "")
-    except (OSError, subprocess.SubprocessError):
-        answer = False
-    problem = "" if answer else NO_POWERSHELL
-    if run is None:
-        _POWERSHELL.append(problem)
-    return problem
-
-
 def check_prereqs():
-    """List of dicts {id, name, ok, detail, fix}. Mirrors the prereq step of tools\\build_game.ps1."""
+    """List of dicts {id, name, ok, detail, fix}. Mirrors the prereq step of tools\\build_game.py."""
     items = []
 
     def add(id_, name, ok, detail, fix=""):
         items.append({"id": id_, "name": name, "ok": bool(ok), "detail": detail, "fix": "" if ok else fix})
-
-    if wine_version():          # never on Windows: there PowerShell is part of the system
-        ps = powershell_problem()
-        add("powershell", "PowerShell (Wine/Proton)", not ps, "answers" if not ps else "Wine's stand-in only",
-            ps)
 
     if prebuilt_release():
         for id_, name, rel in (("python", "Python (included)", r"python\python.exe"),
@@ -918,13 +896,13 @@ def play_problems(s):
     out = []
     exe, why = find_runtime(s)
     if not exe:
-        out.append("The game is not built yet. Open the 'Build game' tab and press BUILD GAME.")
+        out.append("The game is not built yet. Open the 'Build' tab and press BUILD GAME.")
     if not os.path.isfile(GAME_ELF):
-        out.append("game\\disc\\SLUS_203.28 is missing: the build unpacks it from your ISO (Build game tab).")
+        out.append("game\\disc\\SLUS_203.28 is missing: the build unpacks it from your ISO ('Build' tab).")
     iso = effective_iso(s)
     if not iso:
         iso = s.get("iso") or ""
-        out.append("Your Tekken 4 ISO is needed for the game's data and sound: choose it in the 'Build game' tab"
+        out.append("Your Tekken 4 ISO is needed for the game's data and sound: choose it in the 'Build' tab"
                    + (" (saved path not found: %s)." % iso if iso else "."))
     return out
 
@@ -1127,9 +1105,6 @@ def online_command(s, role, peer="", port=7400, rounds=None):
     'a.b.c.d:port' (parse_peer)."""
     if role not in ("host", "join"):
         raise ValueError("Choose Host or Join.")
-    ps = powershell_problem()          # tools\net_play.ps1 (Wine/Proton only; '' on Windows)
-    if ps:
-        raise ValueError(ps)
     if role == "join":
         peer, port = parse_peer(peer, port)     # a port after the colon wins; the field is checked only without one
     else:
@@ -1144,7 +1119,7 @@ def online_command(s, role, peer="", port=7400, rounds=None):
     if found is not None and found != TEKKEN4_DISC_ID:
         # The game reads the disc image itself and the check between the PCs does not cover it: never go online
         # with an image that is proven to be another disc.
-        raise ValueError(other_disc_text(found) + " Choose your Tekken 4 image in the 'Build game' tab.")
+        raise ValueError(other_disc_text(found) + " Choose your Tekken 4 image in the 'Build' tab.")
     exe = find_runtime(s)[0]
     exe_dir = os.path.dirname(exe)
     build_dir = os.path.dirname(exe_dir)
@@ -1153,7 +1128,7 @@ def online_command(s, role, peer="", port=7400, rounds=None):
         raise ValueError("Online needs a local build under <source>/out/<build>/ps2xRuntime. Select that runtime first.")
     if not os.path.isfile(os.path.join(exe_dir, "t4net_build.json")):
         raise ValueError("The online build identity (t4net_build.json) is missing. Build the game again in the "
-                         "'Build game' tab.")
+                         "'Build' tab.")
     cmd = [player_python(), "-I", "-u", os.path.join(ROOT, "tools", "net_play.py"), "-Port", str(port), "-Iso", iso,
            "-Src", os.path.dirname(out_dir), "-BuildDir", os.path.basename(build_dir), "-Delay", "auto", "-Sound", "1",
            "-PreflightTimeoutSeconds", str(PREFLIGHT_TIMEOUT_S)]

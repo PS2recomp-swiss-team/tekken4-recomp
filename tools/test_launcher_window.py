@@ -41,6 +41,20 @@ class TextTests(unittest.TestCase):
         cmd = (ROOT / "Tekken4.cmd").read_text(encoding="utf-8")
         self.assertNotIn("TEST_ONLINE_DE", cmd)
 
+    def test_tabs_and_buttons_are_called_by_their_names(self):
+        """The tab is 'Build', the buttons are 'Start online' and 'Open build log' (BUILD GAME is written like that)."""
+        core_source = (ROOT / "launcher" / "t4core.py").read_text(encoding="utf-8")
+        for gone in ("Build game", "START ONLINE", "build.log"):
+            self.assertNotIn(gone, SOURCE, gone)
+            self.assertNotIn(gone, core_source, gone)
+        for name in ('t("Build")', 't("Start online")', 't("Open build log")', 't("BUILD GAME")'):
+            self.assertIn(name, SOURCE, name)
+        with patch.object(core, "find_runtime", return_value=(None, "")), \
+                patch.object(core, "effective_iso", return_value=""):
+            problems = core.play_problems({})
+        self.assertEqual("The game is not built yet. Open the 'Build' tab and press BUILD GAME.", problems[0])
+        self.assertTrue(all("Build game" not in text for text in problems))
+
     def test_no_bytecode_is_written_into_the_game_folder(self):
         self.assertLess(SOURCE.index("sys.dont_write_bytecode = True"), SOURCE.index("import t4core"))
 
@@ -68,6 +82,11 @@ class TextTests(unittest.TestCase):
         self.assertEqual("The two games went out of sync. Close both and send us the logs.", win.online_text("desync")[0])
         self.assertEqual("The box 'Start at VS character select' must be the same on both PCs.",
                          win.online_text("settings")[0])
+        self.assertEqual("Not ready: build the game first ('Build' tab).", win.online_text("not_ready")[0])
+        self.assertIn("They must press 'Start online' too.", win.online_text("waiting")[0])
+        self.assertIn("pressed 'Start online' too", win.online_text("timeout")[0])
+        self.assertEqual("The build check failed. Build the game again in the 'Build' tab.",
+                         win.online_text("identity")[0])
         self.assertEqual("Both players need the same Tekken 4 version and the same USA disc image. Update both, build "
                          "again.", win.online_text("mismatch")[0])
         timeout = win.online_text("timeout", "47741")[0]
@@ -285,6 +304,67 @@ class WindowFlowTests(unittest.TestCase):
         self.assertNotIn("iso", app.settings)
         self.assertFalse(app.build_busy)
 
+    def test_build_starts_under_wine_without_powershell(self):
+        """The build is plain Python: under Wine nothing asks for PowerShell and nothing is refused."""
+        def never(*_a, **_k):
+            raise AssertionError("a process was started")
+        app = fake_app(var_iso=MagicMock(get=MagicMock(return_value=r"C:\x\Tekken4.iso")), set_step=MagicMock(),
+                       _leave_idle_lobby=MagicMock(), btn_build=MagicMock(), btn_dry=MagicMock(),
+                       btn_cancel=MagicMock(), lbl_build=MagicMock(), log=MagicMock(), log_add=MagicMock(),
+                       after=MagicMock(), ask_microsoft_terms=never, _build_thread=MagicMock(),
+                       _tick=MagicMock())
+        with patch.object(win.os.path, "isfile", return_value=True), \
+                patch.object(core, "wine_version", return_value="Wine 10.0"), \
+                patch.object(core.subprocess, "run", never), patch.object(core.subprocess, "Popen", never), \
+                patch.object(core, "accept_iso", return_value=(True, "")), \
+                patch.object(core, "bundled_toolchain", return_value=False), \
+                patch.object(core, "LogTail"), patch.object(win.threading, "Thread") as thread, \
+                patch.object(win, "messagebox") as box:
+            win.App.on_build(app, False)
+        box.showerror.assert_not_called()
+        box.showinfo.assert_not_called()
+        self.assertTrue(app.build_busy)
+        command = thread.call_args.kwargs["args"][0]
+        self.assertTrue(command[3].endswith("build_game.py"), command)
+        self.assertFalse(any("powershell" in arg.lower() or arg.lower().endswith(".ps1") for arg in command))
+
+    def test_the_saves_button_opens_the_offline_memory_card(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        cards = tuple(os.path.join(tmp, "game", "disc", name) for name in ("mc0", "mc1"))
+        save = os.path.join(tmp, "save")
+        with patch.object(core, "OFFLINE_CARDS", cards), patch.object(core, "SAVE_DIR", save):
+            self.assertEqual(cards[0], core.offline_saves_dir())          # nothing saved yet: card 1 is named
+            app = fake_app()
+            with patch.object(win, "messagebox") as box, patch.object(win.os, "startfile", create=True) as start:
+                win.App.open_path(app, core.offline_saves_dir())
+            start.assert_not_called()
+            self.assertIn(cards[0], box.showinfo.call_args.args[1])
+            self.assertFalse(os.path.exists(cards[0]))                    # looking never makes an empty card
+            os.makedirs(cards[1])
+            self.assertEqual(cards[1], core.offline_saves_dir())
+            os.makedirs(cards[0])
+            self.assertEqual(cards[0], core.offline_saves_dir())
+        self.assertEqual(os.path.join(os.path.dirname(core.GAME_ELF), "mc0"), core.OFFLINE_CARDS[0])
+        self.assertNotEqual(os.path.normcase(core.SAVE_DIR), os.path.normcase(os.path.dirname(core.OFFLINE_CARDS[0])))
+        self.assertIn("command=lambda: self.open_path(core.offline_saves_dir()))", SOURCE)
+        self.assertNotIn("self.open_path(core.SAVE_DIR", SOURCE)
+
+    def test_settings_name_both_folders_and_what_the_input_delay_is_for(self):
+        for text in ('t("Offline saves:")', "core.OFFLINE_CARDS[0]", 't("Controls and online logs:")',
+                     't("Used for lobby matches. Play by IP always uses Auto.")'):
+            self.assertIn(text, SOURCE, text)
+        self.assertNotIn("Saves go to", SOURCE)
+        with patch.object(core, "find_runtime", return_value=(os.path.join(
+                core.ROOT, "src", "out", "runtime", "ps2xRuntime", "ps2EntryRunner.exe"), "settings")), \
+                patch.object(core, "play_problems", return_value=[]), \
+                patch.object(core, "effective_iso", return_value="game.iso"), \
+                patch.object(core, "iso_disc_id", return_value=None), \
+                patch.object(core.os.path, "isfile", return_value=True):
+            for delay in ("auto", "0", "4"):          # the setting is for lobby matches: Play by IP stays on Auto
+                command = core.online_command({"input_delay": delay}, "host")
+                self.assertEqual("auto", command[command.index("-Delay") + 1])
+
     def test_copy_copies_the_address_alone(self):
         app = fake_app(_online_addrs=["192.0.2.10", "198.51.100.7"], lbl_online_addr=MagicMock(),
                        clipboard_clear=MagicMock(), clipboard_append=MagicMock())
@@ -398,7 +478,7 @@ class SelftestTests(unittest.TestCase):
         with patch.object(core, "find_runtime", return_value=(runtime, "settings")), \
                 patch.object(core, "play_problems", return_value=[]), \
                 patch.object(core, "effective_iso", return_value="game.iso"), \
-                patch.object(core, "powershell_problem", return_value=""),                 patch.dict(os.environ, {"USERPROFILE": self.tmp, "HOME": self.tmp}):
+                patch.dict(os.environ, {"USERPROFILE": self.tmp, "HOME": self.tmp}):
             checks = {name: (ok, detail) for name, ok, detail in win.selftest_checks(core)}
         self.assertEqual((True, "host and join commands ok"), checks["online commands"])
 

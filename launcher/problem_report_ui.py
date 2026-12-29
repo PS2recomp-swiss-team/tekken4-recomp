@@ -39,8 +39,11 @@ class Result:
 
 def discover(root):
     groups = []
-    for name, title in zip(report.LOG_FILES, (N_("Last run"), N_("Previous run"), N_("Build log"))):
-        path = Path(root) / name
+    titles = (N_("Last run"), N_("Previous run"), N_("Build log"), N_("Last online match"),
+              N_("Last online match, frame by frame"))
+    assert len(titles) == len(report.LOG_FILES)
+    for name, title in zip(report.LOG_FILES, titles):
+        path = report.source_path(root, name)
         report._no_links(path)
         if path.is_file() and path.stat().st_size <= report.MAX_LOG_BYTES:
             groups.append(Group(name, title, path.stat().st_size))

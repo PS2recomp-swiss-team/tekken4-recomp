@@ -624,7 +624,9 @@ def _launch(root, confirm=False):
 
 
 UNPACK_AGAIN = ("The last update was interrupted and cannot be undone automatically.\n\nUnpack the newest Tekken 4 "
-                "Online zip over this folder. Your game, saves and settings stay.")
+                "Online zip into a new folder and use that one. To keep your saves and settings, copy save, "
+                "game\\disc\\mc0, game\\disc\\mc1 and launcher\\settings.json from this folder into it. Then build "
+                "the game again.")
 FOLDER_IN_USE = ("The last update was interrupted. The previous version cannot be put back yet because another program "
                  "is using this folder.\n\nClose programs that use it, such as File Explorer or a virus scan, then "
                  "start Tekken 4 Online again.")

@@ -257,6 +257,12 @@ class Tests(unittest.TestCase):
         (self.work / "plan.json").write_text("")
         (self.root / "launcher/updater.py").unlink()
         self.assertEqual(self.finish(), (0, [u.UNPACK_AGAIN]))
+        # The zip has a top folder of its own: unpacking "over this folder" never repaired anything.
+        self.assertNotIn("over this folder", u.UNPACK_AGAIN)
+        self.assertIn("into a new folder", u.UNPACK_AGAIN)
+        for keep in ("save", "game\\disc\\mc0", "game\\disc\\mc1", "launcher\\settings.json"):
+            self.assertIn(keep, u.UNPACK_AGAIN)
+        self.assertLess(len(u.UNPACK_AGAIN), 340)
         self.assertTrue((self.work / "plan.json").exists())
 
     def test_busy_folder_is_said_and_the_next_start_goes_on(self):

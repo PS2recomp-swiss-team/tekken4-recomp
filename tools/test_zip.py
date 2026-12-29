@@ -56,7 +56,7 @@ REVIEWED_CLIENT = {
         "b29c96980b6ba60f9a17ed54a07850bd624d45d241917645adbde4d25778665e",
         ("personal or machine-specific path",)),
     "launcher/t4_launcher.pyw": (
-        "4f80eecb4ecb7e52b23a5f16c17e5f49370cca090482af720d4003a9c275bcec",
+        "cceec671f1f8ec66b3029c4f4b5daddd22a1f32641bf7f89d97db42ced75aa61",
         ('unreviewed server URL',)),
     "launcher/t4_online.py": (
         "cb78564f28847e896313caa4b4de800a688bfc1161b7d4663ca9a0d8cf38dc30",

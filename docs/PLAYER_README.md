@@ -28,12 +28,12 @@ Save each player's buttons. Online you use player 1's controls. F11 or Alt+Enter
 Sign in with a T5DR Online account, register or play as a guest. Outside managed setup, you can use
 a saved T5DR session if offered. On a shared PC, turn off **Remember me** and log out when you leave.
 
-Choose **Quick Match** or join a room. **Ranked** needs an account.
+Choose **Quick match** or join a room. **Ranked match** needs an account.
 Check the ping and accept the offer. Pick a fighter in the game.
 Return to the launcher for the result and rematch. Features depend on the server.
 
 For **Play by IP**, one player hosts and the other enters the host's address.
-Use the same port (UDP 7400 by default) and the same **Start at VS character select** setting.
+Use the same port (UDP 7400 by default) and the same choice for **Start at VS character select on both PCs**.
 The host forwards the port or both players use a shared VPN. Only share your address
 with your opponent. There is no password. Start on both PCs at about the same time.
 
@@ -44,7 +44,9 @@ After **Stop session** or a crash, the other player may wait about 20 seconds.
 
 Finish playing first. Use **Check for updates** in Tekken 4 Online or update through the
 launcher that manages your install. Rebuild when asked. Both players need the same build.
-For a manual update, extract into a fresh folder and keep your old saves and settings.
+For a manual update, extract the new zip into a fresh folder. To keep your saves and settings, copy
+`save\`, `game\disc\mc0`, `game\disc\mc1` and `launcher\settings.json` from the old folder into it,
+then build again. In an OpenRecomp-FGC install the settings file is `settings.json` in the Tekken 4 folder.
 
 ## Speed and reports
 
@@ -53,9 +55,10 @@ on heavy stages (Mall, Arena, Building). Try Low or Lowest in Settings.
 A safer choice for 60 fps in fights (estimate) is 6 cores from about 2018, or 4 cores from about 2016 with a high clock.
 This is an estimate, not a measured minimum: results on a real old PC may vary.
 
-Use **Check my problem** for local checks. In **Report a problem**, save the report or choose to send it.
-The Save problem report option lets you review the zip first. Never send your disc, saves or login files.
+Use **Check my problem...** for local checks. In **Report a problem...**, send the report or save it.
+**Save report** lets you review the zip first. Never send your disc, saves or login files.
 The latest logs are `logs\launcher\last_run.log` and `logs\launcher\previous_run.log`.
+An online match from the lobby also writes `save\net.log` and `save\rb_frames.log`.
 Fight speed below 100% means the game ran slowly. The likely limit is a hint from CPU counters.
 See `docs\KNOWN_ISSUES.md` for troubleshooting and `docs\LINUX_STEAM_DECK.md` for Linux.
 

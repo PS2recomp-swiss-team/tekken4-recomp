@@ -13,15 +13,16 @@ Both players must update and rebuild. Two-PC internet play still needs testing.
   DS-Lite / CGNAT only a VPN works. Windows Firewall asks twice (Python for the check, then the game): allow both.
   A failed connection that leaves an offline game running is not an online session: close it and start again on
   both PCs.
-* **Same version and same box on both PCs.** 0.1.6-beta and 0.1.7 cannot play each other. The box "Start at
-  VS character select" must be the same on both PCs; the launcher says so when it differs.
+* **Same version and same box on both PCs.** 0.1.6-beta and 0.1.7 cannot play each other. The box
+  "Start at VS character select on both PCs" must be set the same way; the launcher says so when it differs.
 * **Both players should use the same launcher.** The Tekken 4 launcher's direct play together with OpenRecomp-FGC's
   Direct IP page has not been tested.
 * **A stopped game is noticed late.** When a game window is closed normally, the other game notices at once; when a
   game is ended with Stop session, killed or crashes, after about 20 seconds.
 * **Online still pays the boot cost.** Every online match or new opponent starts both games again (about 20
   seconds). The rematch question in the game is off by default and not tested between two PCs.
-* Online games use an empty memory card in their own log folder, not your offline save. Sound is always on online.
+* Online games use an empty memory card, not your offline save: `save\mc0` in a lobby match, the session's own
+  folder under `logs\net\` in Play by IP. Sound is always on online.
 
 ## Game
 
@@ -61,5 +62,11 @@ Both players must update and rebuild. Two-PC internet play still needs testing.
 ## Reporting a problem
 
 Stop on a desync, different results on the two PCs, a lasting stall or a lost connection. Keep both players' logs
-(`logs\net\...` and `logs\launcher\last_run.log`, or Tekken 4 > Collect logs in OpenRecomp-FGC) and say what you
-were doing. Never send your disc image, game files, saves or memory dumps.
+before the next match and say what you were doing:
+
+* always `logs\launcher\last_run.log`;
+* after a lobby match `save\net.log` and `save\rb_frames.log` (the next match writes them again);
+* after Play by IP the newest folder under `logs\net\`.
+
+**Report a problem...** in the launcher packs the first two for you, with addresses and folder names removed. In
+OpenRecomp-FGC use Tekken 4 > Collect logs. Never send your disc image, game files, saves or memory dumps.
