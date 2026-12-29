@@ -62,6 +62,31 @@ class NetGoodbyeSource(unittest.TestCase):
         driver = (ROOT / "online" / "t4lobby" / "match_driver.py").read_text(encoding="utf-8")
         rule = re.search(r'RE_SILENT = re\.compile\(r"(.*)"\)', driver).group(1)
         self.assertEqual(re.search(rule, line.group(1).replace("%llu", "8400")).group(1), "8400")
+        # ... and for how long this game had stood still (the opponent's game hangs, its connection answers: RE_STOOD)
+        line = re.search(r'if \(!s\.lost && s\.waitSinceMs\)\s*note\("([^"]*)",\s*'
+                         r'static_cast<unsigned long long>\(nowMs\(\) - s\.waitSinceMs\)\);', body)
+        rule = re.search(r'RE_STOOD = re\.compile\(r"(.*)"\)', driver).group(1)
+        self.assertEqual(re.search(rule, line.group(1).replace("%llu", "25000")).group(1), "25000")
+
+    def test_a_closed_window_does_not_wait_for_the_opponent(self):
+        # The window's thread waits for the game thread, and that one stood in waitRemote() for up to 20 s (120 s in the
+        # handshake) when the opponent's game was gone. tools/test_net_end.py runs these waits; this is the wiring.
+        code = re.sub(r"//[^\n]*", "", NET)
+        self.assertNotRegex(code, r"\brx\.wait\(")                # no wait without a limit
+        self.assertEqual(code.count("closing(s)"), 2)             # waitUntil(), waitRemote()
+        source = (ROOT / "runtime" / "tekken4_rollback_overrides.cpp").read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+        self.assertIn("bool npClosing() { return g_runtime && g_runtime->isStopRequested(); }", source)
+        start = source.index("if (!t4net::start(c))")
+        self.assertLess(source.index("c.closing = npClosing;"), start)
+        # A frame without the opponent's input is not played, and no failed handshake is reported.
+        self.assertRegex(source, r"if \(rc < need && !t4net::peerLost\(\)\)\n\s*return;")
+        handshake = source[source.index("void npHandshake()"):]
+        self.assertLess(handshake.index("if (npClosing())"), handshake.index('npFinishResult("handshake_failed"'))
+        # Exit steps run in reverse order: goodbye, log, match result, and last the pad threads (a device call can take
+        # seconds, and the guard that starts with the goodbye must not cut off the result).
+        steps = ["(void)ps2_host_pad::rawRaylibOnly();", "tekken4_online_result::configure(-1);",
+                 'g_log = t4net::openAsyncLog("rb_frames.log");', "!npConfigure(runtime)"]
+        self.assertEqual(sorted(steps, key=source.index), steps)
 
     def test_result_and_log_are_written_when_the_window_is_closed(self):
         # quick_exit skips atexit handlers: the winner who closes right after the last round would have no result.

@@ -134,6 +134,7 @@
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/gs/gs_frontend.h"
+#include "runtime/ps2_host_pad.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_rollback.h"
 #include "runtime/ps2_rollback_cuts.h"
@@ -2761,12 +2762,24 @@ namespace tekken4_rollback
         }
     }
 
+    // The player has closed the window: the main thread waits for the game thread to end, nothing is played any more.
+    bool npClosing() { return g_runtime && g_runtime->isStopRequested(); }
+
     void npHandshake()
     {
         const auto t0 = std::chrono::steady_clock::now();
         std::fprintf(g_log, "NET waiting for the peer (handshake)\n");
         std::fflush(g_log);
-        if (!t4net::waitConnected())
+        const bool connected = t4net::waitConnected();
+        if (connected)
+            g_np.delay = t4net::agreeDelay(1500);
+        if (npClosing())
+        {
+            std::fprintf(g_log, "NET closed by the player %s\n", connected ? "right after the handshake" : "before the handshake");
+            g_np.failed = true;
+            return;
+        }
+        if (!connected)
         {
             std::fprintf(g_log, "NET no session (%s): the game runs offline\n", t4net::failure() ? t4net::failure() : "?");
             g_np.failed = true;
@@ -2779,7 +2792,6 @@ namespace tekken4_rollback
             npFinishResult("handshake_failed", g_frame, t4net::failure());
             return;
         }
-        g_np.delay = t4net::agreeDelay(1500);
         g_np.sessionSeed = t4net::sessionSeed();
         g_rm.on = (t4net::agreedFeatures() & t4net::kFeatRematchQuestion) != 0;
         std::fprintf(g_log, "REMATCH question in the game: %s (this game %s)\n", g_rm.on ? "on" : "off",
@@ -3356,6 +3368,8 @@ namespace tekken4_rollback
             if (ms > 200.0)
                 std::fprintf(g_log, "NET frame %" PRIu64 " waited %.0f ms for the peer's input up to %" PRIu64 " (%s)\n", f, ms,
                              waitNeed - 1u, lockstep ? "lockstep" : "prediction window");
+            if (rc < need && !t4net::peerLost())
+                return; // the player closes the game while it stands still: this frame is not played
         }
 
         if (g_np.autoVs && !g_np.autoVsReleased && t4net::peerLost())
@@ -3707,7 +3721,7 @@ namespace tekken4_rollback
         g_np.ring.resize(ring);
         g_np.ringFrame.assign(ring, ~0ull);
         g_np.ringCycle.assign(ring, 0u);
-        (void)runtime;
+        c.closing = npClosing;
         if (!t4net::start(c))
         {
             RUNTIME_LOG("[rollback] netplay transport did not start (see net.log)\n");
@@ -4201,7 +4215,12 @@ namespace tekken4_rollback
 
 #ifdef TEKKEN4_NETPLAY
         if (g_cfg.mode == Mode::Net)
+        {
+            // Exit steps run in reverse order: goodbye to the opponent, rb_frames.log, the match result, and last the
+            // pad threads (one can be inside a device call). So the pads start first.
+            (void)ps2_host_pad::rawRaylibOnly();
             tekken4_online_result::configure(-1);
+        }
 #endif
 #ifdef TEKKEN4_NETPLAY
         // Netplay: rb_frames.log is written by a thread of its own (t4net::openAsyncLog). The game thread used to

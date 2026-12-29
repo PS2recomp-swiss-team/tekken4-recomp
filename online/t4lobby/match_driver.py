@@ -10,6 +10,8 @@ from .i18n import t
 
 RE_SILENT = re.compile(r"goodbye: the last packet from the opponent came (\d+) ms ago")
 SILENT_MS = 1000        # packets come 60 times a second: after this long the opponent's game is gone
+RE_STOOD = re.compile(r"goodbye: this game had stood still for (\d+) ms")
+STOOD_MS = 20000        # its connection still answers but its game hangs: as long as the game's own timeout
 
 
 class MatchDriver:
@@ -168,13 +170,16 @@ class MatchDriver:
         return str(data.get("reason") or "ended")
 
     def _silent(self):
-        """The opponent's game had sent nothing for a while when this one was closed."""
+        """This game stood still when it was closed: the opponent's game was gone, or hung."""
         try:
             text = (self.folder / "net.log").read_text(encoding="utf-8", errors="replace")
         except OSError:
             return False
-        ages = RE_SILENT.findall(text)
-        return bool(ages) and int(ages[-1]) >= SILENT_MS
+        for line, limit in ((RE_SILENT, SILENT_MS), (RE_STOOD, STOOD_MS)):
+            ms = line.findall(text)
+            if ms and int(ms[-1]) >= limit:
+                return True
+        return False
 
     def _closed(self, end):
         """A connected ranked game ended without a result, with the opponent still there. T5DR's rule: the player

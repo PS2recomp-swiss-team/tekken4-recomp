@@ -85,6 +85,9 @@ namespace t4net
         double simLatencyMs = 0, simJitterMs = 0, simLossPercent = 0;
         uint32_t simSeed = 1;
         std::string logPath = "net.log";
+        // True once the player closes the game: its window stays until the game thread has ended, so every wait for
+        // the opponent then ends, whatever has arrived. nullptr = never.
+        bool (*closing)() = nullptr;
     };
 
     // Socket + receive/tick threads; the handshake starts at once in the background.
@@ -92,7 +95,7 @@ namespace t4net
     bool enabled();
     int slot(); // 0 = host (P1, pad port 1), 1 = join (P2)
 
-    // Blocks until the handshake is done (or failed / timed out): true when connected.
+    // Blocks until the handshake is done (or failed / timed out / the player closes the game): true when connected.
     bool waitConnected();
     const char *failure();    // non-null once connecting failed for good
     bool peerLost();
@@ -122,8 +125,8 @@ namespace t4net
     bool remoteOrPredict(uint32_t frame, PadInput *out, uint32_t *contig);
     uint32_t remoteContig();  // the peer's inputs are known for every frame < this
     uint32_t peerAck();       // the peer has our inputs for frames < this
-    // Waits until the peer's input for `frame` is here, the session is lost, or ms passed (UINT32_MAX = no limit
-    // but the session's timeout). Returns remoteContig().
+    // Waits until the peer's input for `frame` is here, the session is lost, the player closes the game, or ms passed
+    // (UINT32_MAX = no limit but the session's timeout). Returns remoteContig().
     uint32_t waitRemote(uint32_t frame, uint32_t ms);
     // The same with a microsecond limit (the early-rollback wait before a frame's vblank time; never resends).
     uint32_t waitRemoteUs(uint32_t frame, uint32_t us);

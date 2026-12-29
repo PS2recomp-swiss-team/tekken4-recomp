@@ -1,7 +1,8 @@
 """Builds tools/net_end_test.cpp with the real runtime/tekken4_net.cpp (MSVC) and closes games:
-a closed game's process ends at once with its whole log written, the other game hears of it at once, and an exit step
-that hangs is cut off. Found with two real games (0.1.7): the closed game stayed alive without a window, both launchers
-reported a lost connection and the ranked match did not count.
+a closed game's process ends at once with its whole log written, the other game hears of it at once, an exit step that
+hangs is cut off, and a game that stands still because the opponent's game is gone closes at once as well. Found with
+two real games (0.1.7): the closed game stayed alive without a window, both launchers reported a lost connection and the
+ranked match did not count.
     python -I tools/test_net_end.py     (skips when no Visual Studio C++ compiler is installed)"""
 import os
 import re
@@ -9,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -103,6 +105,57 @@ class NetEndTest(unittest.TestCase):
 
     def test_a_closed_game_ends_and_the_opponent_hears_it_at_once(self):
         self.assertLess(self.pair("close", 8), 1.5)
+
+    def standing(self, mode, opponent):
+        """A game that stands still is closed after 2 s; the numbers of its goodbye. The opponent: "host" (its game is
+        killed like a crash), "mute" (it hangs, its connection answers) or None (it never came)."""
+        port = str(free_port())
+        name = "%s-%s" % (mode, opponent)
+        host = opponent and subprocess.Popen([self.exe, opponent, port, self.path(name + "-host.net")],
+                                             stdout=subprocess.PIPE, text=True)
+        game = subprocess.Popen([self.exe, mode, port, self.path(name + ".net")], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True)
+        limit = threading.Timer(60, game.kill)      # a game that never says a word fails the test, it does not hang it
+        limit.start()
+        try:
+            self.assertEqual(game.stdout.readline().strip(), "waiting")
+            if opponent == "host":
+                host.kill()
+            time.sleep(2)
+            game.stdin.write("\n")
+            game.stdin.flush()
+            self.assertEqual(game.stdout.readline().strip(), "closing")
+            start = time.monotonic()
+            try:
+                self.assertEqual(game.wait(6), 0)
+            except subprocess.TimeoutExpired:
+                self.fail("the closed window still waits for the opponent after 6 s")
+            self.assertLess(time.monotonic() - start, 1.5)
+        finally:
+            limit.cancel()
+            for proc in filter(None, (game, host)):
+                proc.kill()
+                proc.wait()
+                proc.stdout.close()
+            game.stdin.close()
+        with open(self.path(name + ".net"), encoding="utf-8") as f:
+            net = f.read()
+        self.assertNotIn("peer lost", net)
+        return [int(ms) for ms in re.findall(r"goodbye: [^\n]*? (\d+) ms", net)]
+
+    def test_a_standing_game_closes_at_once(self):
+        for opponent in ("host", "mute", None):
+            with self.subTest(opponent):
+                said = self.standing("stand" if opponent else "alone", opponent)
+                if opponent is None:
+                    self.assertEqual(said, [])      # no session yet: nobody to say goodbye to
+                    continue
+                packet, stood = said                # the launcher's rules: match_driver.SILENT_MS, STOOD_MS
+                self.assertGreaterEqual(stood, 1000)
+                if opponent == "host":
+                    self.assertGreaterEqual(packet, 1000)
+                else:
+                    self.assertLess(packet, 1000)
 
     def test_an_exit_step_that_hangs_is_cut_off(self):
         took = self.pair("hang", 20)

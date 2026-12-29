@@ -72,13 +72,15 @@ The lobby's `data/fighters.json` (`"fighter_ids": "game"`, `"stage_ids": "game"`
 7. When the opponent leaves, the session report ends with `reason` `peer_lost` once the inputs that had already
    arrived are played, so a match they decide still counts. Closing the window ends an open report with `process_exit`;
    a match decided by then is written with `hash_agreed` null. `net.log` then says how old the opponent's last packet
-   was (`goodbye: the last packet from the opponent came N ms ago`).
-   These steps are bounded (log 2 s, result 3 s), and a guard ends the process 10 s after the window was closed
-   whatever happens: the launcher reports only when the process is gone (`tools/test_net_end.py`).
+   was (`goodbye: the last packet from the opponent came N ms ago`) and, when the game stood still, for how long
+   (`goodbye: this game had stood still for N ms, ...`). A game that waits for the opponent stops waiting when its
+   window is closed. The exit steps are bounded (log 2 s, result 3 s; a guard ends the process 10 s after the first
+   of them): the launcher reports only when the process is gone (`tools/test_net_end.py`).
 
 What the launcher reports when a ranked game ends without a result (`online/t4lobby/match_driver.py`): `quit` when the
 player closed it (a loss), `crash` for any other exit code (does not count), `disconnect` when the opponent was gone
-first (its game said goodbye, or had been silent for a second). A desync is reported at once, while the game still
+first (its game said goodbye, had been silent for a second, or had hung for 20 seconds while this game waited for it).
+A desync is reported at once, while the game still
 runs: the lobby plays that game of the set again.
 
 Log lines in `rb_frames.log`: `MATCH start`, `MATCH round`, `MATCHEND`, `MATCH abandoned`, `MATCHRESULT written`.

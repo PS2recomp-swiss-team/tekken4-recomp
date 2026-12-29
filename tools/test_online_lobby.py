@@ -469,6 +469,11 @@ class Compatibility(unittest.TestCase):
         self.assertEqual(self.ended(0, last_line=line % 1300, session="process_exit"), ("disconnect", "peer_silent"))
         self.assertEqual(self.ended(0, last_line=line % 14, session="process_exit"), ("quit", "quit"))
         self.assertEqual(self.ended(0xC0000005, last_line=line % 8400), ("crash", "exit 3221225477"))
+        # The opponent's game hangs, but its connection still answers: after 20 s that is no quit either. A short wait
+        # (a slow PC, a bad connection) is no way out of a match.
+        stood = line % 14 + "[  61.200] goodbye: this game had stood still for %d ms, waiting for the opponent's next input\n"
+        self.assertEqual(self.ended(0, last_line=stood % 25000, session="process_exit"), ("disconnect", "peer_silent"))
+        self.assertEqual(self.ended(0, last_line=stood % 4000, session="process_exit"), ("quit", "quit"))
 
     def test_a_session_that_was_over_is_not_a_quit(self):
         # After a desync the fight goes on without a result. Ranked: said at once, the lobby plays the game again.

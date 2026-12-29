@@ -4,8 +4,13 @@
 //   net_end_test host <port> <net log>          P1 of a keyed session: says why and how fast it lost the other game
 //   net_end_test close <port> <log> <net log>   P2: 90 frames, then the player closes the window (quick_exit)
 //   net_end_test hang <port> <log> <net log>    the same, but a later exit step never returns
+//   net_end_test stand <port> <net log>         P2: 60 frames, then it waits for an input that never comes ("waiting");
+//                                               a line on stdin closes its window
+//   net_end_test alone <port> <net log>         P2 without an opponent: the same while it waits for the handshake
+//   net_end_test mute <port> <net log>          P1 whose game hangs after 60 frames; its connection still answers
 #include "../runtime/tekken4_net.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +18,8 @@
 #include <thread>
 
 using Clock = std::chrono::steady_clock;
+
+static std::atomic<bool> g_closing{false}; // PS2Runtime::isStopRequested() in the game
 
 static bool session(bool host, int port, const char *netLog)
 {
@@ -27,6 +34,7 @@ static bool session(bool host, int port, const char *netLog)
     c.key = "the key of a lobby match";
     c.connectTimeoutS = 30;
     c.logPath = netLog;
+    c.closing = [] { return g_closing.load(); };
     if (!t4net::start(c) || !t4net::waitConnected())
     {
         std::printf("no session: %s\n", t4net::failure() ? t4net::failure() : "?");
@@ -39,7 +47,38 @@ static bool session(bool host, int port, const char *netLog)
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "";
-    if (!std::strcmp(mode, "host") && argc == 4)
+    const bool stand = !std::strcmp(mode, "stand"), mute = !std::strcmp(mode, "mute");
+    if ((stand || !std::strcmp(mode, "alone")) && argc == 4)
+    {
+        // As in PS2Runtime::run(): closing the window asks the game thread to stop, then waits for it.
+        const auto waiting = [] { std::printf("waiting\n"), std::fflush(stdout); };
+        if (!stand)
+            waiting();
+        std::thread game([&]
+        {
+            if (!session(false, std::atoi(argv[2]), argv[3]))
+                return;
+            for (uint32_t f = 2; f < 62; ++f)
+            {
+                t4net::setLocal(f, {});
+                t4net::waitRemote(f - 2, UINT32_MAX);
+                std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            }
+            waiting();
+            for (uint32_t f = 62; !g_closing && !t4net::peerLost(); ++f)
+            {
+                t4net::setLocal(f, {});
+                t4net::waitRemote(f, UINT32_MAX);
+            }
+        });
+        std::getchar();
+        std::printf("closing\n");
+        std::fflush(stdout);
+        g_closing = true;
+        game.join();
+        std::quick_exit(0);
+    }
+    if ((mute || !std::strcmp(mode, "host")) && argc == 4)
     {
         if (!session(true, std::atoi(argv[2]), argv[3]))
             return 2;
@@ -47,7 +86,8 @@ int main(int argc, char **argv)
         uint32_t known = 0;
         for (uint32_t f = 2; !t4net::peerLost(); ++f)
         {
-            t4net::setLocal(f, {});
+            if (!mute || f < 62)
+                t4net::setLocal(f, {});
             if (t4net::remoteContig() != known)
                 known = t4net::remoteContig(), heard = Clock::now();
             std::this_thread::sleep_for(std::chrono::milliseconds(16));

@@ -228,6 +228,7 @@ namespace t4net
             bool connected = false, lost = false, sentInputs = false, peerSentInputs = false;
             std::string failReason, lostReason;
             uint64_t startMs = 0, lastRxMs = 0, lastSendMs = 0, lastHelloMs = 0, lastPingMs = 0, connectMs = 0;
+            uint64_t waitSinceMs = 0; // the game thread stands still since then for the peer's next input (0 = it runs)
             // TEKKEN4_NET_COALESCE=1: only redundant sendNow calls may be skipped. Protected by mu.
             bool coalesce = false;
             std::array<uint8_t, sizeof(Hdr) + sizeof(InputHdr) + kMaxBatch * sizeof(WireIn) + kHashes * sizeof(WireHash)> lastInput{};
@@ -1353,11 +1354,25 @@ namespace t4net
     bool enabled() { return S().on; }
     int slot() { return S().cfg.role == Role::Host ? 0 : 1; }
 
+    namespace
+    {
+        bool closing(const State &s) { return s.cfg.closing && s.cfg.closing(); }
+
+        // Waits (under the lock) until done(), or until the player closes the game: a peer whose game is gone answers
+        // nothing for up to 20 s, during the handshake for up to 120 s, and the closed window stayed that long.
+        template <class Done>
+        void waitUntil(State &s, std::unique_lock<std::mutex> &lk, Done done)
+        {
+            while (!done() && !closing(s))
+                s.rx.wait_for(lk, std::chrono::milliseconds(20));
+        }
+    }
+
     bool waitConnected()
     {
         State &s = S();
         std::unique_lock<std::mutex> lk(s.mu);
-        s.rx.wait(lk, [&s] { return s.connected || !s.failReason.empty(); });
+        waitUntil(s, lk, [&s] { return s.connected || !s.failReason.empty(); });
         return s.connected && s.failReason.empty();
     }
 
@@ -1478,7 +1493,7 @@ namespace t4net
             return pick;
         }
         std::unique_lock<std::mutex> lk(s.mu);
-        s.rx.wait(lk, [&s] { return s.decided >= 0 || s.lost; });
+        waitUntil(s, lk, [&s] { return s.decided >= 0 || s.lost; });
         s.delay = std::max(0, s.decided);
         const int delay = s.delay;
         if (s.cfg.features && s.featAgreed == kFeatUndecided)
@@ -1488,7 +1503,7 @@ namespace t4net
             if (!s.peerFeatSeen)
                 s.rx.wait_for(lk, std::chrono::milliseconds(400), [&s] { return s.peerFeatSeen || s.lost; });
             if (s.peerFeatSeen)
-                s.rx.wait(lk, [&s] { return s.featAgreed != kFeatUndecided || s.lost; });
+                waitUntil(s, lk, [&s] { return s.featAgreed != kFeatUndecided || s.lost; });
             if (s.featAgreed == kFeatUndecided)
                 s.featAgreed = 0;
         }
@@ -1610,17 +1625,21 @@ namespace t4net
         State &s = S();
         const uint64_t t0 = nowMs();
         std::unique_lock<std::mutex> lk(s.mu);
-        for (;;)
+        if (!s.waitSinceMs)
+            s.waitSinceMs = t0;
+        while (s.remoteContig <= frame && !s.lost)
         {
-            if (s.remoteContig > frame || s.lost)
-                return s.remoteContig;
+            if (closing(s))
+                return s.remoteContig; // waitSinceMs stays: bye() says for how long the game stood still
             const uint64_t now = nowMs();
             if (ms != UINT32_MAX && now - t0 >= ms)
-                return s.remoteContig;
+                break;
             if (now - s.lastSendMs >= 15)
                 sendInputsLocked();
             s.rx.wait_for(lk, std::chrono::milliseconds(2));
         }
+        s.waitSinceMs = 0;
+        return s.remoteContig;
     }
 
     uint32_t waitRemoteUs(uint32_t frame, uint32_t us)
@@ -1738,11 +1757,14 @@ namespace t4net
         std::lock_guard<std::mutex> lk(s.mu);
         if (!s.connected || s.sock == INVALID_SOCKET)
             return;
-        // The launcher reads this line: closing a game that stands still because the opponent's game is gone without a
-        // goodbye (a crash, a lost connection) is not quitting the match.
+        // The launcher reads these lines: closing a game that stands still because the opponent's game is gone without a
+        // goodbye (a crash, a lost connection) or hangs is not quitting the match.
         if (!s.lost)
             note("goodbye: the last packet from the opponent came %llu ms ago",
                  static_cast<unsigned long long>(nowMs() - s.lastRxMs));
+        if (!s.lost && s.waitSinceMs)
+            note("goodbye: this game had stood still for %llu ms, waiting for the opponent's next input",
+                 static_cast<unsigned long long>(nowMs() - s.waitSinceMs));
         const Hdr h = makeHdr(PKT_BYE);
         uint8_t buf[sizeof h + kTag];
         std::memcpy(buf, &h, sizeof h);
