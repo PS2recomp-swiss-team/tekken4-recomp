@@ -1,0 +1,17 @@
+Tekken 4 for PC: OpenRecomp-FGC (launcher) + Tekken 4
+
+No game data is included: you need your own Tekken 4 disc image (USA, SLUS-20328, .iso).
+Nothing to install: the launcher, Python, the compiler and the game program are all inside this zip.
+
+1. Unpack the whole zip into a new, empty folder, for example C:\Games\Tekken4 (not in Program Files).
+2. Double-click "Start OpenRecomp-FGC.cmd". If Windows warns about a downloaded file:
+   "More info" > "Run anyway".
+3. In the launcher: Tekken 4 > Build, choose your .iso, press Build (about 2 minutes the first time).
+4. Play, or Online against other players.
+
+Even easier: install the launcher with OpenRecomp-FGC-Setup-<version>.exe from the launcher's release page,
+then Tekken 4 > Install inside the launcher.
+Tekken 5 Dark Resurrection: inside the launcher, Tekken 5 > Install (needs your own .pkg and .rap).
+
+Folders: OpenRecomp-FGC = the launcher, T4 = Tekken 4. You never need to open them yourself.
+German: START_HIER.txt

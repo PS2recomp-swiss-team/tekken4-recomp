@@ -1,4 +1,4 @@
-Tekken 4 Online 0.1.7-beta
+Tekken 4 Online 0.1.7
 
 Extract the full zip into a new, empty folder. Open Tekken 4 Online.exe.
 Tekken4.cmd opens the same launcher. No other tools are needed.
@@ -10,8 +10,7 @@ Keep the ISO in place. No game files or BIOS are included.
 Use Play offline to set keys or pads. Play online uses player 1's controls.
 Both players must update and rebuild. Use your launcher to update.
 
-Before updating from 0.1.6 in OpenRecomp-FGC, copy T4\launcher\settings.json
-to T4\settings.json if present. Back up any existing file first.
+Updating from 0.1.6? Update OpenRecomp-FGC to 0.1.10 first, then Tekken 4. Your settings stay.
 See README.md for controls, logs and help.
 
 Tests used stand-ins on a fast PC. A 4-core processor from about 2012-2014 can drop below 60 fps

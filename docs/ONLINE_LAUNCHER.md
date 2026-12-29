@@ -6,7 +6,7 @@ For setup and play, see [the player guide](PLAYER_README.md).
 
 A standalone release contains one directory. Its root holds `Tekken 4 Online.exe`,
 `Tekken4.cmd`, `README.txt` and `release.json`. The manifest must have
-`"package": "standalone"` and a version such as `0.1.7-beta`. Both entry points
+`"package": "standalone"` and a version such as `0.1.7`. Both entry points
 use the installation's `python/pythonw.exe -I launcher/t4_launcher.pyw`.
 The installation must be writable for building, saving and updating.
 The application uses the Python standard library and the included Tcl/Tk.
@@ -15,7 +15,7 @@ It requires no other launcher or system Python.
 Build the Unicode Windows starter on a machine with MSVC and the Windows SDK.
 
 ```powershell
-python -I tools/build_launcher_stub.py --version 0.1.7-beta --output "build/online/stub/Tekken 4 Online.exe"
+python -I tools/build_launcher_stub.py --version 0.1.7 --output "build/online/stub/Tekken 4 Online.exe"
 ```
 
 Ship the resulting executable, the launcher Python files and JSON catalogs, notices,
@@ -69,10 +69,8 @@ monitors its logs and reports the verified result for that match. A rematch or
 another game of a set starts a new process. No player enters a match key.
 
 Standalone and RecompLauncher settings remain in `launcher/settings.json`.
-In a bundle, OpenRecomp-FGC replaces the entire launcher directory on update.
-Before updating 0.1.6, copy `T4/launcher/settings.json` to `T4/settings.json`
-if present. The bundle now reads and writes the protected root file. A manual
-overlay can also import the old file when the new one is absent.
+OpenRecomp-FGC 0.1.10 moves the old settings to `T4/settings.json` when updating the bundle.
+The game reads and writes this protected file. On a manual overlay it can still read the old path.
 Online preferences and
 remembered session tokens go to `%APPDATA%\Tekken4Online` or
 `TEKKEN4_ONLINE_DIR`. In managed mode (`RECOMPLAUNCHER=1`), set
@@ -88,8 +86,8 @@ the pinned service advertises `problem_reports`.
 A manual check reads releases of `TheWishin/Tekken4Recomp`. Only a newer
 `Tekken4-Online-v<version>-Windows-x64.zip` is eligible. The updater verifies
 the T4 signature over the version and `SHA256SUMS`, then checks the archive hash,
-member paths and package manifest. For the prerelease tagged `v0.1.7`, the
-asset and signature use `0.1.7` and both game manifests use `0.1.7-beta`.
+member paths and package manifest. The tag without its leading `v` supplies the version for both assets, the signature and both manifests.
+Changing the GitHub prerelease flag leaves that version alone. A suffix in the tag stays in the version.
 The launcher compares the manifest versions numerically. Bundle and managed
 installs disable this path.
 

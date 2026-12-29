@@ -361,6 +361,11 @@ assert t4_cli.play(Path('disc.iso'), {}) == 24
                             LOCALAPPDATA=str(self.profile / "Local"), OPENRECOMP_HOME=str(self.profile / "OpenRecomp"),
                             TEMP=str(tmp), TMP=str(tmp), PATH=str(Path(os.environ.get("SystemRoot", "/")) / "System32"))
             before = set(self.profile.rglob("*"))
+            exe = self.root / "python/python.exe" if self.packaged else sys.executable
+            version_line = subprocess.check_output(
+                [exe, "-I", "-B", self.root / "launcher/t4_cli.py", "--version"],
+                cwd=self.root, env=self.env, text=True, timeout=20)
+            self.assertEqual(version_line.strip(), "0.0.0-old")
             self.iso = self.base / "Meine Disc 日本.iso"
             self.prepare()
             self.start()

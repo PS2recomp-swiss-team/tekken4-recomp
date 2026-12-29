@@ -15,7 +15,7 @@
 .PARAMETER Inputs
   Owner-reviewed input-lock JSON; see docs/RELEASE_DOWNLOADS.md.
 .PARAMETER Version
-  Unique beta version, for example 0.1.0-beta.1.
+  Exact release version, for example 0.1.7.
 .PARAMETER Stage
   New staging folder. Defaults to release-output/T4-<Version> in this tree.
 .PARAMETER Zip
@@ -26,8 +26,10 @@
   New or empty program build folder.
 .PARAMETER ReleaseDir
   Destination for the player zips and SHA256SUMS. Defaults to the folder containing Zip.
-.PARAMETER BundleTemplate
-  Reviewed 0.1.6-beta bundle. Include it to also make OpenRecomp-Tekken4-v<Version>.zip.
+.PARAMETER LauncherRelease
+  Signed OpenRecomp-FGC 0.1.10 release folder for OpenRecomp-Tekken4-v<Version>.zip.
+.PARAMETER Rehearsal
+  Allow an unsigned launcher for local testing only.
 .PARAMETER ScanOnly
   Scan an existing staged folder or zip without packaging. Cannot be combined
   with Inputs, Version, Stage or Zip.
@@ -44,7 +46,8 @@ param(
     [string]$Sysroot = '',
     [string]$Work = '',
     [string]$ReleaseDir = '',
-    [string]$BundleTemplate = '',
+    [string]$LauncherRelease = '',
+    [switch]$Rehearsal,
     [string]$ScanOnly = ''
 )
 
@@ -53,7 +56,7 @@ Set-StrictMode -Version 2
 $Root = Split-Path -Parent $PSScriptRoot
 
 if ($ScanOnly) {
-    if ($Inputs -or $Version -or $Stage -or $Zip -or $Sysroot -or $Work -or $ReleaseDir -or $BundleTemplate) {
+    if ($Inputs -or $Version -or $Stage -or $Zip -or $Sysroot -or $Work -or $ReleaseDir -or $LauncherRelease -or $Rehearsal) {
         throw '-ScanOnly cannot be combined with packaging arguments.'
     }
     if (-not (Test-Path -LiteralPath $ScanOnly)) {
@@ -110,7 +113,8 @@ if ($ScanOnly) {
     $Arguments += @('--inputs', $Inputs, '--version', $Version, '--stage', $Stage, '--zip', $Zip,
                     '--sysroot', $Sysroot, '--work', $Work)
     if ($ReleaseDir) { $Arguments += @('--standalone-dir', $ReleaseDir) }
-    if ($BundleTemplate) { $Arguments += @('--bundle-template', $BundleTemplate) }
+    if ($LauncherRelease) { $Arguments += @('--launcher-release', $LauncherRelease) }
+    if ($Rehearsal) { $Arguments += '--rehearsal' }
 }
 & $Python @Arguments
 if ($LASTEXITCODE -ne 0) {

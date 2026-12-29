@@ -8,23 +8,23 @@ The release directory must be outside the stage.
 ## Make both files
 
 Run from the checkout in PowerShell. Supply local paths for the reviewed inputs, Microsoft
-build sysroot and the published 0.1.6-beta bundle. The packager checks the bundle's SHA-256
-before copying OpenRecomp-FGC 0.1.9 and its start files. It replaces the entire T4 payload.
+build sysroot and the signed OpenRecomp-FGC 0.1.10 release folder. Set `$launcherRelease` to the folder
+with `OpenRecomp-v0.1.10.zip`, `SHA256SUMS` and `SHA256SUMS.sig`. The packager checks the signed
+checksums and launcher contents before including them. Use `--rehearsal` only for unsigned local tests.
 
 ```powershell
-$version = '0.1.7-beta'
-$tagVersion = '0.1.7'
+$version = '0.1.7'
 $out = "build/release-$version"
 $release = "$out/downloads"
 python -I -B tools/package_release.py --version $version --min-launcher 0.1.3 `
   --inputs $inputs --sysroot $sysroot --work "$out/work" --stage "$out/T4" `
-  --zip "$out/T4-$version.zip" --standalone-dir $release --bundle-template $previousBundle
+  --zip "$out/T4-$version.zip" --standalone-dir $release --launcher-release $launcherRelease
 ```
 
 The PowerShell wrapper accepts `-Inputs`, `-Version`, `-Sysroot`, `-Work`, `-Stage`, `-Zip`,
-`-ReleaseDir` and `-BundleTemplate`. To repeat just the archive step with an already checked,
-unchanged stage, use `--standalone-from "$out/T4" --standalone-dir $release --bundle-template $previousBundle`
-in a fresh output directory. Omitting the template produces just the standalone download and its
+`-ReleaseDir` and `-LauncherRelease`. To repeat just the archive step with an already checked,
+unchanged stage, use `--standalone-from "$out/T4" --standalone-dir $release --launcher-release $launcherRelease`
+in a fresh output directory. Omitting the launcher folder produces just the standalone download and its
 checksum in that directory. The flat `T4-<version>.zip` and its sidecar are intermediate files.
 
 The two public files for the same release tag are
@@ -37,8 +37,8 @@ The two public files for the same release tag are
 Each payload has its own SHA256SUMS. The outer SHA256SUMS lists both zip files. The release owner
 signs **that final list** with the normal Tekken 4 signing process. Keep both archives, SHA256SUMS
 and SHA256SUMS.sig together. Never reuse the previous signature or publish the intermediate zip.
-OpenRecomp-FGC 0.1.9 looks for the exact name `OpenRecomp-Tekken4-{tag}.zip` before considering
-its broader fallback pattern. Use tag `v0.1.7` with the prerelease flag. Sign version `0.1.7`. Both manifests say `0.1.7-beta`.
+OpenRecomp-FGC 0.1.10 looks for the exact name `OpenRecomp-Tekken4-{tag}.zip` before considering
+its broader fallback pattern. Use tag `v0.1.7`. Sign version `0.1.7`. Both manifests say `0.1.7` even after promotion to latest.
 The packager builds `Tekken 4 Online.exe` with MSVC and the Windows SDK.
 
 ## Check a candidate
@@ -48,16 +48,16 @@ data and private key exclusions, then reads back the archives and verifies paylo
 Reusing a stage assumes it already passed the input and interpreter checks. Check it against
 its vendored patch receipt too. Never mix patches from a newer build with an older program.
 
-Use local copies of the format schema and OpenRecomp-FGC 0.1.9, a disposable test profile,
+Use local copies of the format schema and OpenRecomp-FGC 0.1.10, a disposable test profile,
 and the reviewed private hygiene terms file for the release. No network or account is needed.
 
 ```powershell
 $env:OPENRECOMP_CHECKOUT = $fgcCheckout
 $env:T4_RECL_SCHEMA = $localSchema
-$env:T4_RECL_ZIP = "$release/Tekken4-Online-v$tagVersion-Windows-x64.zip"
+$env:T4_RECL_ZIP = "$release/Tekken4-Online-v$version-Windows-x64.zip"
 python -I -B tools/package_release.py --scan-only $env:T4_RECL_ZIP
 python -I -B tools/release_hygiene.py scan "$release/OpenRecomp-Tekken4-v$version.zip" --prefix T4/ --terms $terms
-python -I -B tools/release_hygiene.py scan $env:T4_RECL_ZIP --prefix "Tekken4-Online-v$tagVersion/" --terms $terms
+python -I -B tools/release_hygiene.py scan $env:T4_RECL_ZIP --prefix "Tekken4-Online-v$version/" --terms $terms
 python -I -B -m unittest discover -s tools -p test_standalone_zip.py -v
 python -I -B -m unittest discover -s tools -p test_recomplauncher.py -v
 ```

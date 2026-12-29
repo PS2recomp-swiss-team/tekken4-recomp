@@ -60,7 +60,7 @@ def prepare(args, who):
     shutil.copytree(args.python, root/"python")
     (root/"tools").mkdir()
     shutil.copy2(ROOT/"tools/iso_extract.py", root/"tools")
-    (root/"release.json").write_text(json.dumps(dict(package="standalone", version="0.1.7-beta")))
+    (root/"release.json").write_text(json.dumps(dict(package="standalone", version="0.1.7")))
     if args.real:
         game = args.real/"deps/ps2recomp/out/runtime/ps2xRuntime"
         shutil.copytree(game, root/"bin")
@@ -339,7 +339,7 @@ def child(args):
         sys.path.insert(0, str(args.or2p))
         from openrecomp.vendor.t4lobby import t4game, client, buildid
         from openrecomp.adapters import t4_online as adapter
-        stamp = buildid.BuildInfo.from_out_dir(str(root/"bin"), "0.1.7-beta")
+        stamp = buildid.BuildInfo.from_out_dir(str(root/"bin"), "0.1.7")
         code = adapter.lobby_code(stamp.code_id, adapter.stamp_compiler(root/"bin/t4net_build.json"),
                                   adapter.game_files_sha256(args.real or root))
         build = buildid.BuildInfo(stamp.elf_sha1, code, stamp.release, stamp.net)

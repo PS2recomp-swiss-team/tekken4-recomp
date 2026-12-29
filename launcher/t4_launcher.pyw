@@ -159,7 +159,8 @@ def version_line(info):
 
 
 def window_title(info):
-    return TITLE
+    version = info.get("version")
+    return f"{TITLE} {version}" if version and version != "source checkout" else TITLE
 
 
 def auto_iso_choice(tekken4, others):
@@ -200,7 +201,8 @@ class App(tk.Tk):
         super().__init__()
         self.settings = core.load_settings()
         init(self.settings.get("language", "auto"))
-        self.title(TITLE)
+        info = core.version_info(self.settings)
+        self.title(window_title(info))
         self._online_stopped = False
         self._online_port = None
         self._online_code = 0
@@ -242,7 +244,7 @@ class App(tk.Tk):
         st.configure("StepDone.TLabel", font=f["body"], foreground=C["ok"], padding=(px(5), px(2)))
         st.configure("StepFail.TLabel", font=f["bold"], foreground=C["bad"], padding=(px(5), px(2)))
         name = TITLE
-        version = core.version_info(self.settings).get("version")
+        version = info.get("version")
         sub = t("native Windows build  ·  launcher {version}", version=version if core.IS_RELEASE else "dev")
         px, th = self.px, self.theme.apply(self)
         head = self.theme.Band(self, height=52)
@@ -539,7 +541,7 @@ class App(tk.Tk):
                 self._set_online_state("idle")
 
     def _refresh_version(self):
-        """Window title and the Online tab's 'Both players need' line (the build id changes after a build)."""
+        """Update the Online tab's 'Both players need' line after a build."""
         try:
             info = core.version_info(self.settings)
         except Exception:
@@ -1505,12 +1507,16 @@ def writable_install(root):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--version", action="store_true", help="show the installed version and exit")
     ap.add_argument("--screenshot", metavar="PNG")
     ap.add_argument("--tab", type=int, default=None)
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--auto-dry-run", action="store_true", help="test: press 'Dry run' after start")
     ap.add_argument("--auto-play", type=float, metavar="SECONDS", help="test: press PLAY, stop the game after SECONDS")
     a = ap.parse_args()
+    if a.version:
+        print(core.version_info()["version"])
+        return 0
     if a.selftest:
         sys.exit(selftest())
     if not a.screenshot and not updater.startup():

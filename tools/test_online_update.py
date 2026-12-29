@@ -18,7 +18,7 @@ import release_sig
 import updater as u
 import build_launcher_stub as stub
 
-OLD, NEW = "0.1.7-beta", "0.1.8-beta"
+OLD, NEW = "0.1.7", "0.1.8"
 DATA = ("game/disc/test", "out/ps2_game.dll", "save/card", "launcher/settings.json",
         "generated/game", "logs/session", "custom/login")
 
@@ -35,18 +35,18 @@ def write(root, files):
         path.write_bytes(contents)
 
 
-def meta(version=NEW, name=None):
+def meta(version=NEW, name=None, prerelease=True):
     names = (name or u.asset_name(version), "SHA256SUMS", "SHA256SUMS.sig")
-    return dict(tag_name="v" + version, prerelease=True, assets=[
+    return dict(tag_name="v" + version, prerelease=prerelease, assets=[
         dict(name=n, browser_download_url=f"https://github.com/TheWishin/Tekken4Recomp/releases/download/v{version}/{n}")
         for n in names])
 
 
-def zip_bytes(files):
+def zip_bytes(files, version=NEW):
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as z:
         for name, data in files.items():
-            z.writestr("Tekken4-Online-v" + NEW + "/" + name, data)
+            z.writestr("Tekken4-Online-v" + version + "/" + name, data)
     return stream.getvalue()
 
 
@@ -71,24 +71,36 @@ class Tests(unittest.TestCase):
 
     def test_version_order(self):
         self.assertTrue(u.is_newer("0.1.10-beta", "0.1.9"))
-        self.assertTrue(u.is_newer("0.1.7", OLD))
+        self.assertTrue(u.is_newer(NEW, "0.1.8-beta"))
         self.assertFalse(u.is_newer(OLD, OLD))
         self.assertFalse(u.is_newer("dev", OLD))
-        self.assertFalse(u.is_newer(OLD, "0.1.7"))
+        self.assertFalse(u.is_newer("0.1.8-beta", NEW))
+
+    def latest(self, *entries):
+        def fake(url, kind):
+            self.assertEqual(url, "https://api.github.com/repos/TheWishin/Tekken4Recomp/releases")
+            self.assertEqual(kind, "api")
+            return MockResponse(json.dumps(entries).encode())
+        return u.check_latest(self.root, fake)
 
     def test_select_standalone(self):
-        def latest(*entries):
-            def fake(url, kind):
-                self.assertEqual(url, "https://api.github.com/repos/TheWishin/Tekken4Recomp/releases")
-                self.assertEqual(kind, "api")
-                return MockResponse(json.dumps(entries).encode())
-            return u.check_latest(self.root, fake)
         bundle = meta(name="OpenRecomp-Tekken4-v0.1.8-beta.zip")
-        self.assertIsNone(latest(bundle))
-        self.assertIsNone(latest(meta(OLD), meta("0.1.5-beta"), dict(meta(), draft=True)))
-        self.assertEqual(latest(meta(), meta("0.1.9-beta"))["version"], "0.1.9-beta")
-        self.assertIsNone(latest(meta("0.1.7")))
-        self.assertEqual(latest(meta("0.1.9"), meta("0.1.10"))["version"], "0.1.10-beta")
+        self.assertIsNone(self.latest(bundle))
+        self.assertIsNone(self.latest(meta(OLD), meta("0.1.5-beta"), dict(meta(), draft=True)))
+        self.assertEqual(self.latest(meta(), meta("0.1.9-beta"))["version"], "0.1.9-beta")
+        self.assertEqual(self.latest(meta("0.1.9"), meta("0.1.10"))["version"], "0.1.10")
+
+    def test_promoting_same_tag_never_installs(self):
+        for flag in (True, False):
+            with self.subTest(prerelease=flag), patch.object(u, "open_url", side_effect=AssertionError):
+                release = meta(OLD, prerelease=flag)
+                self.assertEqual(u.parse_release(release)["version"], OLD)
+                self.assertIsNone(self.latest(release))
+                with self.assertRaises(u.UpdateError):
+                    u.prepare_update(u.parse_release(release), self.root)
+                self.assertFalse(self.work.exists())
+                self.assertTrue(u.complete(self.root, OLD))
+                self.assert_player_data()
 
     def test_disabled_before_io(self):
         with patch.object(u, "open_url", side_effect=AssertionError):
@@ -102,7 +114,7 @@ class Tests(unittest.TestCase):
             self.assertFalse(u.enabled(self.root))
             self.assertIsNone(u.check_latest(self.root))
             marker.unlink()
-            for version in ("{}", '{"package":"bundle","version":"0.1.7-beta"}', "bad"):
+            for version in ("{}", '{"package":"bundle","version":"0.1.7"}', "bad"):
                 (self.root / "release.json").write_text(version)
                 self.assertFalse(u.enabled(self.root))
                 self.assertIsNone(u.check_latest(self.root))
@@ -118,13 +130,13 @@ class Tests(unittest.TestCase):
     def test_release_key(self):
         self.assertEqual([release_sig.key_id(bytes.fromhex(key)) for key in u.RELEASE_PUBLIC_KEYS], ["6c690283a70408ad"])
 
-    def prepare(self, error="", tag_version=NEW):
+    def prepare(self, error="", version=NEW, prerelease=True):
         seed = os.urandom(32)
         key = release_sig.public_key(seed)
-        name = u.asset_name(tag_version)
-        archive = zip_bytes(payload(NEW))
+        name = u.asset_name(version)
+        archive = zip_bytes(payload(version + "-beta" if error == "manifest" else version), version)
         sums = (hashlib.sha256(archive).hexdigest() + "  " + name + "\n").encode()
-        sig = release_sig.make_sig_file(seed, OLD if error == "version" else tag_version, sums).encode()
+        sig = release_sig.make_sig_file(seed, OLD if error == "version" else version, sums).encode()
         assets = {name: archive, "SHA256SUMS": sums, "SHA256SUMS.sig": sig}
         if error == "key":
             key = release_sig.public_key(os.urandom(32))
@@ -132,7 +144,9 @@ class Tests(unittest.TestCase):
             assets["SHA256SUMS"] += b"\n"
         if error == "zip":
             assets[name] += b"x"
-        offer = u.parse_release(meta(tag_version))
+        offer = self.latest(meta(version, prerelease=prerelease))
+        self.assertIsNotNone(offer)
+        self.assertEqual(offer["version"], version)
         if error == "unsigned":
             del offer["assets"]["SHA256SUMS.sig"]
         def fake(url, *args, **kwargs):
@@ -141,28 +155,29 @@ class Tests(unittest.TestCase):
             return u.prepare_update(offer, self.root, fake)
 
     def test_signature_required(self):
-        for mode in ("key", "version", "sums", "zip", "unsigned"):
+        for mode in ("key", "version", "sums", "zip", "unsigned", "manifest"):
             with self.subTest(mode=mode), self.assertRaises(u.UpdateError):
                 self.prepare(mode)
             self.assertEqual(u.local_version(self.root), OLD)
             self.assert_player_data()
 
     def test_update_and_commit(self):
-        self.assertEqual(self.prepare(), NEW)
-        u.swap(self.root, NEW)
-        (self.work / "started").touch()
-        u.recover(self.root)
-        self.assertFalse((self.work / "plan.json").exists())
-        self.assertTrue(u.complete(self.root, NEW))
-        self.assert_player_data()
-        with self.assertRaises(u.UpdateError):
-            u.prepare_update(u.parse_release(meta(OLD)), self.root)
-
-    def test_plain_signed_tag_with_beta_manifest(self):
-        self.assertEqual(self.prepare(tag_version="0.1.8"), NEW)
-        u.swap(self.root, NEW)
-        self.assertTrue(u.complete(self.root, NEW))
-        self.assert_player_data()
+        for source, target in (("0.1.6-beta", OLD), (OLD, NEW), (OLD, "0.1.8-beta")):
+            for flag in (True, False):
+                with self.subTest(source=source, target=target, prerelease=flag):
+                    write(self.root, payload(source))
+                    self.assertEqual(self.prepare(version=target, prerelease=flag), target)
+                    u.swap(self.root, target)
+                    (self.work / "started").touch()
+                    u.recover(self.root)
+                    self.assertFalse((self.work / "plan.json").exists())
+                    self.assertTrue(u.complete(self.root, target))
+                    for name, data in payload(target).items():
+                        self.assertEqual((self.root / name).read_bytes(), data)
+                    self.assert_player_data()
+                    self.assertIsNone(self.latest(meta(target, prerelease=not flag)))
+                    with self.assertRaises(u.UpdateError):
+                        u.prepare_update(u.parse_release(meta(source)), self.root)
 
     def test_invalid_archive(self):
         for name in ("game/disc/data", "launcher/settings.json", "../x", "AUX.txt", "dir./bad", "a:b"):

@@ -411,18 +411,15 @@ def asset_name(version):
 
 
 def parse_release(data):
+    """Only the tag determines the version, even after a prerelease is promoted."""
     tag = str(data.get("tag_name", ""))
-    tag_version = tag[1:] if tag.startswith("v") else tag
-    if data.get("draft") or not version_key(tag_version) or tag_version[:1].lower() == "v":
+    version = tag[1:] if tag.startswith("v") else tag
+    if data.get("draft") or not version_key(version) or version[:1].lower() == "v":
         return None
     assets = {a.get("name"): a for a in data.get("assets", [])}
-    if asset_name(tag_version) not in assets:
+    if asset_name(version) not in assets:
         return None
-    # Both launchers verify the tag number. The beta label in release.json
-    # must also take part in comparison or we keep offering the same update.
-    beta = data.get("prerelease") and re.fullmatch(r"\d+\.\d+\.\d+", tag_version)
-    version = tag_version + "-beta" if beta else tag_version
-    return dict(version=version, tag_version=tag_version, assets=assets)
+    return dict(version=version, assets=assets)
 
 
 def check_latest(root=ROOT, opener=None):
@@ -441,7 +438,6 @@ def prepare_update(release, root=ROOT, opener=None, progress=None, cancel=None):
     root = Path(root)
     work = root / WORK
     version = release["version"]
-    tag_version = release["tag_version"]
     if not enabled(root) or not is_newer(version, local_version(root)) or not re.fullmatch(
             r"[0-9][0-9A-Za-z.+-]*", version):
         raise UpdateError("Update disabled or version not newer.")
@@ -468,10 +464,10 @@ def prepare_update(release, root=ROOT, opener=None, progress=None, cancel=None):
     fetch("SHA256SUMS.sig", MAX_SIG)
     sums = (work / "SHA256SUMS").read_bytes()
     try:
-        release_sig.check_sig_file((work / "SHA256SUMS.sig").read_bytes(), tag_version, sums, RELEASE_PUBLIC_KEYS)
+        release_sig.check_sig_file((work / "SHA256SUMS.sig").read_bytes(), version, sums, RELEASE_PUBLIC_KEYS)
     except ValueError as exc:
         raise UpdateError("Release signature failed.") from exc
-    name = asset_name(tag_version)
+    name = asset_name(version)
     expected = parse_sums(sums.decode("utf-8"), name)
     if not expected or fetch(name, MAX_ZIP, progress) != expected:
         raise UpdateError("Release checksum failed.")

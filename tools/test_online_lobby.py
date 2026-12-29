@@ -84,9 +84,9 @@ class Sessions(unittest.TestCase):
             target.parent.mkdir()
             shutil.copyfile(ROOT / "launcher/t4core.py", target)
             old, new = target.with_name("settings.json"), root / "settings.json"
-            write_json(old, {"resolution": "low"})
+            write_json(old, {"resolution": "low", "other_launcher": {"layout": [1, 2]}})
             for package, expected in (("bundle", new), ("standalone", old)):
-                write_json(root / "release.json", {"version": "0.1.7-beta", "package": package})
+                write_json(root / "release.json", {"version": "0.1.7", "package": package})
                 spec = importlib.util.spec_from_file_location("_t4_install", target)
                 core = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(core)
@@ -96,6 +96,42 @@ class Sessions(unittest.TestCase):
                     core.save_settings({"resolution": "1080p"})
                     self.assertEqual(core.load_settings()["resolution"], "1080p")
                     self.assertEqual(json.loads(old.read_text())["resolution"], "low")
+                    self.assertEqual(json.loads(new.read_text())["other_launcher"], {"layout": [1, 2]})
+
+    def test_migrated_settings_round_trip(self):
+        with isolated() as root:
+            old, new = root / "launcher/settings.json", root / "settings.json"
+            write_json(old, {"resolution": "low", "legacy": True})
+            # The manager copies this 0.1.6 file before replacing launcher/.
+            legacy = dict(iso="test.iso", resolution="1440p", fullscreen=True, sound=False,
+                          debug_panel=True, fullscreen_exclusive=True, unlock_all=False, aa=False,
+                          progressive=False, auto_vs=False, widescreen=True, runtime_exe="runner.exe",
+                          last_run={"seconds": 45}, last_build={"ok": True})
+            extra = {"custom": {"layout": [1, None]}, "another": "unknown"}
+            new.write_text(json.dumps({**legacy, **extra}), encoding="utf-8-sig")
+            with patch.multiple(online.core, BUNDLE=True, HERE=str(old.parent), SETTINGS_PATH=str(new)):
+                loaded = online.core.load_settings()
+                self.assertEqual(loaded, {**online.core.DEFAULTS, **legacy})
+                loaded["resolution"] = "1080p"
+                online.core.save_settings(loaded)
+                self.assertEqual(json.loads(new.read_text()), {**loaded, **extra})
+                self.assertEqual(online.core.load_settings(), loaded)
+                self.assertEqual(json.loads(old.read_text()), {"resolution": "low", "legacy": True})
+
+    def test_damaged_migrated_settings_backed_up(self):
+        with isolated() as root:
+            new = root / "settings.json"
+            with patch.multiple(online.core, BUNDLE=True, HERE=str(root / "launcher"), SETTINGS_PATH=str(new)):
+                for raw in (b'{"resolution":', b'[]', b'\xff', b'[' * 2000 + b']' * 2000):
+                    with self.subTest(raw=raw):
+                        new.write_bytes(raw)
+                        loaded = online.core.load_settings()
+                        self.assertTrue(loaded.pop("_warning"))
+                        self.assertEqual(loaded, online.core.DEFAULTS)
+                        self.assertFalse(new.exists())
+                        self.assertEqual((root / "settings.json.bad").read_bytes(), raw)
+                        online.core.save_settings(loaded)
+                        self.assertEqual(online.core.load_settings(), online.core.DEFAULTS)
 
     def test_managed_login_hidden_without_profile_read(self):
         with isolated() as root, patch.object(online.core, "RECOMPLAUNCHER", True):
@@ -229,7 +265,7 @@ class Compatibility(unittest.TestCase):
 
     def test_old_peer_queue_shows_update(self):
         tab = object.__new__(online.OnlineTab)
-        build = BuildInfo("a" * 40, "b" * 40, "0.1.7-beta")
+        build = BuildInfo("a" * 40, "b" * 40, "0.1.7")
         other = BuildInfo("a" * 40, "c" * 40, "0.1.6-beta")
         tab.client = Mock(me={"id": 1, "status": "queue"})
         tab.client.compatible.side_effect = lambda p: p["build"] == build.build_id
@@ -255,14 +291,14 @@ class Compatibility(unittest.TestCase):
             exe = root / "bin/runtime/run.exe"
             compiler = ["CXX_ID=MSVC", "CXX_VERSION=19.42"]
             write_json(exe.with_name("t4net_build.json"), {"toolchain": compiler})
-            write_json(root / "release.json", {"version": "0.1.7-beta"})
+            write_json(root / "release.json", {"version": "0.1.7"})
             info = BuildInfo(hashlib.sha1(b"synthetic").hexdigest(), "a" * 40)
             exe.with_name("t4net_build.txt").write_text(
                 f"{info.build_id} {info.elf_sha1} {info.code_id} {info.net}", encoding="ascii")
             with patch.multiple(online.core, ROOT=str(root), GAME_ELF=str(elf),
                                 find_runtime=lambda s: (str(exe), "")):
                 actual = online.build_info({})
-                self.assertEqual(actual.release, "0.1.7-beta")
+                self.assertEqual(actual.release, "0.1.7")
                 self.assertEqual(actual.game, "t4")
                 h = hashlib.sha256(b"t4-game-files-v1\n")
                 for name in ("SLUS_203.28", "TEKKEN/DATA.BIN", "IRX/IOPRP243.IMG"):
@@ -271,6 +307,8 @@ class Compatibility(unittest.TestCase):
                                         h.hexdigest().encode()).hexdigest()
                 self.assertEqual(actual.code_id, expected)
                 self.assertEqual(BuildInfo.wire_id(actual.as_wire()), actual.build_id)
+                write_json(root / "release.json", {"version": "0.1.8-beta"})
+                self.assertEqual(online.build_info({}).build_id, actual.build_id)
                 path.write_bytes(b"changed")
                 self.assertNotEqual(online.build_info({}).build_id, actual.build_id)
                 elf.write_bytes(b"stale")

@@ -91,8 +91,6 @@ STARTER = "Tekken 4 Online.exe"
 REQUIRED_NOTICES = {"ffmpeg-bundle", "zlib", "libjxl", "highway", "brotli", "libwebp", "libvpx", "openexr",
                     "freetype", "harfbuzz", "fribidi", "libass"}
 REQUIRED_LICENSES = {"project", "python", "llvm", "ps2recomp", "ffmpeg", "microsoft-build-tools", "microsoft-windows-sdk", *FETCH}
-# Reviewed 0.1.6-beta bundle. Only reuse its launcher (0.1.9) and start files. No code from it is executed.
-BUNDLE_SHA256 = "f7d55034ce3a1e911a0b9a89d0399d79b8f73fcefcf51ea679a748b3e121e5e7"
 # Paths left out of copied folders (globs on the path inside that folder, any case; a folder takes its files along).
 VU_SKIP = ("test_vu_lift.py", "build_fuzz.cmd", "vulift_fuzz*.cpp")             # developer tests of the VU lifter
 PS2RECOMP_SKIP = ("ps2xAnalyzer",)          # maintainer tool, never built (PS2X_BUILD_ANALYZER=OFF); SDK symbol data
@@ -425,21 +423,14 @@ def checksum_bytes(hashes):
     return "".join(value + "  " + name + "\n" for name, value in sorted(hashes.items())).encode("utf-8")
 
 
-def write_bundle(archive, stage, payload, template, version):
-    """Use the exact reviewed launcher bytes, never any of the old T4 payload."""
-    with template.open("rb") as source:
-        if hashlib.file_digest(source, "sha256").hexdigest() != BUNDLE_SHA256:
-            raise ValueError("expected the reviewed 0.1.6-beta bundle with OpenRecomp-FGC 0.1.9")
-        with zipfile.ZipFile(source) as old, zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as out:
-            for name in old.namelist():
-                if name.startswith("OpenRecomp-FGC/") or name in ("START_HERE.txt", "START_HIER.txt", "Start OpenRecomp-FGC.cmd"):
-                    out.writestr(name, old.read(name))
-            note = old.read("BUNDLE.txt").split(b"T4 source ", 1)[0]
-            out.writestr("BUNDLE.txt", note + f"T4 release tag: v{version} (USA SLUS-20328)\n".encode("ascii"))
-            for name, path in payload.items():
-                out.write(path, "T4/" + name)
-            out.write(stage / "SHA256SUMS", "T4/SHA256SUMS")
-    # The launcher bytes are pinned separately. Check that every T4 byte is the one we scanned.
+def write_bundle(archive, stage, payload, launcher, version):
+    """Use the verified launcher snapshot and only the checked T4 payload."""
+    with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as out:
+        launcher.add_to(out, version, stage / "SHA256SUMS")
+        for name, path in payload.items():
+            out.write(path, "T4/" + name)
+        out.write(stage / "SHA256SUMS", "T4/SHA256SUMS")
+    # The launcher bytes are checked separately. Check every T4 byte against its receipt.
     with zipfile.ZipFile(archive) as z:
         hashes = {}
         for entry in z.infolist():
@@ -449,7 +440,19 @@ def write_bundle(archive, stage, payload, template, version):
         verify_sums(hashes, z.read("T4/SHA256SUMS"))
 
 
-def release_archives(stage, destination, template=None):
+def launcher_input(folder, rehearsal):
+    if folder is not None:
+        from launcher_release import checked_launcher
+        return checked_launcher(folder, rehearsal=rehearsal)
+    if rehearsal:
+        raise ValueError("--rehearsal requires --launcher-release")
+
+
+def release_archives(stage, destination, launcher_release=None, *, rehearsal=False):
+    _release_archives(stage, destination, launcher_input(launcher_release, rehearsal))
+
+
+def _release_archives(stage, destination, launcher):
     """Package an already reviewed and scanned T4 stage without changing it or its input lock."""
     stage, destination = stage.resolve(), destination.resolve()
     if destination.is_relative_to(stage):
@@ -458,13 +461,11 @@ def release_archives(stage, destination, template=None):
     version = info["version"]
     if info.get("package") != "bundle" or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[a-zA-Z0-9.]+)?", version):
         raise ValueError("expected release.json for a versioned T4 bundle stage")
-    # FGC selects its exact asset by tag. GitHub carries the beta status
-    # in the prerelease flag, while the installed version includes the suffix.
-    tag = version.removesuffix("-beta")
-    wrapper = f"Tekken4-Online-v{tag}/"
+    # A tag suffix is part of the signed version. The release flag never changes an asset name.
+    wrapper = f"Tekken4-Online-v{version}/"
     standalone = destination / (wrapper[:-1] + "-Windows-x64.zip")
-    bundle = destination / f"OpenRecomp-Tekken4-v{tag}.zip"
-    outputs = [bundle, standalone] if template else [standalone]
+    bundle = destination / f"OpenRecomp-Tekken4-v{version}.zip"
+    outputs = [bundle, standalone] if launcher else [standalone]
     sums = destination / "SHA256SUMS"
     if any(p.exists() for p in [*outputs, sums, destination / "SHA256SUMS.sig"]):
         raise ValueError("release files must be new, before signing")
@@ -495,8 +496,8 @@ def release_archives(stage, destination, template=None):
     for name, data in additions.items():
         hashes[name] = hashlib.sha256(data).hexdigest()
     destination.mkdir(parents=True, exist_ok=True)
-    if template:
-        write_bundle(bundle, stage, payload, template, tag)
+    if launcher:
+        write_bundle(bundle, stage, payload, launcher, version)
     with zipfile.ZipFile(standalone, "x", zipfile.ZIP_DEFLATED) as z:
         for name, path in payload.items():
             if name not in additions:
@@ -511,6 +512,7 @@ def release_archives(stage, destination, template=None):
 
 
 def package(a):
+    launcher = launcher_input(a.launcher_release, a.rehearsal)
     lock = json.loads(a.inputs.read_text(encoding="utf-8"))
     stage = a.stage.resolve()
     archive = a.zip.resolve()
@@ -625,7 +627,7 @@ def package(a):
     with checksum.open("x", encoding="ascii") as f:
         f.write(digest(archive) + "  " + archive.name + "\n")
     print("Staged, private-Python-tested, scanned folder and zip:", archive)
-    release_archives(stage, a.standalone_dir or archive.parent, a.bundle_template)
+    _release_archives(stage, a.standalone_dir or archive.parent, launcher)
 
 
 def main():
@@ -633,7 +635,8 @@ def main():
     p.add_argument("--scan-only", type=Path, help="scan a folder or zip, write nothing")
     p.add_argument("--standalone-from", type=Path, help="reuse a checked T4 bundle stage with its SHA256SUMS")
     p.add_argument("--standalone-dir", type=Path, help="destination for release files, defaults to the --zip folder")
-    p.add_argument("--bundle-template", type=Path, help="also make the bundle using the reviewed 0.1.6-beta zip's launcher")
+    p.add_argument("--launcher-release", type=Path, help="also make the bundle using a signed OpenRecomp-FGC 0.1.10 release folder")
+    p.add_argument("--rehearsal", action="store_true", help="allow a missing launcher signature and mark the bundle as unsigned")
     p.add_argument("--hash-tree", type=Path, help="print a local input directory digest, write nothing")
     p.add_argument("--inputs", type=Path, help="reviewed local input lock JSON")
     p.add_argument("--stage", type=Path)
@@ -652,7 +655,7 @@ def main():
             if not a.standalone_dir:
                 p.error("--standalone-from requires --standalone-dir")
             scan(a.standalone_from)
-            release_archives(a.standalone_from, a.standalone_dir, a.bundle_template)
+            release_archives(a.standalone_from, a.standalone_dir, a.launcher_release, rehearsal=a.rehearsal)
         elif a.hash_tree:
             print(tree_digest(a.hash_tree))
         else:

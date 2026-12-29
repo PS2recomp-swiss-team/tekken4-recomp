@@ -24,7 +24,7 @@ def read_json(path):
     try:
         with open(path, "r", encoding="utf-8-sig") as f:
             return json.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
 
 
@@ -106,11 +106,15 @@ DEFAULTS = {
 }
 
 
-def load_settings(path=None):
+def _settings_source(path):
     if path is None and BUNDLE and not os.path.exists(SETTINGS_PATH):
         # A manually overlaid 0.1.6 install can still have the old file.
-        path = os.path.join(HERE, "settings.json")
-    path = path or SETTINGS_PATH
+        return os.path.join(HERE, "settings.json")
+    return os.fspath(path or SETTINGS_PATH)
+
+
+def load_settings(path=None):
+    path = _settings_source(path)
     s = dict(DEFAULTS)
     try:
         with open(path, "r", encoding="utf-8-sig") as f:
@@ -128,7 +132,7 @@ def load_settings(path=None):
     except FileNotFoundError:
         if weak_pc():
             s["resolution"] = "low"
-    except (OSError, ValueError) as e:       # unreadable or damaged: keep it for the player, start fresh
+    except (OSError, ValueError, RecursionError) as e:  # keep damaged settings for the player
         try:
             os.replace(path, path + ".bad")
         except OSError:
@@ -141,13 +145,12 @@ def load_settings(path=None):
 
 
 def save_settings(s, path=None):
-    path = path or SETTINGS_PATH
+    # Keep other launchers' keys on disk without treating them as game options.
+    previous = read_json(_settings_source(path))
+    path = os.fspath(path or SETTINGS_PATH)
     data = {k: s.get(k, v) for k, v in DEFAULTS.items()}
-    if RECOMPLAUNCHER:
-        # Preserve keys belonging to other launcher features when updating the ISO.
-        previous = read_json(path)
-        if isinstance(previous, dict):
-            data = {**previous, **data}
+    if isinstance(previous, dict):
+        data = {**previous, **data}
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, sort_keys=True)

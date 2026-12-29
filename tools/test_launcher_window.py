@@ -89,12 +89,22 @@ class TextTests(unittest.TestCase):
         self.assertIn("about 20 seconds", win.LEAVE_NOTE)
 
     def test_version_line_and_title(self):
-        info = {"version": "0.1.6-beta", "build_id": "769d3510450ea3f1"}
-        self.assertEqual("Both players need: Tekken 4 0.1.6-beta, build id 769d3510450ea3f1.", win.version_line(info))
-        self.assertEqual("Tekken 4 Online", win.window_title(info))
-        self.assertIn("(build the game first)", win.version_line({"version": "0.1.6-beta", "build_id": ""}))
+        info = {"version": "0.1.7", "build_id": "9b20b2bf44bef5c8"}
+        self.assertEqual("Both players need: Tekken 4 0.1.7, build id 9b20b2bf44bef5c8.", win.version_line(info))
+        self.assertEqual("Tekken 4 Online 0.1.7", win.window_title(info))
+        self.assertIn("(build the game first)", win.version_line({"version": "0.1.7", "build_id": ""}))
         self.assertEqual("Tekken 4 Online",
                          win.window_title({"version": "source checkout", "build_id": ""}))
+
+    def test_version_flag_reads_manifest_without_starting_ui(self):
+        with (tempfile.TemporaryDirectory() as root, patch.object(core, "ROOT", root),
+              patch.object(win.sys, "argv", [str(PYW), "--version"]),
+              patch.object(win.updater, "startup", side_effect=AssertionError),
+              patch.object(win, "App", side_effect=AssertionError),
+              redirect_stdout(io.StringIO()) as output):
+            (Path(root) / "release.json").write_text('{"version":"0.1.7"}', encoding="utf-8")
+            self.assertEqual(win.main(), 0)
+            self.assertEqual(output.getvalue(), "0.1.7\n")
 
 
 class FinalStateTests(unittest.TestCase):

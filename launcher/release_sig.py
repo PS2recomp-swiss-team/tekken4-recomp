@@ -3,14 +3,14 @@
 What is signed (the "statement", UTF-8, one item per line):
 
     Tekken4Recomp-release-signature-v1
-    version=<the release version, e.g. 0.1.7-beta>
+    version=<the release version, e.g. 0.1.7>
     sums-sha256=<SHA-256 of the SHA256SUMS file, lower-case hex>
 
 SHA256SUMS names Tekken4-Online-v<version>-Windows-x64.zip with its SHA-256, so the signature covers the zip, and the
 version line binds it to that version: an old, genuinely signed release cannot be passed off as a
 newer one. The signature file (release asset `SHA256SUMS.sig`) is JSON:
 
-    {"format": "tekken4-release-sig/1", "version": "0.1.7-beta", "key": "<key id>", "signature": "<128 hex>"}
+    {"format": "tekken4-release-sig/1", "version": "0.1.7", "key": "<key id>", "signature": "<128 hex>"}
 
 key id = the first 16 hex digits of SHA-256(public key). Ed25519 here is the pure-Python reference
 arithmetic of RFC 8032 (section 6) in extended coordinates: a verification takes a few milliseconds.

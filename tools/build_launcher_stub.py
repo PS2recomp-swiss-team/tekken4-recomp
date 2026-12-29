@@ -41,7 +41,7 @@ def build(version, output):
     version = version.removeprefix("v")
     parts = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-[a-zA-Z0-9.]+)?", version)
     if not parts:
-        raise ValueError("Expected a version such as 0.1.7-beta")
+        raise ValueError("Expected a version such as 0.1.7")
     numeric = ",".join(parts.groups()) + ",0"
     output = Path(output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)

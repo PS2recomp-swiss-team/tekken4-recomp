@@ -1,4 +1,4 @@
-# Tekken 4 Online 0.1.7-beta
+# Tekken 4 Online 0.1.7
 
 | Download | How to start |
 |---|---|
@@ -8,8 +8,7 @@
 RecompLauncher is a separate program by another team. Use the first zip with it.
 Choose your ISO in setup. **Play** opens Tekken 4 Online.
 
-**Updating from 0.1.6 in OpenRecomp-FGC?** Before updating, close both launchers.
-If `T4\launcher\settings.json` exists, copy it to `T4\settings.json`. Back up any file already there.
+Updating from 0.1.6? Update OpenRecomp-FGC to 0.1.10 first, then Tekken 4. Your settings stay.
 
 ## Build and play
 
