@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] ps2xTest: every test case runs on a thread of its own
+
+Maintainer aid, not part of the series (it would change the build id): apply it
+on top of the whole series to run ps2x_tests with the game's default, the VU1
+worker thread (PS2X_VU1_ASYNC=1).
+
+The suite ran all 482 cases on the main thread. The first case that runs an
+EeScheduler makes that thread the VU1 worker's producer for good
+(ps2_vu1_async::bindProducer is thread local) and starts the worker with hooks
+into its own PS2Runtime, which the case then destroys. Every later case with a
+bare PS2Memory or GifArbiter queued its VIF1/GIF work for that worker, which
+wrote into the freed VU1 memory and called into the freed runtime: the DMAC
+MFIFO case read back zeros and the process ended with 0xC0000005. The game has
+one PS2Runtime for the life of the process and never does this.
+
+With one thread per case a case is the producer only for a runtime it made
+itself. No runtime change.
+
+---
+diff --git a/ps2xTest/include/MiniTest.h b/ps2xTest/include/MiniTest.h
+--- a/ps2xTest/include/MiniTest.h
++++ b/ps2xTest/include/MiniTest.h
+@@ -5,6 +5,7 @@
+ #include <map>
+ #include <iostream>
+ #include <exception>
++#include <thread>
+ 
+ class TestCase;
+ using TestRunnerCallback = std::function<void(TestCase&)>;
+@@ -161,7 +162,27 @@
+                 try
+                 {
+                     std::cout << "\033[33m" << "  [Run]: " << "\033[0m" << testName << " ";
+-                    testFn(testCase);
++                    // Each case runs on a thread of its own. A case that runs an EeScheduler makes its thread the
++                    // VU1 worker's producer (ps2_vu1_async::bindProducer) for good; on one shared thread every later
++                    // case with a bare PS2Memory then queued its VIF1/GIF work for the worker, which still pointed
++                    // at the PS2Runtime of an earlier, finished case.
++                    std::exception_ptr failure;
++                    std::thread runner([&]()
++                                       {
++                                           try
++                                           {
++                                               testFn(testCase);
++                                           }
++                                           catch (...)
++                                           {
++                                               failure = std::current_exception();
++                                           }
++                                       });
++                    runner.join();
++                    if (failure)
++                    {
++                        std::rethrow_exception(failure);
++                    }
+ 
+                     if (!testCase.m_failReason.empty())
+                     {
