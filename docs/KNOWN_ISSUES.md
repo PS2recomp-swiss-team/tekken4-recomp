@@ -1,7 +1,7 @@
-# Tekken 4 Online 0.1.7 known issues
+# Tekken 4 Online 0.1.8 known issues
 
 Use your own USA v1.00 disc image (SLUS-20328). Lobby features depend on the server.
-Both players must update and rebuild. Two-PC internet play still needs testing.
+Both players need 0.1.7 or later. Two-PC internet play still needs testing.
 
 ## Direct online
 
@@ -13,7 +13,7 @@ Both players must update and rebuild. Two-PC internet play still needs testing.
   DS-Lite / CGNAT only a VPN works. Windows Firewall asks twice (Python for the check, then the game): allow both.
   A failed connection that leaves an offline game running is not an online session: close it and start again on
   both PCs.
-* **Same version and same box on both PCs.** 0.1.6-beta and 0.1.7 cannot play each other. The box
+* **Same version and same box on both PCs.** 0.1.7 and 0.1.8 play together. 0.1.6-beta and older do not. The box
   "Start at VS character select on both PCs" must be set the same way; the launcher says so when it differs.
 * **Both players should use the same launcher.** The Tekken 4 launcher's direct play together with OpenRecomp-FGC's
   Direct IP page has not been tested.

@@ -6,19 +6,21 @@ For setup and play, see [the player guide](PLAYER_README.md).
 
 A standalone release contains one directory. Its root holds `Tekken 4 Online.exe`,
 `Tekken4.cmd`, `README.txt` and `release.json`. The manifest must have
-`"package": "standalone"` and a version such as `0.1.7`. Both entry points
+`"package": "standalone"` and a version such as `0.1.8`. Both entry points
 use the installation's `python/pythonw.exe -I launcher/t4_launcher.pyw`.
 The installation must be writable for building, saving and updating.
 The application uses the Python standard library and the included Tcl/Tk.
 It requires no other launcher or system Python.
 
-Build the Unicode Windows starter on a machine with MSVC and the Windows SDK.
+`Tekken 4 Online.exe` is Python's own signed `pythonw.exe`, byte for byte `python/pythonw.exe`. We compile no
+start program. `PYTHON312._pth` beside it limits Python to the folder `Start`, whose `start.zip` holds
+[our start file](../launcher/start/sitecustomize.py) and the few library files it needs. It finishes or undoes an
+interrupted update, opens the launcher and ends. The icon is Python's. `tools/package_release.py` makes these
+files from the staged Python (`add_starter`) and refuses any other `pythonw.exe` (`STARTER_SHA256`; when the Python
+version changes, check the signature of the new file first). The spelling of the file names matters: an update swaps
+them in this order, so a double click works during the swap.
 
-```powershell
-python -I tools/build_launcher_stub.py --version 0.1.7 --output "build/online/stub/Tekken 4 Online.exe"
-```
-
-Ship the resulting executable, the launcher Python files and JSON catalogs, notices,
+Ship the start files, the launcher Python files and JSON catalogs, notices,
 `online/servers.json` and `online/t4lobby/` alongside the usual T4 build inputs.
 The developer checkout, synchronization patches, test server and test profiles have no runtime role.
 

@@ -1,14 +1,17 @@
-# Tekken 4 Online 0.1.7
+# Tekken 4 Online 0.1.8
 
 | Download | How to start |
 |---|---|
-| `Tekken4-Online-v0.1.7-Windows-x64.zip` | Open **Tekken 4 Online.exe**. No other launcher or tools needed. |
-| `OpenRecomp-Tekken4-v0.1.7.zip` | Same game with OpenRecomp-FGC. Open **Start OpenRecomp-FGC.cmd**. |
+| `Tekken4-Online-v0.1.8-Windows-x64.zip` | Open **Tekken 4 Online.exe**. No other launcher or tools needed. |
+| `OpenRecomp-Tekken4-v0.1.8.zip` | Same game with OpenRecomp-FGC. Open **Start OpenRecomp-FGC.cmd**. |
 
 RecompLauncher is a separate program by another team. Use the first zip with it.
 Choose your ISO in setup. **Play** opens Tekken 4 Online.
 
-Updating from 0.1.6? Update OpenRecomp-FGC to 0.1.10 first, then Tekken 4. Your settings stay.
+`Tekken 4 Online.exe` is Python's own signed program under another name. It only opens the launcher.
+
+Updating from 0.1.7? Your built game and settings stay. 0.1.7 and 0.1.8 play together.
+Updating from 0.1.6? Update OpenRecomp-FGC first, then Tekken 4, and build again. Your settings stay.
 
 ## Build and play
 
@@ -43,7 +46,7 @@ After **Stop session** or a crash, the other player may wait about 20 seconds.
 ## Updates
 
 Finish playing first. Use **Check for updates** in Tekken 4 Online or update through the
-launcher that manages your install. Rebuild when asked. Both players need the same build.
+launcher that manages your install. Rebuild when asked. Both players need the same build: 0.1.7 and 0.1.8 have the same one.
 For a manual update, extract the new zip into a fresh folder. To keep your saves and settings, copy
 `save\`, `game\disc\mc0`, `game\disc\mc1` and `launcher\settings.json` from the old folder into it,
 then build again. In an OpenRecomp-FGC install the settings file is `settings.json` in the Tekken 4 folder.

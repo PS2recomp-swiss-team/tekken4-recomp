@@ -1,16 +1,19 @@
-# Tekken 4 Online 0.1.7
+# Tekken 4 Online 0.1.8
 
 Play Tekken 4 on Windows with your own USA disc image. Choose one download.
 
 | Download | How to start |
 |---|---|
-| `Tekken4-Online-v0.1.7-Windows-x64.zip` | Open **Tekken 4 Online.exe**. No other launcher or tools needed. |
-| `OpenRecomp-Tekken4-v0.1.7.zip` | Same game with OpenRecomp-FGC. Open **Start OpenRecomp-FGC.cmd**. |
+| `Tekken4-Online-v0.1.8-Windows-x64.zip` | Open **Tekken 4 Online.exe**. No other launcher or tools needed. |
+| `OpenRecomp-Tekken4-v0.1.8.zip` | Same game with OpenRecomp-FGC. Open **Start OpenRecomp-FGC.cmd**. |
 
 RecompLauncher is a separate program by another team. Use the first zip with it.
 Choose your ISO in setup. **Play** opens Tekken 4 Online.
 
-Updating from 0.1.6? Update OpenRecomp-FGC to 0.1.10 first, then Tekken 4. Your settings stay.
+`Tekken 4 Online.exe` is Python's own signed program under another name. It only opens the launcher.
+
+Updating from 0.1.7? Your built game and settings stay. 0.1.7 and 0.1.8 play together.
+Updating from 0.1.6? Update OpenRecomp-FGC first, then Tekken 4, and build again. Your settings stay.
 
 Extract the whole zip into a new, empty folder you can write to.
 On **Build**, choose your own **Tekken 4 USA ISO (SLUS-20328)** and press **BUILD GAME**.
@@ -19,7 +22,7 @@ The build runs locally and can take several minutes. No BIOS or game files are i
 
 ## Status
 
-This beta supports offline play, lobby matches and direct IP. Both players must update and rebuild.
+This beta supports offline play, lobby matches and direct IP. Both players need 0.1.7 or later.
 Speed varies by stage and PC. See the [player guide](docs/PLAYER_README.md) and [known issues](docs/KNOWN_ISSUES.md).
 
 Windows 10 or 11 x64, 4 GB RAM and about 3.5 GB free space are required.

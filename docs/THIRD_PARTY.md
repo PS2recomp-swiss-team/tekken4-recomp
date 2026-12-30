@@ -1,6 +1,6 @@
 # Third-party sources and credits
 
-Updated for Tekken 4 Online 0.1.7. This page lists what the project took from others, where it came from and under
+Updated for Tekken 4 Online 0.1.8. This page lists what the project took from others, where it came from and under
 which licence, as far as it is recorded in the source. It is not a legal opinion. Where a source revision or a
 notice is not recorded, the page says so.
 
@@ -43,7 +43,7 @@ recorded for the release inputs (`tools/release_toolchain.json` for LLVM, CMake 
 | Dependency | Source and version | Licence |
 |---|---|---|
 | LLVM (clang-cl, lld-link) | `llvm/llvm-project`, 23.1.3 | Apache-2.0 WITH LLVM-exception |
-| CPython with Tcl/Tk | python.org Windows x64 distribution | PSF licence, Tcl/Tk licence and the notices of their bundled components |
+| CPython with Tcl/Tk | python.org Windows x64 distribution. `Tekken 4 Online.exe` is its unchanged, signed `pythonw.exe` under another name; `PYTHON312.dll`, `VCRUNTIME140.dll` and the library files in `Start/` are copies from it too | PSF licence, Tcl/Tk licence and the notices of their bundled components |
 | PS2Recomp | `ran-j/PS2Recomp`, `eb8688b2fd191129f103a39543002c005b33409c` plus the patches in `patches/` | GPL-3.0 |
 | raylib | `raysan5/raylib`, 5.5 | zlib |
 | imgui | `ocornut/imgui`, v1.92.7-docking | MIT |

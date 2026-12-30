@@ -8,12 +8,12 @@ The release directory must be outside the stage.
 ## Make both files
 
 Run from the checkout in PowerShell. Supply local paths for the reviewed inputs, Microsoft
-build sysroot and the signed OpenRecomp-FGC 0.1.10 release folder. Set `$launcherRelease` to the folder
-with `OpenRecomp-v0.1.10.zip`, `SHA256SUMS` and `SHA256SUMS.sig`. The packager checks the signed
+build sysroot and the signed OpenRecomp-FGC 0.1.12 release folder. Set `$launcherRelease` to the folder
+with `OpenRecomp-v0.1.12.zip`, `SHA256SUMS` and `SHA256SUMS.sig`. The packager checks the signed
 checksums and launcher contents before including them. Use `--rehearsal` only for unsigned local tests.
 
 ```powershell
-$version = '0.1.7'
+$version = '0.1.8'
 $out = "build/release-$version"
 $release = "$out/downloads"
 python -I -B tools/package_release.py --version $version --min-launcher 0.1.3 `
@@ -29,17 +29,17 @@ checksum in that directory. The flat `T4-<version>.zip` and its sidecar are inte
 
 The two public files for the same release tag are
 
-- `OpenRecomp-Tekken4-v0.1.7.zip` with the start files, `OpenRecomp-FGC/` and `T4/`.
+- `OpenRecomp-Tekken4-v0.1.8.zip` with the start files, `OpenRecomp-FGC/` and `T4/`.
   The T4 release metadata says `"package": "bundle"`.
-- `Tekken4-Online-v0.1.7-Windows-x64.zip` with just `Tekken4-Online-v0.1.7/`. It has the same
+- `Tekken4-Online-v0.1.8-Windows-x64.zip` with just `Tekken4-Online-v0.1.8/`. It has the same
   T4 payload plus `README.txt` and `recomplauncher.json`. Its metadata says `"package": "standalone"`.
 
 Each payload has its own SHA256SUMS. The outer SHA256SUMS lists both zip files. The release owner
 signs **that final list** with the normal Tekken 4 signing process. Keep both archives, SHA256SUMS
 and SHA256SUMS.sig together. Never reuse the previous signature or publish the intermediate zip.
-OpenRecomp-FGC 0.1.10 looks for the exact name `OpenRecomp-Tekken4-{tag}.zip` before considering
-its broader fallback pattern. Use tag `v0.1.7`. Sign version `0.1.7`. Both manifests say `0.1.7` even after promotion to latest.
-The packager builds `Tekken 4 Online.exe` with MSVC and the Windows SDK.
+OpenRecomp-FGC 0.1.12 looks for the exact name `OpenRecomp-Tekken4-{tag}.zip` before considering
+its broader fallback pattern. Use tag `v0.1.8`. Sign version `0.1.8`. Both manifests say `0.1.8` even after promotion to latest.
+The packager copies `Tekken 4 Online.exe` from the staged Python: it is the signed `pythonw.exe`, unchanged.
 
 ## Check a candidate
 
@@ -48,7 +48,7 @@ data and private key exclusions, then reads back the archives and verifies paylo
 Reusing a stage assumes it already passed the input and interpreter checks. Check it against
 its vendored patch receipt too. Never mix patches from a newer build with an older program.
 
-Use local copies of the format schema and OpenRecomp-FGC 0.1.10, a disposable test profile,
+Use local copies of the format schema and OpenRecomp-FGC 0.1.12, a disposable test profile,
 and the reviewed private hygiene terms file for the release. No network or account is needed.
 
 ```powershell
