@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -196,6 +197,22 @@ sys.exit(37)
 
 
 class RecompLauncherTests(unittest.TestCase):
+    def test_a_new_packager_keeps_the_built_game(self):
+        sys.path.insert(0, str(ROOT / "launcher"))
+        import t4_cli
+        with tempfile.TemporaryDirectory() as temp, unittest.mock.patch.object(t4_cli, "ROOT", Path(temp)):
+            tools = Path(temp, "tools")
+            tools.mkdir()
+            iso = Path(temp, "a.iso")
+            iso.write_bytes(b"x")
+            (tools / "package_release.py").write_bytes(b"0.1.7")
+            (tools / "build_game.py").write_bytes(b"1")
+            before = t4_cli.build_inputs(iso)
+            (tools / "package_release.py").write_bytes(b"0.1.8")
+            self.assertEqual(before, t4_cli.build_inputs(iso))
+            (tools / "build_game.py").write_bytes(b"2")
+            self.assertNotEqual(before, t4_cli.build_inputs(iso))
+
     def test_schema(self):
         if "T4_RECL_SCHEMA" not in os.environ and not SCHEMA.is_file():
             self.skipTest("Set T4_RECL_SCHEMA for the offline schema check")

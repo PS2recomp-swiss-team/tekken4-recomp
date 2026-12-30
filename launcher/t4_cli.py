@@ -31,6 +31,12 @@ def clean_interrupted_build():
         path.unlink(missing_ok=True)
 
 
+# The release packager takes no part in the player's build. It counts with its hash of 0.1.7, so an update
+# from 0.1.7 keeps the built game.
+NOT_IN_THE_GAME = {"tools/package_release.py":
+                   bytes.fromhex("b29c96980b6ba60f9a17ed54a07850bd624d45d241917645adbde4d25778665e")}
+
+
 def build_inputs(iso):
     # An update can replace all the shipped files and their timestamps without changing
     # the game. Compare the build inputs by content, the player's large image by path/size/time.
@@ -47,8 +53,9 @@ def build_inputs(iso):
                     "tools/*.py", "tools/gamedll/**/*", "tools/vu/*.py"):
         for path in sorted(ROOT.glob(pattern)):
             if path.is_file():
-                digest.update(path.relative_to(ROOT).as_posix().encode() + b"\0")
-                digest.update(hashlib.sha256(path.read_bytes()).digest())
+                name = path.relative_to(ROOT).as_posix()
+                digest.update(name.encode() + b"\0")
+                digest.update(NOT_IN_THE_GAME.get(name) or hashlib.sha256(path.read_bytes()).digest())
     stat = iso.stat()
     return [digest.hexdigest(), str(iso), stat.st_size, stat.st_mtime_ns, os.getenv("TEKKEN4_SIMD_BASELINE")]
 
