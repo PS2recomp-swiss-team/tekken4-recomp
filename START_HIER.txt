@@ -11,7 +11,8 @@ Keep the ISO in place. No game files or BIOS are included.
 Use Play offline to set keys or pads. Play online uses player 1's controls.
 Both players need 0.1.7 or later. Use your launcher to update.
 
-Updating from 0.1.7? Your built game and settings stay. 0.1.7 and 0.1.8 play together.
+Updating from 0.1.7? 0.1.7 and 0.1.8 play together. Your saves, settings and built game stay.
+Only OpenRecomp-FGC asks you to press BUILD GAME once after an update.
 Updating from 0.1.6? Update OpenRecomp-FGC first, then Tekken 4, and build again. Your settings stay.
 See README.md for controls, logs and help.
 

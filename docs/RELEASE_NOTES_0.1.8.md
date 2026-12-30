@@ -4,7 +4,7 @@ A small update. Windows Defender wrongly reported our small start program `Tekke
 It is now Python's own signed program under the same name. It only opens the launcher.
 You open the same file as before. Its icon is now Python's.
 
-The game itself did not change. **0.1.7 and 0.1.8 play together, and an update from 0.1.7 needs no new build.**
+The game itself did not change. **0.1.7 and 0.1.8 play together.**
 
 | Download | How to start |
 |---|---|
@@ -17,7 +17,8 @@ Choose your ISO in setup. **Play** opens Tekken 4 Online.
 ## Update
 
 In Tekken 4 Online, use **Check for updates**. In OpenRecomp-FGC, press **Update** at Tekken 4.
-Your settings, saves and built game stay.
+Your settings, saves and built game stay. In Tekken 4 Online you can play at once, without a new build.
+OpenRecomp-FGC asks for **BUILD GAME** once after every update.
 Updating from 0.1.6? Update OpenRecomp-FGC first, then Tekken 4, and build again.
 
 ## New here?
