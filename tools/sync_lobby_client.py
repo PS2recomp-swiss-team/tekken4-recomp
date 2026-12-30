@@ -40,8 +40,6 @@ LAUNCHER_SOURCES = {
     "problem_check.py": "problem_check.py",
     "updater.py": "updater.py",
     "release_sig.py": "release_sig.py",
-    "stub/t4_stub.c": "stub/t5dr_stub.c",
-    "stub/t4_stub.manifest": "stub/t5dr_stub.manifest",
 }
 RECIPES = DELTA / "launcher.json.in"
 

@@ -27,14 +27,6 @@
     "ending": 3,
     "from": "scroll_area.py"
   },
-  "stub/t4_stub.c": {
-    "ending": 1,
-    "from": "stub/t5dr_stub.c"
-  },
-  "stub/t4_stub.manifest": {
-    "ending": 1,
-    "from": "stub/t5dr_stub.manifest"
-  },
   "t4_launcher.pyw": {
     "ending": 1,
     "from": "t5dr_launcher.pyw"

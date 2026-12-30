@@ -178,7 +178,7 @@ def fake_repo(root, version=VERSION, leave_out=()):
     """A repository tree with every listed file and the files that must stay out of the stage."""
     names = [*pr.TOP_FILES, pr.PLAYER_README, *("docs/" + n for n in pr.DOCS_FILES), f"docs/RELEASE_NOTES_{version}.md",
              *("launcher/" + n for n in pr.LAUNCHER_FILES), *("tools/" + n for n in pr.TOOLS),
-             *("online/" + n for n in pr.ONLINE_FILES), "config/function_map.csv",
+             *("online/" + n for n in pr.ONLINE_FILES), "config/function_map.csv", pr.START_SOURCE,
              # must stay out
              "README.md", "docs/status.md", "docs/HANDOFF_WISHIN.md", "docs/RELEASE_NOTES_0.1.5-beta.md",
              "docs/rollback/net_compare.py", "docs/gfx/x.patch", "config/ghidra_functions.csv",

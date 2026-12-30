@@ -87,7 +87,21 @@ ONLINE_FILES = (
     "t4lobby/tk_tab.py", "t4lobby/tk_tour.py", "t4lobby/tk_views.py", "t4lobby/tklist.py",
     "t4lobby/tour_client.py", "t4lobby/tour_text.py", "t4lobby/winfront.py",
 )
+# The start program is Python's own signed pythonw.exe under the player's file name, byte for byte the staged
+# python/pythonw.exe. No program of our own: virus scanners know this file. launcher/start/sitecustomize.py says what
+# it does. The spelling matters: an updater swaps the top names in this order (capitals first), so the DLL, Start and
+# the _pth are in place before the exe changes, and a double click works at every step of an interrupted update.
 STARTER = "Tekken 4 Online.exe"
+STARTER_SHA256 = "d72294fb338bc2fc8896d25a7395a4db466425427e1559e77185d5135a830681"     # pythonw.exe of Python 3.12.10
+START_COPIES = {STARTER: "python/pythonw.exe", "PYTHON312.dll": "python/python312.dll",
+                "VCRUNTIME140.dll": "python/vcruntime140.dll", "Start/_ctypes.pyd": "python/DLLs/_ctypes.pyd",
+                "Start/libffi-8.dll": "python/DLLs/libffi-8.dll"}
+START_PTH = "PYTHON312._pth"             # beside the DLL: Python looks there first
+START_PTH_TEXT = "Start\\start.zip\nStart\nimport site\n"
+START_ZIP = "Start/start.zip"
+START_SOURCE = "launcher/start/sitecustomize.py"
+START_LIBRARY = ("ctypes/__init__.py", "ctypes/_endian.py", "struct.py", "types.py")    # and the package encodings
+START_FILES = (*START_COPIES, START_PTH, START_ZIP)
 REQUIRED_NOTICES = {"ffmpeg-bundle", "zlib", "libjxl", "highway", "brotli", "libwebp", "libvpx", "openexr",
                     "freetype", "harfbuzz", "fribidi", "libass"}
 REQUIRED_LICENSES = {"project", "python", "llvm", "ps2recomp", "ffmpeg", "microsoft-build-tools", "microsoft-windows-sdk", *FETCH}
@@ -146,7 +160,7 @@ def scan_name(name, size):
         raise ValueError("unapproved binary data: " + name)
     # All compiled files need a narrow tool/dependency location, regardless of size.
     if p.suffix.lower() in {".exe", ".dll", ".pyd", ".lib", ".a"}:
-        if not approved_binary_prefix and name != STARTER:
+        if not approved_binary_prefix and name not in START_COPIES:
             raise ValueError("unapproved compiled file: " + name)
     if p.suffix.lower() == ".exe" and size > 20 * 1024 * 1024 and not "/".join(parts).startswith("toolchain/llvm/"):
         raise ValueError("large executable outside LLVM: " + name)
@@ -230,6 +244,8 @@ def scan_layout(names):
             allowed = LAUNCHER_FILES if top == "launcher" else ONLINE_FILES
             if name not in {top + "/" + item for item in allowed}:
                 raise ValueError("unlisted launcher or lobby file: " + name)
+        if top == "start" and name not in START_FILES:
+            raise ValueError("unlisted file of the start program: " + name)
         if top == "config" and (len(parts) != 2 or parts[1] not in CONFIG_FILES):
             raise ValueError("config file not on the release list: " + name)
         if top == "docs":
@@ -321,6 +337,42 @@ def private_python(src, dst):
     (dst / (dlls[0].stem + "._pth")).write_text(".\nLib\nDLLs\n", encoding="ascii")
 
 
+def start_members(stage, root=ROOT):
+    """Contents of Start/start.zip: our one file and the parts of the staged Python library it needs."""
+    library = Path(stage) / "python" / "Lib"
+    names = [*START_LIBRARY, *("encodings/" + p.name for p in sorted((library / "encodings").glob("*.py")))]
+    members = {name: (library / name).read_bytes() for name in names}
+    members["sitecustomize.py"] = (Path(root) / START_SOURCE).read_bytes().replace(b"\r\n", b"\n")
+    return dict(sorted(members.items()))
+
+
+def add_starter(stage, root=ROOT):
+    """Make the start program from the staged python folder."""
+    stage = Path(stage)
+    (stage / "Start").mkdir()
+    for name, source in START_COPIES.items():
+        shutil.copyfile(stage / source, stage / name)
+    (stage / START_PTH).write_bytes(START_PTH_TEXT.encode("ascii"))
+    with zipfile.ZipFile(stage / START_ZIP, "x", zipfile.ZIP_STORED) as z:
+        for name, data in start_members(stage, root).items():
+            z.writestr(zipfile.ZipInfo(name), data)     # fixed time stamp: same input, same bytes
+    check_starter(stage, root)
+
+
+def check_starter(stage, root=ROOT):
+    stage = Path(stage)
+    for name, source in START_COPIES.items():
+        if digest(stage / name) != digest(stage / source):
+            raise ValueError(f"{name} is not the staged {source}")
+    if digest(stage / STARTER) != STARTER_SHA256:
+        raise ValueError(STARTER + " is not the reviewed pythonw.exe (STARTER_SHA256)")
+    if (stage / START_PTH).read_bytes() != START_PTH_TEXT.encode("ascii"):
+        raise ValueError("changed file of the start program: " + START_PTH)
+    with zipfile.ZipFile(stage / START_ZIP) as z:
+        if {n: z.read(n) for n in z.namelist()} != start_members(stage, root):
+            raise ValueError("changed file of the start program: " + START_ZIP)
+
+
 def python_self_test(stage):
     env = {k: v for k, v in os.environ.items() if k.upper() not in {"PATH", "PYTHONPATH", "PYTHONHOME", "TCL_LIBRARY", "TK_LIBRARY"}}
     env["PATH"] = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32")
@@ -389,7 +441,7 @@ def own_files(root, version):
     listed += [("online/" + name, "online/" + name) for name in ONLINE_FILES]
     listed.append(("launcher/NOTICE.txt", "LICENSES/t4-launcher.txt"))
     listed += [("tools/" + name, "tools/" + name) for name in TOOLS]
-    missing = [src for src, _ in listed if not (root / src).is_file()]
+    missing = [src for src in (*(src for src, _ in listed), START_SOURCE) if not (root / src).is_file()]
     if missing:
         raise ValueError("missing release files: " + ", ".join(missing))
     unlisted = [name for name in config_names_used(root) if name not in CONFIG_FILES]
@@ -475,11 +527,12 @@ def _release_archives(stage, destination, launcher):
     required.update("launcher/" + name for name in LAUNCHER_FILES)
     required.update("online/" + name for name in ONLINE_FILES)
     scan_layout(payload)
-    required.update((*TOP_FILES, STARTER, "LICENSES/t4-launcher.txt", "README.md", "python/python.exe", "python/pythonw.exe", "tools/build_game.py",
+    required.update((*TOP_FILES, *START_FILES, "LICENSES/t4-launcher.txt", "README.md", "python/python.exe", "python/pythonw.exe", "tools/build_game.py",
                      "tools/build_game.ps1", "docs/THIRD_PARTY.md", f"docs/RELEASE_NOTES_{version}.md"))
     if missing := required - payload.keys():
         raise ValueError("missing release files: " + ", ".join(sorted(missing)))
     prebuilt_check(stage / "bin")
+    check_starter(stage)
     hashes = {name: digest(path) for name, path in payload.items()}
     # A copied stage can otherwise pass its own checksums and fail the player's fork step.
     marker = json.loads((stage / "source/ps2recomp/.t4-vendored.json").read_bytes())
@@ -612,8 +665,7 @@ def package(a):
         return value
     (stage / "release.json").write_text(json.dumps({"version": a.version, "package": "bundle", "path": "C", "runtime": "prebuilt",
                                                     "min_launcher": a.min_launcher, "inputs": public(lock)}, indent=2) + "\n", encoding="utf-8")
-    import build_launcher_stub
-    build_launcher_stub.build(a.version, stage / STARTER)
+    add_starter(stage)
     python_self_test(stage)
     scan(stage)
     sums = "".join(digest(p) + "  " + p.relative_to(stage).as_posix() + "\n" for p in files(stage))
@@ -635,7 +687,7 @@ def main():
     p.add_argument("--scan-only", type=Path, help="scan a folder or zip, write nothing")
     p.add_argument("--standalone-from", type=Path, help="reuse a checked T4 bundle stage with its SHA256SUMS")
     p.add_argument("--standalone-dir", type=Path, help="destination for release files, defaults to the --zip folder")
-    p.add_argument("--launcher-release", type=Path, help="also make the bundle using a signed OpenRecomp-FGC 0.1.10 release folder")
+    p.add_argument("--launcher-release", type=Path, help="also make the bundle using a signed OpenRecomp-FGC 0.1.12 release folder")
     p.add_argument("--rehearsal", action="store_true", help="allow a missing launcher signature and mark the bundle as unsigned")
     p.add_argument("--hash-tree", type=Path, help="print a local input directory digest, write nothing")
     p.add_argument("--inputs", type=Path, help="reviewed local input lock JSON")

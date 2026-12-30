@@ -16,7 +16,6 @@ sys.path.insert(0, str(ROOT / "launcher"))
 sys.path.insert(0, str(ROOT / "tools"))
 import release_sig
 import updater as u
-import build_launcher_stub as stub
 
 OLD, NEW = "0.1.7", "0.1.8"
 DATA = ("game/disc/test", "out/ps2_game.dll", "save/card", "launcher/settings.json",
@@ -350,11 +349,6 @@ class Tests(unittest.TestCase):
             app.after_idle.call_args.args[0]()
             app.set_status.assert_called_once_with("Previous version restored.")
             self.assertFalse(notice.exists())
-
-    def test_icon(self):
-        data = stub.icon()
-        self.assertEqual(data[:6], b"\x00\x00\x01\x00\x05\x00")
-        self.assertEqual([data[6 + i*16] for i in range(5)], [16, 32, 48, 64, 128])
 
 
 if __name__ == "__main__":

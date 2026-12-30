@@ -1,7 +1,6 @@
 Adapted from T5DR Online at b1a9d2df0c342dcaaeaa816d31568895f4578328
 - updater.py (version order, GitHub allow-list, download, extraction and process checks)
 - release_sig.py (T4 release statement and signature format)
-- stub/t4_stub.c and stub/t4_stub.manifest (private interpreter and recovery)
 - scroll_area.py, tab_look.py and first_start.py
 - t4_launcher.pyw (header, status, Build and Play cards, Settings and dialogs)
 - controls_ui.py, problem_check.py, problem_check_ui.py and problem_report_ui.py

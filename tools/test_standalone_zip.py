@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -16,7 +17,7 @@ import launcher_release as lr
 from test_release_cleanup import fake_repo, fake_pe, write
 
 
-VERSION = "0.1.7"
+VERSION = "0.1.8"
 WRAPPER = f"Tekken4-Online-v{VERSION}/"
 STANDALONE = WRAPPER[:-1] + "-Windows-x64.zip"
 BUNDLE = f"OpenRecomp-Tekken4-v{VERSION}.zip"
@@ -31,7 +32,7 @@ class ReleaseFiles(unittest.TestCase):
         self.out = self.root / "release"
         self.launcher = self.root / "launcher"
         self.launcher.mkdir()
-        self.zip = self.launcher / "OpenRecomp-v0.1.10.zip"
+        self.zip = self.launcher / "OpenRecomp-v0.1.12.zip"
         self.sums = self.launcher / "SHA256SUMS"
         self.sig = self.launcher / "SHA256SUMS.sig"
         repo = fake_repo(self.root / "repo", VERSION)
@@ -39,9 +40,15 @@ class ReleaseFiles(unittest.TestCase):
             write(self.stage, name, src.read_bytes())
         for name in pr.REQUIRED_LICENSES | pr.REQUIRED_NOTICES:
             write(self.stage, "LICENSES/" + name + ".txt")
-        fake_pe(write(self.stage, pr.STARTER), ["KERNEL32.dll"])
-        for name in ("python/python.exe", "python/pythonw.exe", "bin/tools/ps2_recomp.exe"):
+        for name in ("python/python.exe", "bin/tools/ps2_recomp.exe",
+                     *("python/Lib/" + n for n in (*pr.START_LIBRARY, "encodings/utf_8.py"))):
             write(self.stage, name)
+        for name in pr.START_COPIES.values():
+            fake_pe(write(self.stage, name), ["KERNEL32.dll"])
+        pin = mock.patch.object(pr, "STARTER_SHA256", pr.digest(self.stage / "python/pythonw.exe"))
+        pin.start()
+        self.addCleanup(pin.stop)
+        pr.add_starter(self.stage)
         for name in ("ps2EntryRunner.exe", "ps2EntryRunner-sse2.exe", *pr.RUNTIME_DLLS):
             fake_pe(write(self.stage, "bin/runtime/" + name), ["KERNEL32.dll"])
         write(self.stage, "release.json", json.dumps(dict(version=VERSION, package="bundle", runtime="prebuilt")).encode())
@@ -51,7 +58,7 @@ class ReleaseFiles(unittest.TestCase):
                                                            for f in pr.files(self.stage)}))
         self.make_launcher()
 
-    def make_launcher(self, extra=None, version="v0.1.10", omit=None):
+    def make_launcher(self, extra=None, version="v0.1.12", omit=None):
         manifest = dict(project="openrecomp-fgc", channel="openrecomp-fgc", version=version)
         with zipfile.ZipFile(self.zip, "w") as z:
             for name in ("START_HERE.txt", "START_HIER.txt"):
@@ -65,13 +72,13 @@ class ReleaseFiles(unittest.TestCase):
             if extra is not None:
                 z.writestr(extra, b"bad entry")
         self.sums.write_bytes(pr.checksum_bytes({self.zip.name: pr.digest(self.zip),
-                                                "OpenRecomp-FGC-Setup-0.1.10.exe": "a" * 64}))
+                                                "OpenRecomp-FGC-Setup-0.1.12.exe": "a" * 64}))
 
     def sign_launcher(self):
         seed = os.urandom(32)
         key = lr.release_sig.public_key(seed)
-        message = b"OpenRecomp-FGC release signature v1\nopenrecomp-fgc\nv0.1.10\n" + self.sums.read_bytes()
-        envelope = dict(algorithm="ed25519", channel="openrecomp-fgc", version="v0.1.10",
+        message = b"OpenRecomp-FGC release signature v1\nopenrecomp-fgc\nv0.1.12\n" + self.sums.read_bytes()
+        envelope = dict(algorithm="ed25519", channel="openrecomp-fgc", version="v0.1.12",
                         key_id=lr.release_sig.key_id(key), signature=lr.release_sig.sign(seed, message).hex())
         self.sig.write_bytes(json.dumps(envelope).encode())
         return key
@@ -90,7 +97,7 @@ class ReleaseFiles(unittest.TestCase):
         with zipfile.ZipFile(self.out / BUNDLE) as bundle, zipfile.ZipFile(self.out / STANDALONE) as alone:
             self.assertEqual(bundle.read("OpenRecomp-FGC/run.cmd"), b"unchanged")
             self.assertIn(VERSION.encode(), bundle.read("BUNDLE.txt"))
-            self.assertIn(b"OpenRecomp-FGC v0.1.10", bundle.read("BUNDLE.txt"))
+            self.assertIn(b"OpenRecomp-FGC v0.1.12", bundle.read("BUNDLE.txt"))
             self.assertNotIn(b"REHEARSAL", bundle.read("BUNDLE.txt"))
             self.assertIn(b"OpenRecomp-FGC\\run.cmd", bundle.read("Start OpenRecomp-FGC.cmd"))
             for name in ("START_HERE.txt", "START_HIER.txt"):
@@ -111,7 +118,8 @@ class ReleaseFiles(unittest.TestCase):
                 manifest = json.loads(payload.pop("release.json"))
                 self.assertEqual(manifest["package"], kind)
                 self.assertEqual(manifest["version"], VERSION)
-                self.assertIn(pr.STARTER, payload)
+                self.assertEqual(payload[pr.STARTER], payload["python/pythonw.exe"])
+                self.assertLessEqual(set(pr.START_FILES), set(payload))
             for name, data in bundled.items():
                 self.assertEqual(standalone[name], data, name)
         with self.assertRaisesRegex(ValueError, "before signing"):
@@ -144,7 +152,7 @@ class ReleaseFiles(unittest.TestCase):
 
     def test_rejects_bad_sums_and_modified_zip(self):
         sums = self.sums.read_bytes()
-        for data in (sums * 2, sums.replace(b"v0.1.10", b"v0.1.9"), b"bad\n" + sums):
+        for data in (sums * 2, sums.replace(b"v0.1.12", b"v0.1.9"), b"bad\n" + sums):
             self.sums.write_bytes(data)
             with self.assertRaisesRegex(ValueError, "SHA256SUMS"):
                 pr.release_archives(self.stage, self.out, self.launcher, rehearsal=True)
@@ -156,8 +164,8 @@ class ReleaseFiles(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_checks_setup_if_present(self):
-        write(self.launcher, "OpenRecomp-FGC-Setup-0.1.10.exe", b"changed")
-        with self.assertRaisesRegex(ValueError, "Setup-0.1.10"):
+        write(self.launcher, "OpenRecomp-FGC-Setup-0.1.12.exe", b"changed")
+        with self.assertRaisesRegex(ValueError, "Setup-0.1.12"):
             pr.release_archives(self.stage, self.out, self.launcher, rehearsal=True)
         self.assertFalse(self.out.exists())
 
@@ -205,8 +213,17 @@ class ReleaseFiles(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA256SUMS"):
             pr.release_archives(self.stage, self.out)
 
+    def test_only_the_private_pythonw_may_be_the_start_program(self):
+        (self.stage / pr.STARTER).write_bytes((self.stage / pr.STARTER).read_bytes() + b"x")
+        with self.assertRaisesRegex(ValueError, "is not the staged python/pythonw.exe"):
+            pr.release_archives(self.stage, self.out)
+        shutil.copyfile(self.stage / pr.STARTER, self.stage / "python/pythonw.exe")
+        with self.assertRaisesRegex(ValueError, "reviewed pythonw.exe"):
+            pr.release_archives(self.stage, self.out)
+        self.assertFalse(self.out.exists())
+
     def test_client_and_starter_are_required(self):
-        for name in (pr.STARTER, "online/t4lobby/client.py", "launcher/control_languages.json"):
+        for name in (*pr.START_FILES, "online/t4lobby/client.py", "launcher/control_languages.json"):
             path = self.stage / name
             data = path.read_bytes()
             path.unlink()
@@ -216,7 +233,7 @@ class ReleaseFiles(unittest.TestCase):
 
     def test_wrapper_does_not_bypass_hygiene(self):
         for name, data in (("online/t4lobby/server/store.py", b"x"), ("launcher/dev.py", b"x"),
-                           ("other/Tekken 4 Online.exe", b"MZ"), ("docs/status.md", b"x"), ("game/disc/SLUS_203.28", b"x"), ("launcher/settings.json", b"x"),
+                           ("other/Tekken 4 Online.exe", b"MZ"), ("Start/more.py", b"x"), ("PYTHON311.dll", b"MZ"), ("docs/status.md", b"x"), ("game/disc/SLUS_203.28", b"x"), ("launcher/settings.json", b"x"),
                            ("recompdata/login.json", b"x"), ("private.key", b"x"), ("hidden.txt", b"-----BEGIN PRIVATE KEY-----"),
                            ("OpenRecomp-FGC/notice.txt", b"x"), ("hidden.dat", b"\x7fELF")):
             with self.subTest(name=name):

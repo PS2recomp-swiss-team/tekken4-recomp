@@ -9,13 +9,11 @@
     "tools/lobby_changes/i18n_known.py.diff": "527bd91df5ad1b5f9da2c56099121252cc93fe7ed5bb5b693196a3411955cf8f",
     "tools/lobby_changes/launcher.controls_ui.py.diff": "72fd16f8b0fed68e0ad3077d8ddd03b481d01319e9baba81b60d77c9abd95982",
     "tools/lobby_changes/launcher.first_start.py.diff": "9f999415d85430a38a465c4fd99496d0abbead5d793f03ae88b64af0533c5598",
-    "tools/lobby_changes/launcher.json.in": "0f51073ba3c1fcd29eff435387e58461b75005e58a7bebdcb68162b9a5ae8552",
+    "tools/lobby_changes/launcher.json.in": "cba7b074ea10d50143e3214a4d7e1753a9a9f1034366bba951f4fb606baeb424",
     "tools/lobby_changes/launcher.problem_check.py.diff": "c5727c75083584490bc60f0955f25c0e2966dc468672d23ae56db296b56674e2",
     "tools/lobby_changes/launcher.problem_check_ui.py.diff": "1c95a85f74cf39260112989045264a788f23749fe59e3a2d602165707f370e71",
     "tools/lobby_changes/launcher.problem_report_ui.py.diff": "81460cd908a989ad080ca950f886bbca3cb48f237adb7228931b6401cbdbfbb5",
     "tools/lobby_changes/launcher.release_sig.py.diff": "75739cd517243543ba5c771870364b91161959971718707c980fa0db1f2ee55f",
-    "tools/lobby_changes/launcher.stub.t4_stub.c.diff": "96c60835d77d004093d04f95f767b3074b0c98f407b663aded4ff2f5033a520e",
-    "tools/lobby_changes/launcher.stub.t4_stub.manifest.diff": "892ba6afd4e6ccd8780e53331192e38dc5df37447c9784f537aea6047a070bf8",
     "tools/lobby_changes/launcher.t4_launcher.pyw.diff": "b419b7a6ac5fb1446c911cf8c0975730b05b7f074471e236686fcdcea825e32a",
     "tools/lobby_changes/launcher.updater.py.diff": "d288daf34f35f14d046350853b3c64b08dab5d796bad578d2984c3b68b70e153",
     "tools/lobby_changes/match_driver.py.in": "ec3277875c81a8bb42b69c9517dd2a0cd646fc8a20286cce8b31235e139356f3",
@@ -34,7 +32,7 @@
     "tools/lobby_changes/tk_tab.py.diff": "c5382d69c900503d25395057a9433f6e9506747277aea16f0300238959ebb303",
     "tools/lobby_changes/tk_views.py.diff": "9cd993798f5dd050655afe01897709d09ec8a6cb6faed933ec0751d96eae7d7c",
     "tools/lobby_changes/translations.json.in": "26e78074cd1c4d9893fcf74d4aa64dc426558d9fc200f44b8626ee2c913dd622",
-    "tools/sync_lobby_client.py": "67013e350f95abc7d57a04dc5c8d0757b3f90a0c38b427ef63183db110093ef0"
+    "tools/sync_lobby_client.py": "65481a6440555445e1960c966ec64310b37e8a492f4a9408e09d8848e6c9a5c6"
   },
   "commit": "b1a9d2df0c342dcaaeaa816d31568895f4578328",
   "encoding": "UTF-8, LF",
@@ -125,16 +123,6 @@
       "sha256": "5974b178db88772265e1664062756c62b82f1e0bf4c37837417fb8e56451aa90",
       "source": "launcher/scroll_area.py",
       "source_sha256": "5974b178db88772265e1664062756c62b82f1e0bf4c37837417fb8e56451aa90"
-    },
-    "stub/t4_stub.c": {
-      "sha256": "46ab69707f225a3df54e2024f5c2721ae1ad96da20f1a9242780c4f185af3862",
-      "source": "launcher/stub/t5dr_stub.c",
-      "source_sha256": "82a99eb12064b76453fd0f36371230d565c22bab3e4219362b185604717c0a36"
-    },
-    "stub/t4_stub.manifest": {
-      "sha256": "f038a1620b0d00e01037242590de723863d549d56bc08adb7c824600c5cd0d68",
-      "source": "launcher/stub/t5dr_stub.manifest",
-      "source_sha256": "2fb579b4fc812258903551666b577d5111f76f03294f733bde828cb85a052006"
     },
     "t4_launcher.pyw": {
       "sha256": "cceec671f1f8ec66b3029c4f4b5daddd22a1f32641bf7f89d97db42ced75aa61",
