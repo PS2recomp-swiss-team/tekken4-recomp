@@ -27,7 +27,7 @@
 .PARAMETER ReleaseDir
   Destination for the player zips and SHA256SUMS. Defaults to the folder containing Zip.
 .PARAMETER LauncherRelease
-  Signed OpenRecomp-FGC 0.1.10 release folder for OpenRecomp-Tekken4-v<Version>.zip.
+  Signed OpenRecomp-FGC 0.1.12 release folder for OpenRecomp-Tekken4-v<Version>.zip.
 .PARAMETER Rehearsal
   Allow an unsigned launcher for local testing only.
 .PARAMETER ScanOnly
