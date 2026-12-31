@@ -563,6 +563,16 @@ def wine_fonts():
                 winreg.SetValueEx(key, name, 0, winreg.REG_SZ, "Arial")
 
 
+def linux_path(path, kernel=None):
+    """The Linux name of a file: Wine's own answer, because its drive letters can lead anywhere. None without one."""
+    ask = getattr(kernel or ctypes.WinDLL("kernel32"), "wine_get_unix_file_name", None)
+    if ask is None:
+        return None
+    ask.argtypes, ask.restype = [ctypes.c_wchar_p], ctypes.c_void_p
+    name = ask(os.path.abspath(path))
+    return ctypes.string_at(name).decode("utf-8", "surrogateescape") if name else None
+
+
 def linux_start(root=ROOT, run=subprocess.Popen):
     """Under Wine / Proton: tell play-on-linux.sh that the launcher came up (a file in its log folder), and give the
     script its execute bit again, which a file written by an update lacks. Under Windows: nothing. Nothing in here may
@@ -580,9 +590,10 @@ def linux_start(root=ROOT, run=subprocess.Popen):
             pass
     except OSError:
         pass                                    # a read-only folder: the launcher says so itself
-    if os.path.isfile(os.path.join(root, "play-on-linux.sh")):
-        try:                                    # a relative name: no path to convert, no letters to quote
-            run(["start.exe", "/unix", "/bin/chmod", "755", "play-on-linux.sh"], cwd=root,
+    script = os.path.join(root, "play-on-linux.sh")
+    if os.path.isfile(script):
+        try:                                    # its Linux name: a Linux program does not get the folder of its caller
+            run(["start.exe", "/unix", "/bin/chmod", "755", linux_path(script) or "play-on-linux.sh"], cwd=root,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             pass
