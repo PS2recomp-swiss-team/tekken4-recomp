@@ -1,19 +1,19 @@
-# Tekken 4 Online 0.1.10
+# Tekken 4 Online 0.1.11
 
 Play Tekken 4 on Windows with your own USA disc image. Choose one download.
 
 | Download | How to start |
 |---|---|
-| `Tekken4-Online-v0.1.10-Windows-x64.zip` | Open **Tekken 4 Online.exe**. No other launcher or tools needed. |
-| `Tekken4-Online-v0.1.10-Linux-x64.tar.gz` | For Linux and the Steam Deck: start **play-on-linux.sh**. It needs Proton, which Steam installs for free. |
-| `OpenRecomp-Tekken4-v0.1.10.zip` | Same game with OpenRecomp-FGC. Open **Start OpenRecomp-FGC.cmd**. |
+| `Tekken4-Online-v0.1.11-Windows-x64.zip` | Open **Tekken 4 Online.exe**. No other launcher or tools needed. |
+| `Tekken4-Online-v0.1.11-Linux-x64.tar.gz` | For Linux and the Steam Deck: start **play-on-linux.sh**. It needs Proton, which Steam installs for free. |
+| `OpenRecomp-Tekken4-v0.1.11.zip` | Same game with OpenRecomp-FGC. Open **Start OpenRecomp-FGC.cmd**. |
 
 RecompLauncher is a separate program by another team. Use the first zip with it.
 Choose your ISO in setup. **Play** opens Tekken 4 Online.
 
 `Tekken 4 Online.exe` is Python's own signed program under another name. It only opens the launcher.
 
-Updating from 0.1.7, 0.1.8 or 0.1.9? They all play together. Your saves, settings and built game stay.
+Updating from 0.1.7 or newer? They all play together. Your saves, settings and built game stay.
 Only OpenRecomp-FGC asks you to press BUILD GAME once after an update.
 Updating from 0.1.6? Update OpenRecomp-FGC first, then Tekken 4, and build again. Your settings stay.
 

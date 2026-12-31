@@ -1,4 +1,4 @@
-Tekken 4 Online 0.1.10
+Tekken 4 Online 0.1.11
 
 Extract the full zip into a new, empty folder. Open Tekken 4 Online.exe.
 It is Python's own signed program under another name. It only opens the launcher.
@@ -12,7 +12,7 @@ Keep the ISO in place. No game files or BIOS are included.
 Use Play offline to set keys or pads. Play online uses player 1's controls.
 Both players need 0.1.7 or later. Use your launcher to update.
 
-Updating from 0.1.7, 0.1.8 or 0.1.9? They all play together. Your saves, settings and built game stay.
+Updating from 0.1.7 or newer? They all play together. Your saves, settings and built game stay.
 Only OpenRecomp-FGC asks you to press BUILD GAME once after an update.
 Updating from 0.1.6? Update OpenRecomp-FGC first, then Tekken 4, and build again. Your settings stay.
 See README.md for controls, logs and help.

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -112,6 +113,17 @@ class BuildId(unittest.TestCase):
             (root / "runtime" / "tekken4_overrides.cpp").write_text("// changed\n", encoding="utf-8")
             third, _ = self.ids(root)
             self.assertEqual(len({first, second, third}), 3)
+
+    def test_a_program_linked_again_keeps_the_id(self):
+        with tempfile.TemporaryDirectory() as a:
+            root = fake_release(Path(a) / "T4")
+            first, _ = self.ids(root)
+            program = root / "bin" / "runtime" / "ps2EntryRunner-sse2.exe"
+            old = t4_buildid.sha1_file(program)
+            program.write_bytes(program.read_bytes() + b" linked again")
+            self.assertNotEqual(first, self.ids(root)[0])
+            with unittest.mock.patch.dict(t4_buildid.SAME_PROGRAM, {t4_buildid.sha1_file(program): old}):
+                self.assertEqual(first, self.ids(root)[0])
 
     def test_crlf_does_not_change_the_id(self):
         with tempfile.TemporaryDirectory() as a:

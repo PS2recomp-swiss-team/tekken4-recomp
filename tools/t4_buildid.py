@@ -177,6 +177,10 @@ def code_id(src, tool_lines):
 
 
 PREBUILT_PROGRAMS = ("bin/runtime/ps2EntryRunner.exe", "bin/runtime/ps2EntryRunner-sse2.exe", "bin/tools/ps2_recomp.exe")
+# 0.1.11 links the program for processors without SSE4.1 again (tools/link_sse2_program.py): the same compiled files with
+# other linker options, because a virus scanner had wrongly reported the old one. It plays the same game, so it counts
+# with the SHA-1 of the old program and 0.1.7 to 0.1.11 keep one build id.
+SAME_PROGRAM = {"529b55760c734eefc431ccbcbd9128680dbaed35": "b1e4194994cc93cd899cde5822ec9de591fb59aa"}
 
 
 def prebuilt_toolchain(root):
@@ -205,7 +209,8 @@ def prebuilt_code_id(root, src, tool_lines):
         path = os.path.join(root, *rel.split("/"))
         if not os.path.isfile(path):
             sys.exit(f"{path} is missing: unpack the whole release zip again")
-        h.update(b"program:" + rel.encode() + b":" + sha1_file(path).encode())
+        program = sha1_file(path)
+        h.update(b"program:" + rel.encode() + b":" + SAME_PROGRAM.get(program, program).encode())
     for folder, patterns in (("runtime", ("*.cpp", "*.h")), ("tools/gamedll", ("*", "include/*")), ("tools/vu", ("*.py",))):
         for pattern in patterns:
             for path in sorted(glob.glob(os.path.join(root, *folder.split("/"), pattern))):
