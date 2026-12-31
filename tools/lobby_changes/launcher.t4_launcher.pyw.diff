@@ -2410,7 +2410,7 @@
  
      def set_status(self, text):
          self.status.set(text)
-@@ -2153,376 +354,1200 @@
+@@ -2153,376 +354,1203 @@
          except tk.TclError:
              pass
  
@@ -3893,7 +3893,10 @@
 +        return 0
 +    if a.selftest:
 +        sys.exit(selftest())
-+    if not a.screenshot and not updater.startup():
++    first = a.screenshot or updater.startup()
++    if not a.screenshot:
++        core.linux_start()
++    if not first:
 +        return 0
      enable_dpi_awareness()
 -    if not a.screenshots:

@@ -28,7 +28,18 @@
  
  
  def _disk_file():
-@@ -1129,7 +1119,7 @@
+@@ -539,7 +529,9 @@
+             fams = set(tkfont.families(self.root))
+         except tk.TclError:
+             fams = set()
+-        ui = pick(fams, TEXT_FONTS) or ("Segoe UI" if not fams else "TkDefaultFont")
++        if i18n.under_wine():             # Proton's "Segoe UI" is Times New Roman
++            fams = {f for f in fams if not f.startswith("Segoe UI")}
++        ui = pick(fams, TEXT_FONTS + ["Arial"]) or ("Segoe UI" if not fams else "TkDefaultFont")
+         semi = pick(fams, [f + " Semibold" for f in TEXT_FONTS] + [f + " SemiBold" for f in TEXT_FONTS]) or ui
+         # titles, tabs and big buttons: a condensed, sporty face (a shipped one when loaded, else Windows' own)
+         disp = pick(fams, DISPLAY_FONTS) or semi
+@@ -1129,7 +1121,7 @@
          """A list row's picture: `icon` (ping bars, a friend's dot; may be None) and the game's rank plate next to
          it (none for a guest). Plain `icon` while the plates are not there."""
          h = self.list_plate()
@@ -37,7 +48,7 @@
          if plate is None:
              return icon if icon is not None else self.empty_icon()
          key = ("row", str(icon) if icon is not None else "", tier, h)
-@@ -1322,7 +1312,6 @@
+@@ -1322,7 +1314,6 @@
              pass
  
  
@@ -45,7 +56,7 @@
  
  
  BADGE_SIZES = (22, 34, 36, 40)      # the badges' heights at 100 % (list rows: 22)
-@@ -1361,7 +1350,7 @@
+@@ -1361,7 +1352,7 @@
  
      def redraw(self):
          tier, provisional = self._state
