@@ -20,7 +20,8 @@ set a compatibility tool for it: the script does that itself.
 **Menu entry:** `bash play-on-linux.sh --shortcut`
 
 **It does not start, or the picture is wrong:** try another Proton. `bash play-on-linux.sh --list` shows what is there,
-`bash play-on-linux.sh --use NAME` takes it from now on, `--use auto` goes back. `--reset` sets up Proton's folder again.
+`bash play-on-linux.sh --use NAME` takes it from now on, `--use auto` goes back. `--reset` sets up Proton's folder again. `--stop` ends the
+program if it hangs.
 The log is `logs/launcher/linux-start.log`.
 
 Online play uses the same program as on Windows, so you can meet Windows players. Updates come through the launcher.

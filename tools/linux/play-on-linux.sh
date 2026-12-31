@@ -107,13 +107,29 @@ T() {       # T <key> [value] [value]: one text in the player's language
     ja:badname) s="Windows のプログラムは、名前に $a を含むフォルダーを使えません。このフォルダーの名前を変えて、もう一度起動してください: $b" ;;
     ko:badname) s="Windows 프로그램은 이름에 $a 이(가) 있는 폴더를 쓸 수 없습니다. 이 폴더의 이름을 바꾼 뒤 다시 시작하세요: $b" ;;
 
-    en:running) s="$TITLE is running. Close it first." ;;
-    de:running) s="$TITLE läuft noch. Beende es zuerst." ;;
-    es:running) s="$TITLE está abierto. Ciérralo primero." ;;
-    fr:running) s="$TITLE est en cours d'exécution. Fermez-le d'abord." ;;
-    pt:running) s="$TITLE está aberto. Feche-o primeiro." ;;
-    ja:running) s="$TITLE は起動中です。先に終了してください。" ;;
-    ko:running) s="$TITLE 이(가) 실행 중입니다. 먼저 닫으세요." ;;
+    en:running) s="$TITLE is running. Close it first. If it hangs: bash play-on-linux.sh --stop" ;;
+    de:running) s="$TITLE läuft noch. Beende es zuerst. Wenn es hängt: bash play-on-linux.sh --stop" ;;
+    es:running) s="$TITLE está abierto. Ciérralo primero. Si no responde: bash play-on-linux.sh --stop" ;;
+    fr:running) s="$TITLE est en cours d'exécution. Fermez-le d'abord. S'il est bloqué : bash play-on-linux.sh --stop" ;;
+    pt:running) s="$TITLE está aberto. Feche-o primeiro. Se travar: bash play-on-linux.sh --stop" ;;
+    ja:running) s="$TITLE は起動中です。先に終了してください。応答しない場合: bash play-on-linux.sh --stop" ;;
+    ko:running) s="$TITLE 이(가) 실행 중입니다. 먼저 닫으세요. 응답이 없으면: bash play-on-linux.sh --stop" ;;
+
+    en:stopped) s="$TITLE is closed now." ;;
+    de:stopped) s="$TITLE ist jetzt beendet." ;;
+    es:stopped) s="$TITLE se ha cerrado." ;;
+    fr:stopped) s="$TITLE est maintenant fermé." ;;
+    pt:stopped) s="$TITLE foi fechado." ;;
+    ja:stopped) s="$TITLE を終了しました。" ;;
+    ko:stopped) s="$TITLE 을(를) 종료했습니다." ;;
+
+    en:notrunning) s="$TITLE is not running." ;;
+    de:notrunning) s="$TITLE läuft nicht." ;;
+    es:notrunning) s="$TITLE no está abierto." ;;
+    fr:notrunning) s="$TITLE n'est pas ouvert." ;;
+    pt:notrunning) s="$TITLE não está aberto." ;;
+    ja:notrunning) s="$TITLE は起動していません。" ;;
+    ko:notrunning) s="$TITLE 은(는) 실행 중이 아닙니다." ;;
 
     en:unknown) s="Not found: $a. --list shows what is there." ;;
     de:unknown) s="Nicht gefunden: $a. --list zeigt, was da ist." ;;
@@ -215,36 +231,43 @@ T() {       # T <key> [value] [value]: one text in the player's language
   --list                          shows the Proton and Wine versions on this PC and which one is used
   --use NAME or FOLDER            takes this one from now on (--use auto: choose by itself again)
   --shortcut, --remove-shortcut   adds $TITLE to the menu, takes it out again
+  --stop                          ends $TITLE if it hangs
   --reset                         sets up Proton's folder again; the old one is kept" ;;
     de:help) s="bash play-on-linux.sh             startet $TITLE
   --list                          zeigt die Proton- und Wine-Versionen auf diesem PC und welche benutzt wird
   --use NAME oder ORDNER          nimmt ab jetzt diese (--use auto: wieder selbst wählen)
   --shortcut, --remove-shortcut   fügt $TITLE zum Menü hinzu, nimmt es wieder heraus
+  --stop                          beendet $TITLE, wenn es hängt
   --reset                         richtet den Proton-Ordner neu ein; der alte bleibt erhalten" ;;
     es:help) s="bash play-on-linux.sh             inicia $TITLE
   --list                          muestra las versiones de Proton y Wine de este PC y cuál se usa
   --use NOMBRE o CARPETA          usa esa a partir de ahora (--use auto: volver a elegir solo)
   --shortcut, --remove-shortcut   añade $TITLE al menú, lo quita
+  --stop                          cierra $TITLE si no responde
   --reset                         prepara de nuevo la carpeta de Proton; la anterior se conserva" ;;
     fr:help) s="bash play-on-linux.sh             démarre $TITLE
   --list                          montre les versions de Proton et Wine de ce PC et celle utilisée
   --use NOM ou DOSSIER            utilise celle-ci désormais (--use auto : choix automatique)
   --shortcut, --remove-shortcut   ajoute $TITLE au menu, l'en retire
+  --stop                          arrête $TITLE s'il est bloqué
   --reset                         recrée le dossier de Proton ; l'ancien est conservé" ;;
     pt:help) s="bash play-on-linux.sh             abre $TITLE
   --list                          mostra as versões do Proton e do Wine neste PC e qual é usada
   --use NOME ou PASTA             usa esta a partir de agora (--use auto: escolher sozinho de novo)
   --shortcut, --remove-shortcut   põe $TITLE no menu, tira do menu
+  --stop                          encerra $TITLE se travar
   --reset                         refaz a pasta do Proton; a antiga é mantida" ;;
     ja:help) s="bash play-on-linux.sh             $TITLE を起動
   --list                          この PC の Proton と Wine の一覧と、使うものを表示
   --use 名前 または フォルダー    今後これを使う（--use auto で自動に戻す）
   --shortcut, --remove-shortcut   $TITLE をメニューに追加、メニューから削除
+  --stop                          $TITLE が応答しないときに終了する
   --reset                         Proton のフォルダーを作り直す（古いものは残ります）" ;;
     ko:help) s="bash play-on-linux.sh             $TITLE 시작
   --list                          이 PC의 Proton과 Wine 버전과 사용할 항목을 표시
   --use 이름 또는 폴더            앞으로 이것을 사용(--use auto: 다시 자동 선택)
   --shortcut, --remove-shortcut   $TITLE 을(를) 메뉴에 추가, 메뉴에서 제거
+  --stop                          $TITLE 이(가) 응답하지 않을 때 종료
   --reset                         Proton 폴더를 다시 만듦(이전 폴더는 보관)" ;;
     esac
     printf '%s\n' "$s"
@@ -573,13 +596,44 @@ remove_shortcut() {
     T unshortcut
 }
 
-running() {     # another start of this script holds the lock and is alive
+in_use() {      # the numbers of the processes in this program's Windows folder; in_use NAME: only those of that program
+    local file pid
+    for file in $(grep -lasF -- "WINEPREFIX=$DATA/" /proc/[0-9]*/environ); do
+        pid=${file//[!0-9]/}
+        [ $# = 0 ] || grep -qasF -- "$1" "/proc/$pid/cmdline" || continue
+        printf '%s\n' "$pid"
+    done
+}
+
+waiting() {     # the number of another start of this script that is alive and waits for the program
     local pid='' name=''
     [ -f "$DATA/running" ] || return 1
     read -r pid name <"$DATA/running"
     [[ $pid =~ ^[0-9]+$ && $pid != "$$" ]] || return 1
     kill -0 "$pid" 2>/dev/null || return 1
-    [ ! -r "/proc/$pid/cmdline" ] || grep -qaF -- "$name" "/proc/$pid/cmdline"      # not a stranger with that number
+    [ ! -r "/proc/$pid/cmdline" ] || grep -qaF -- "$name" "/proc/$pid/cmdline" || return 1      # a stranger with that number
+    printf '%s' "$pid"
+}
+
+running() {     # a start waits for it, or it is still open from one that is gone (its terminal was closed)
+    waiting >/dev/null || [ -n "$(in_use "${PROGRAM//\//\\}")" ]
+}
+
+stop() {        # the way out when the program hangs: this one's processes only
+    local pid list i
+    pid=$(waiting) || pid=''
+    list=$(in_use)
+    [ -n "$pid$list" ] || { T notrunning; return 0; }
+    # shellcheck disable=SC2086
+    kill -TERM $pid $list 2>/dev/null
+    for ((i = 0; i < 10; i++)); do
+        list=$(in_use)
+        [ -n "$list" ] || break
+        sleep 0.5
+    done
+    # shellcheck disable=SC2086
+    [ -z "$list" ] || kill -KILL $list 2>/dev/null
+    T stopped
 }
 
 reset() {
@@ -721,7 +775,7 @@ start() {
 
     if running; then
         # In the same prefix, without waiting for the first one: the launcher brings its own window forward and ends.
-        second=yes verb=run output=/dev/null
+        second=yes verb=run
     else
         printf '%s %s\n' "$$" "${SELF##*/}" >"$DATA/running"
         trap 'rm -f "$DATA/running"' EXIT
@@ -758,10 +812,17 @@ start() {
     [ "$WRITABLE" = yes ] || log "the program's folder cannot be written to"
     log "start: $exe"
 
+    cd -- "$HERE" || return 4
+    if [ "$second" = yes ]; then
+        # Proton keeps this one until the first start has ended, long after its launcher is gone. Nobody waits for it.
+        have setsid && command=(setsid "${command[@]}")
+        "${command[@]}" </dev/null >/dev/null 2>&1 &
+        log "end: left on its own"
+        return 0
+    fi
     CHILD='' STOPPED=no
     trap stop_child INT TERM HUP
     began=$SECONDS
-    cd -- "$HERE" || return 4
     "${command[@]}" </dev/null >"$output" 2>&1 &
     CHILD=$!
     wait "$CHILD"; code=$?
@@ -773,7 +834,6 @@ start() {
     chmod +x "$SELF" 2>/dev/null
 
     [ "$STOPPED" = yes ] && { log "stopped from outside"; return "$code"; }
-    [ "$second" = yes ] && return "$code"
     if [ "$code" = 0 ]; then
         # Proton can end with 0 although the program did not come up. The launcher leaves a file when it did.
         [ -n "$OPENED" ] && [ "$recovering$WRITABLE" = noyes ] && [ ! -e "$HERE/$LOGS/$OPENED" ] || return 0
@@ -825,16 +885,18 @@ main() {
             --shortcut) action=shortcut ;;
             --remove-shortcut) action=remove_shortcut ;;
             --reset) action=reset ;;
+            --stop) action=stop ;;
             --) shift; break ;;
             *) T help >&2; return 2 ;;
         esac
         shift
     done
-    case $action in shortcut|remove_shortcut|reset) "$action"; return ;; esac
+    case $action in shortcut|remove_shortcut|reset|stop) "$action"; return ;; esac
 
     mkdir -p "$DATA" 2>/dev/null
     if [ ! -d "$DATA" ] || [ ! -w "$DATA" ]; then tell "$(T cannot "$DATA")"; return 4; fi
     find_all
+    if [ -n "$use" ] && [ "$action" = start ] && running; then tell "$(T running)"; return 1; fi
     if [ "${use,,}" = auto ]; then
         write_choice '' || { tell "$(T cannot linux-tool.txt)"; return 4; }
         T auto
