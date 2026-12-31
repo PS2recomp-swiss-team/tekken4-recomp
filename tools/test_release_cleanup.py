@@ -229,8 +229,8 @@ class StageLists(unittest.TestCase):
         # OpenRecomp-FGC loads from the stage, the maintainer build scripts)
         self.assertEqual(pr.PLAYER_NAMES, {"deps", "game", "generated", "out", "logs", "build", "save", "settings.json",
                                            "openrecomp-release.json"})
-        self.assertEqual(len(pr.TOOLS), 34)
-        for name in ("build_game.ps1", "iso_extract.py", "net_preflight.ps1", "package_release.py", "release_payload.py",
+        self.assertEqual(len(pr.TOOLS), 35)
+        for name in ("build_game.ps1", "iso_extract.py", "disc_image.py", "net_preflight.ps1", "package_release.py", "release_payload.py",
                      "build_release_runtime.py", "build_game.py", "build_game_dll.py", "t4_buildid.py", "net_play.py",
                      "build_runtime.cmd", "build_ps2recomp_tools_portable.cmd", "fetch_msvc_sysroot.py"):
             self.assertIn(name, pr.TOOLS)

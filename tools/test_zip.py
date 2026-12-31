@@ -53,10 +53,10 @@ def _walk_error(error):
 REVIEWED_CLIENT = {
     # Default Windows system directory if SystemRoot is unset.
     "tools/package_release.py": (
-        "236fa20791b35fb5e4da9f5365bd43534fb304a51fb19789c26f9eca0f0f4e3e",
+        "543bdd55a78d6d6f22c75bef643d8f0636087e9016715ad399399401f252b3f2",
         ("personal or machine-specific path",)),
     "launcher/t4_launcher.pyw": (
-        "90c81b32efa9e3bd44ccdc6bcfcb90d18e49c322a371b7f6e4344af0e772766f",
+        "ddb53938d7be20cc1cc3fc0f3a14a348af329cf9ff27926e349ed287937bf44b",
         ('unreviewed server URL',)),
     "launcher/t4_online.py": (
         "cb78564f28847e896313caa4b4de800a688bfc1161b7d4663ca9a0d8cf38dc30",
