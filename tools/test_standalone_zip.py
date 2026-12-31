@@ -94,7 +94,7 @@ class ReleaseFiles(unittest.TestCase):
         self.package()
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), sorted([BUNDLE, STANDALONE, LINUX, "SHA256SUMS"]))
         self.assertEqual((self.out / "SHA256SUMS").read_text().splitlines(),
-                         [pr.digest(self.out / name) + "  " + name for name in (BUNDLE, STANDALONE)])
+                         [pr.digest(self.out / name) + "  " + name for name in (BUNDLE, LINUX, STANDALONE)])
         with zipfile.ZipFile(self.out / BUNDLE) as bundle, zipfile.ZipFile(self.out / STANDALONE) as alone:
             self.assertEqual(bundle.read("OpenRecomp-FGC/run.cmd"), b"unchanged")
             self.assertIn(VERSION.encode(), bundle.read("BUNDLE.txt"))
