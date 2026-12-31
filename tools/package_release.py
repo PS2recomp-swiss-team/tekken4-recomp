@@ -695,7 +695,7 @@ def main():
     p.add_argument("--scan-only", type=Path, help="scan a folder or zip, write nothing")
     p.add_argument("--standalone-from", type=Path, help="reuse a checked T4 bundle stage with its SHA256SUMS")
     p.add_argument("--standalone-dir", type=Path, help="destination for release files, defaults to the --zip folder")
-    p.add_argument("--launcher-release", type=Path, help="also make the bundle using a signed OpenRecomp-FGC 0.1.12 release folder")
+    p.add_argument("--launcher-release", type=Path, help="also make the bundle using a signed OpenRecomp-FGC 0.1.13 release folder")
     p.add_argument("--rehearsal", action="store_true", help="allow a missing launcher signature and mark the bundle as unsigned")
     p.add_argument("--hash-tree", type=Path, help="print a local input directory digest, write nothing")
     p.add_argument("--inputs", type=Path, help="reviewed local input lock JSON")

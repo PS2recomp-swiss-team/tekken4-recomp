@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "launcher"))
 import release_sig
 
-VERSION = "v0.1.12"
+VERSION = "v0.1.13"
 ARCHIVE = f"OpenRecomp-{VERSION}.zip"
 CHANNEL = "openrecomp-fgc"
 PUBLIC_KEY = bytes.fromhex("155380e01c2fd2b5b13bc4a6f3590402294db672a2ffb5c20afb402d5b0987f1")

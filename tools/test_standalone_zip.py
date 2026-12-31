@@ -33,7 +33,7 @@ class ReleaseFiles(unittest.TestCase):
         self.out = self.root / "release"
         self.launcher = self.root / "launcher"
         self.launcher.mkdir()
-        self.zip = self.launcher / "OpenRecomp-v0.1.12.zip"
+        self.zip = self.launcher / "OpenRecomp-v0.1.13.zip"
         self.sums = self.launcher / "SHA256SUMS"
         self.sig = self.launcher / "SHA256SUMS.sig"
         repo = fake_repo(self.root / "repo", VERSION)
@@ -59,7 +59,7 @@ class ReleaseFiles(unittest.TestCase):
                                                            for f in pr.files(self.stage)}))
         self.make_launcher()
 
-    def make_launcher(self, extra=None, version="v0.1.12", omit=None):
+    def make_launcher(self, extra=None, version="v0.1.13", omit=None):
         manifest = dict(project="openrecomp-fgc", channel="openrecomp-fgc", version=version)
         with zipfile.ZipFile(self.zip, "w") as z:
             for name in ("START_HERE.txt", "START_HIER.txt"):
@@ -73,13 +73,13 @@ class ReleaseFiles(unittest.TestCase):
             if extra is not None:
                 z.writestr(extra, b"bad entry")
         self.sums.write_bytes(pr.checksum_bytes({self.zip.name: pr.digest(self.zip),
-                                                "OpenRecomp-FGC-Setup-0.1.12.exe": "a" * 64}))
+                                                "OpenRecomp-FGC-Setup-0.1.13.exe": "a" * 64}))
 
     def sign_launcher(self):
         seed = os.urandom(32)
         key = lr.release_sig.public_key(seed)
-        message = b"OpenRecomp-FGC release signature v1\nopenrecomp-fgc\nv0.1.12\n" + self.sums.read_bytes()
-        envelope = dict(algorithm="ed25519", channel="openrecomp-fgc", version="v0.1.12",
+        message = b"OpenRecomp-FGC release signature v1\nopenrecomp-fgc\nv0.1.13\n" + self.sums.read_bytes()
+        envelope = dict(algorithm="ed25519", channel="openrecomp-fgc", version="v0.1.13",
                         key_id=lr.release_sig.key_id(key), signature=lr.release_sig.sign(seed, message).hex())
         self.sig.write_bytes(json.dumps(envelope).encode())
         return key
@@ -98,7 +98,7 @@ class ReleaseFiles(unittest.TestCase):
         with zipfile.ZipFile(self.out / BUNDLE) as bundle, zipfile.ZipFile(self.out / STANDALONE) as alone:
             self.assertEqual(bundle.read("OpenRecomp-FGC/run.cmd"), b"unchanged")
             self.assertIn(VERSION.encode(), bundle.read("BUNDLE.txt"))
-            self.assertIn(b"OpenRecomp-FGC v0.1.12", bundle.read("BUNDLE.txt"))
+            self.assertIn(b"OpenRecomp-FGC v0.1.13", bundle.read("BUNDLE.txt"))
             self.assertNotIn(b"REHEARSAL", bundle.read("BUNDLE.txt"))
             self.assertIn(b"OpenRecomp-FGC\\run.cmd", bundle.read("Start OpenRecomp-FGC.cmd"))
             for name in ("START_HERE.txt", "START_HIER.txt"):
@@ -154,7 +154,7 @@ class ReleaseFiles(unittest.TestCase):
 
     def test_rejects_bad_sums_and_modified_zip(self):
         sums = self.sums.read_bytes()
-        for data in (sums * 2, sums.replace(b"v0.1.12", b"v0.1.9"), b"bad\n" + sums):
+        for data in (sums * 2, sums.replace(b"v0.1.13", b"v0.1.9"), b"bad\n" + sums):
             self.sums.write_bytes(data)
             with self.assertRaisesRegex(ValueError, "SHA256SUMS"):
                 pr.release_archives(self.stage, self.out, self.launcher, rehearsal=True)
@@ -166,8 +166,8 @@ class ReleaseFiles(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_checks_setup_if_present(self):
-        write(self.launcher, "OpenRecomp-FGC-Setup-0.1.12.exe", b"changed")
-        with self.assertRaisesRegex(ValueError, "Setup-0.1.12"):
+        write(self.launcher, "OpenRecomp-FGC-Setup-0.1.13.exe", b"changed")
+        with self.assertRaisesRegex(ValueError, "Setup-0.1.13"):
             pr.release_archives(self.stage, self.out, self.launcher, rehearsal=True)
         self.assertFalse(self.out.exists())
 

@@ -8,8 +8,8 @@ The release directory must be outside the stage.
 ## Make both files
 
 Run from the checkout in PowerShell. Supply local paths for the reviewed inputs, Microsoft
-build sysroot and the signed OpenRecomp-FGC 0.1.12 release folder. Set `$launcherRelease` to the folder
-with `OpenRecomp-v0.1.12.zip`, `SHA256SUMS` and `SHA256SUMS.sig`. The packager checks the signed
+build sysroot and the signed OpenRecomp-FGC 0.1.13 release folder. Set `$launcherRelease` to the folder
+with `OpenRecomp-v0.1.13.zip`, `SHA256SUMS` and `SHA256SUMS.sig`. The packager checks the signed
 checksums and launcher contents before including them. Use `--rehearsal` only for unsigned local tests.
 
 ```powershell
@@ -37,7 +37,7 @@ The two public files for the same release tag are
 Each payload has its own SHA256SUMS. The outer SHA256SUMS lists both zip files. The release owner
 signs **that final list** with the normal Tekken 4 signing process. Keep both archives, SHA256SUMS
 and SHA256SUMS.sig together. Never reuse the previous signature or publish the intermediate zip.
-OpenRecomp-FGC 0.1.12 looks for the exact name `OpenRecomp-Tekken4-{tag}.zip` before considering
+OpenRecomp-FGC 0.1.13 looks for the exact name `OpenRecomp-Tekken4-{tag}.zip` before considering
 its broader fallback pattern. Use tag `v0.1.10`. Sign version `0.1.10`. Both manifests say `0.1.10` even after promotion to latest.
 The packager copies `Tekken 4 Online.exe` from the staged Python: it is the signed `pythonw.exe`, unchanged.
 
@@ -48,7 +48,7 @@ data and private key exclusions, then reads back the archives and verifies paylo
 Reusing a stage assumes it already passed the input and interpreter checks. Check it against
 its vendored patch receipt too. Never mix patches from a newer build with an older program.
 
-Use local copies of the format schema and OpenRecomp-FGC 0.1.12, a disposable test profile,
+Use local copies of the format schema and OpenRecomp-FGC 0.1.13, a disposable test profile,
 and the reviewed private hygiene terms file for the release. No network or account is needed.
 
 ```powershell
