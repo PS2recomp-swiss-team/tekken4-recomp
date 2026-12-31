@@ -26,7 +26,7 @@
  import subprocess
  import sys
  import threading
-@@ -19,2113 +21,312 @@
+@@ -19,2113 +21,331 @@
  from tkinter import filedialog, messagebox, ttk
  from tkinter.scrolledtext import ScrolledText
  
@@ -256,7 +256,26 @@
 +    if others:
 +        return ("", t("Found {count} disc image(s), none is Tekken 4 (USA, SLUS-20328). Choose yours with Browse.",
 +                      count=len(others)), "warn")
-+    return "", t("Choose your Tekken 4 (USA) disc image (.iso) with Browse."), "muted"
++    return "", t("Choose your Tekken 4 (USA) disc image (ISO or BIN/CUE) with Browse."), "muted"
++
++DISC_COPY = {
++    "not_disc": "This file is not a PlayStation 2 disc image.",
++    "bin_missing": "{file} is missing. Put it in the same folder as the .cue file.",
++    "no_space": "Not enough space for the ISO. Free {mb} MB on the game’s drive and choose the file again.",
++    "unreadable": "The disc image is damaged or incomplete. Make a fresh copy of your disc.",
++    "changed": "The disc image changed while it was read. Choose it again.",
++    "cancelled": "Stopped. Choose your disc image again.",
++    "no_write": "The launcher cannot write the ISO to the game folder. Check that you may write there."}
++
++
++def copy_message(error):
++    """The sentence for a .cue or .bin that could not become an ISO (tools/disc_image.py's DiscImageError)."""
++    if getattr(error, "kind", None) not in DISC_COPY:
++        return str(error)
++    if error.kind == "not_disc" and error.boot and error.boot != core.TEKKEN4_DISC_ID:
++        return _disc_message(False, core.other_disc_text(error.boot))
++    return t(DISC_COPY[error.kind], file=str(error), mb=error.needed // 1_000_000 + 1)
++
 +
 +def _disc_message(ok, message):
 +    if i18n.language() == "en":
@@ -2410,7 +2429,7 @@
  
      def set_status(self, text):
          self.status.set(text)
-@@ -2153,376 +354,1203 @@
+@@ -2153,376 +373,1255 @@
          except tk.TclError:
              pass
  
@@ -2797,11 +2816,11 @@
 +        files.grid(row=0, column=0, sticky="we", padx=8, pady=(8, 4))
 +        files.columnconfigure(1, weight=1)
 +        self.var_iso = tk.StringVar(value=self.settings.get("iso", ""))
-+        ttk.Label(files, text="Tekken 4 USA (.iso)").grid(row=0, column=0, sticky="w", padx=(0, 8))
++        ttk.Label(files, text="Tekken 4 USA (ISO, BIN/CUE)").grid(row=0, column=0, sticky="w", padx=(0, 8))
 +        self.ent_iso = ttk.Entry(files, textvariable=self.var_iso)
 +        self.ent_iso.grid(row=0, column=1, sticky="we")
 +        ttk.Button(files, text=t("Browse…"), command=self.on_browse).grid(row=0, column=2, padx=(8, 0))
-+        self.btn_verify = ttk.Button(files, text=t("Check ISO"), command=self.on_verify)
++        self.btn_verify = ttk.Button(files, text=t("Check disc"), command=self.on_verify)
 +        self.btn_verify.grid(row=0, column=3, padx=(8, 0))
 +        self.lbl_iso = ttk.Label(files, style="Muted.TLabel", justify="left", wraplength=self.px(610))
 +        self.lbl_iso.grid(row=1, column=1, columnspan=3, sticky="we", pady=(0, 4))
@@ -2835,7 +2854,7 @@
 +        b.columnconfigure(0, weight=1)
 +        strip = ttk.Frame(b)
 +        strip.grid(row=0, column=0, columnspan=3, sticky="w")
-+        titles = (t("Tools"), t("Check ISO"), t("Unpack"), t("Source"),
++        titles = (t("Tools"), t("Check disc"), t("Unpack"), t("Source"),
 +                  t("Recompiler"), t("Translate code"), "VU", t("Compile"))
 +        for i, ((name, _), title) in enumerate(zip(core.STEPS, titles)):
 +            lbl = ttk.Label(strip, text=f"{GLYPH['pending']} {title}", style="Step.TLabel")
@@ -2911,8 +2930,11 @@
 +        self.lbl_iso.config(text=msg, foreground=COL[colour])
 +
 +    def on_browse(self):
-+        p = filedialog.askopenfilename(title=t("Choose your Tekken 4 (USA) ISO"),
-+                                       filetypes=[(t("Disc image"), "*.iso"), (t("All files"), "*.*")])
++        if self.build_busy:
++            return
++        p = filedialog.askopenfilename(title=t("Choose your Tekken 4 (USA) disc image (ISO, BIN/CUE)"),
++                                       filetypes=[(t("Disc image") + " (ISO, BIN/CUE)", "*.iso *.cue *.bin"),
++                                                  (t("All files"), "*.*")])
 +        if p:
 +            self.var_iso.set(os.path.normpath(p))
 +            self.on_verify()            # saves the path only when it is Tekken 4 (USA)
@@ -2920,25 +2942,68 @@
 +    def on_verify(self):
 +        path = self.var_iso.get().strip().strip('"')
 +        if not path:
-+            self.lbl_iso.config(text=t("Choose your ISO first."), foreground=COL["bad"])
++            self.lbl_iso.config(text=t("Choose your disc image first."), foreground=COL["bad"])
 +            return
 +        self.lbl_iso.config(text=t("Checking the disc image..."), foreground=COL["muted"])
 +        self.btn_verify.config(state="disabled")
 +
-+        def work():
-+            ok, msg = core.accept_iso(path)     # quick disc id first: names another disc plainly
++        threading.Thread(target=self._verify, args=(path,), daemon=True).start()
++
++    def _verify(self, path):
++        """Background thread: a .cue or .bin becomes an ISO first; the field and the settings then name the ISO."""
++        shown = [-1]
++
++        def progress(done, total):
++            percent = done * 100 // max(1, total)
++            if percent != shown[0]:
++                shown[0] = percent
++                self.post("iso_making", path, percent)
++        try:
++            iso = core.usable_iso(path, progress)
++        except Exception as error:  # a DiscImageError or anything else: the button must come back
++            self.post("iso_refused", path, copy_message(error))
++            return
++        ok, msg = core.accept_iso(iso)     # quick disc id first: names another disc plainly
++        if ok:
++            ok, msg = core.verify_iso(iso)
++        if iso != path:
 +            if ok:
-+                ok, msg = core.verify_iso(path)
-+            self.post("verified", path, ok, msg)
-+        threading.Thread(target=work, daemon=True).start()
++                self.post("iso_made", path, iso)
++            else:
++                core.drop_made_iso(iso, path)
++        self.post("verified", iso if ok else path, ok, msg)
++
++    def _chosen(self, path):
++        """The field still names `path` (the player may have chosen another file meanwhile)."""
++        return self.var_iso.get().strip().strip('"') == path
++
++    def ev_iso_making(self, path, percent):
++        if self._chosen(path):
++            self.lbl_iso.config(text=t("Making an ISO from your disc image: {percent}%. Your files stay as they are.",
++                                       percent=percent), foreground=COL["muted"])
++
++    def ev_iso_made(self, path, iso):
++        if self._chosen(path):
++            self.var_iso.set(iso)
++
++    def ev_iso_refused(self, path, text):
++        self.btn_verify.config(state="normal")
++        self._build_next = None
++        if self._chosen(path):
++            self.lbl_iso.config(text=text, foreground=COL["bad"])
 +
 +    def ev_verified(self, path, ok, msg):
 +        self.btn_verify.config(state="normal")
++        build, self._build_next = getattr(self, "_build_next", None), None
++        if self.build_busy or not self._chosen(path):
++            return
 +        self.lbl_iso.config(text=_disc_message(ok, msg), foreground=COL["ok"] if ok else COL["bad"])
 +        if ok:
 +            self.settings["iso"] = path
 +            self.save()
 +            self.refresh_play()
++            if build is not None:
++                self.on_build(build)
 +
 +    def _prereq_check(self):
 +        self.post("prereqs", core.check_prereqs())
@@ -3029,8 +3094,14 @@
 +            return
 +        iso = self.var_iso.get().strip().strip('"')
 +        if not iso or not os.path.isfile(iso):
-+            self.lbl_iso.config(text=t("Choose your Tekken 4 (USA) ISO first."), foreground=COL["bad"])
-+            messagebox.showinfo(TITLE, t("Choose your Tekken 4 (USA) ISO first."))
++            text = t("Choose your Tekken 4 (USA) disc image first.")
++            self.lbl_iso.config(text=text, foreground=COL["bad"])
++            messagebox.showinfo(TITLE, text)
++            return
++        if core.is_disc_copy(iso):          # the build goes on by itself when the ISO is there
++            if str(self.btn_verify["state"]) != "disabled":
++                self.on_verify()
++            self._build_next = dry
 +            return
 +        ok, msg = core.accept_iso(iso)      # saved only when the disc id is Tekken 4 (USA)
 +        if not ok:

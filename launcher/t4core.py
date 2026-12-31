@@ -306,13 +306,15 @@ def inside_root(path):
 
 
 def find_isos():
-    """*.iso files worth offering: the project root, Downloads, Desktop, Documents (top level only)."""
+    """Disc images (.iso, .bin) worth offering: the project root, its disc folder, Downloads, Desktop, Documents (top
+    level only)."""
     home = os.path.expanduser("~")
     out = []
-    for d in (ROOT, os.path.join(home, "Downloads"), os.path.join(home, "Desktop"), os.path.join(home, "Documents")):
+    for d in (ROOT, os.path.join(ROOT, "disc"), os.path.join(home, "Downloads"), os.path.join(home, "Desktop"),
+              os.path.join(home, "Documents")):
         try:
             for n in sorted(os.listdir(d)):
-                if n.lower().endswith(".iso") and os.path.isfile(os.path.join(d, n)):
+                if n.lower().endswith((".iso", ".bin")) and os.path.isfile(os.path.join(d, n)):
                     out.append(os.path.join(d, n))
         except OSError:
             pass
@@ -323,6 +325,7 @@ TEKKEN4_DISC_ID = "SLUS_203.28"        # BOOT2 of Tekken 4 (USA), the only disc 
 OTHER_DISCS = {"SCES_508.78": "Tekken 4 (Europe, PAL)"}     # known discs that are not the supported one
 _disc_cache = {}
 _iso_reader = []
+_disc_image = []
 
 
 def _iso_module():
@@ -334,6 +337,43 @@ def _iso_module():
         spec.loader.exec_module(module)
         _iso_reader.append(module)
     return _iso_reader[0]
+
+
+def disc_image():
+    """tools\\disc_image.py of this folder (a .cue or .bin becomes an ISO), loaded once by path."""
+    if not _disc_image:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_t4core_disc_image", os.path.join(ROOT, "tools", "disc_image.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _disc_image.append(module)
+    return _disc_image[0]
+
+
+def is_disc_copy(path):
+    """True for a .cue or .bin: the game reads the ISO that usable_iso makes from it."""
+    return os.fspath(path or "").lower().endswith((".cue", ".bin"))
+
+
+def usable_iso(path, progress=None, cancelled=None):
+    """The ISO of the file the player chose: a .cue or .bin becomes one in this folder's "disc" (an update keeps it).
+    Another disc is refused before anything is written. The DiscImageError of disc_image() when it is not possible."""
+    if not is_disc_copy(path):
+        return path
+    module = disc_image()
+    found = module.probe(path)[0]
+    if found and found != TEKKEN4_DISC_ID:
+        raise module.DiscImageError("not_disc", boot=found)
+    return module.to_iso(path, os.path.join(ROOT, "disc"), 0, progress, cancelled)
+
+
+def drop_made_iso(iso, chosen):
+    """The ISO made from a copy that was refused goes again; the player's own file never does."""
+    try:
+        if iso != chosen and os.path.isfile(iso) and disc_image().inside(iso, os.path.join(ROOT, "disc")):
+            os.unlink(iso)
+    except Exception:
+        pass                    # in nobody's way; the next good copy replaces it
 
 
 def _disc_probe(path):
@@ -402,7 +442,7 @@ CLOUD_ONLY_ATTRIBUTES = 0x1000 | 0x40000 | 0x400000   # OFFLINE, RECALL_ON_OPEN,
 
 def cloud_only(path):
     """True for a file whose data is not on this PC (a OneDrive 'online only' placeholder): reading it would download
-    it. Browse / Check ISO still read a file the player chose."""
+    it. Browse / Check disc still read a file the player chose."""
     try:
         return bool(getattr(os.stat(path), "st_file_attributes", 0) & CLOUD_ONLY_ATTRIBUTES)
     except OSError:
@@ -412,13 +452,21 @@ def cloud_only(path):
 def scan_isos():
     """(tekken4_images, other_images) of find_isos(): only an image proven to boot SLUS_203.28 counts as Tekken 4.
     Unreadable images and other discs are in the second list. For the Build tab's auto-fill (fail closed). A cloud-only
-    file is not opened and not listed (Browse still takes it)."""
-    tekken4, others = [], []
+    file is not opened and not listed (Browse still takes it). A .bin counts only when it is Tekken 4 (other programs
+    have .bin files too) and comes after every .iso: it becomes an ISO at the click."""
+    tekken4, others, copies = [], [], []
     for path in find_isos():
         if cloud_only(path):
             continue
+        if is_disc_copy(path):
+            try:
+                if disc_image().probe(path)[0] == TEKKEN4_DISC_ID:
+                    copies.append(path)
+            except Exception:       # a DiscImageError, an unreadable file, a missing tool: not offered
+                pass
+            continue
         (tekken4 if is_tekken4_image(path) else others).append(path)
-    return tekken4, others
+    return tekken4 + copies, others
 
 
 def other_disc_text(found):
@@ -438,7 +486,7 @@ def accept_iso(path):
         return True, "This is Tekken 4 (USA), SLUS-20328."
     if found:
         return False, other_disc_text(found)
-    return False, "This file is %s. Choose the .iso of your Tekken 4 (USA) disc, SLUS-20328." % reason
+    return False, "This file is %s. Choose the disc image of your Tekken 4 (USA) disc, SLUS-20328." % reason
 
 
 def effective_iso(s):
@@ -453,7 +501,7 @@ def effective_iso(s):
         pass
     try:
         for p in find_isos():
-            if os.path.dirname(p).lower() == ROOT.lower():
+            if os.path.dirname(p).lower() == ROOT.lower() and not is_disc_copy(p):
                 try:
                     found = iso_disc_id(p)
                 except Exception:

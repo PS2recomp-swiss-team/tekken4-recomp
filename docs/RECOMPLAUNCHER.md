@@ -13,7 +13,7 @@ with `OpenRecomp-v0.1.12.zip`, `SHA256SUMS` and `SHA256SUMS.sig`. The packager c
 checksums and launcher contents before including them. Use `--rehearsal` only for unsigned local tests.
 
 ```powershell
-$version = '0.1.9'
+$version = '0.1.10'
 $out = "build/release-$version"
 $release = "$out/downloads"
 python -I -B tools/package_release.py --version $version --min-launcher 0.1.3 `
@@ -29,16 +29,16 @@ checksum in that directory. The flat `T4-<version>.zip` and its sidecar are inte
 
 The two public files for the same release tag are
 
-- `OpenRecomp-Tekken4-v0.1.9.zip` with the start files, `OpenRecomp-FGC/` and `T4/`.
+- `OpenRecomp-Tekken4-v0.1.10.zip` with the start files, `OpenRecomp-FGC/` and `T4/`.
   The T4 release metadata says `"package": "bundle"`.
-- `Tekken4-Online-v0.1.9-Windows-x64.zip` with just `Tekken4-Online-v0.1.9/`. It has the same
+- `Tekken4-Online-v0.1.10-Windows-x64.zip` with just `Tekken4-Online-v0.1.10/`. It has the same
   T4 payload plus `README.txt` and `recomplauncher.json`. Its metadata says `"package": "standalone"`.
 
 Each payload has its own SHA256SUMS. The outer SHA256SUMS lists both zip files. The release owner
 signs **that final list** with the normal Tekken 4 signing process. Keep both archives, SHA256SUMS
 and SHA256SUMS.sig together. Never reuse the previous signature or publish the intermediate zip.
 OpenRecomp-FGC 0.1.12 looks for the exact name `OpenRecomp-Tekken4-{tag}.zip` before considering
-its broader fallback pattern. Use tag `v0.1.9`. Sign version `0.1.9`. Both manifests say `0.1.9` even after promotion to latest.
+its broader fallback pattern. Use tag `v0.1.10`. Sign version `0.1.10`. Both manifests say `0.1.10` even after promotion to latest.
 The packager copies `Tekken 4 Online.exe` from the staged Python: it is the signed `pythonw.exe`, unchanged.
 
 ## Check a candidate

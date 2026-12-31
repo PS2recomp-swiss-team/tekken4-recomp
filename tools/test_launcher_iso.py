@@ -85,10 +85,12 @@ class IsoCase(unittest.TestCase):
             (self.home / sub).mkdir(parents=True)
         self.t4 = self.tmp / "T4"
         (self.t4 / "tools").mkdir(parents=True)
-        shutil.copy2(ROOT / "tools" / "iso_extract.py", self.t4 / "tools" / "iso_extract.py")
+        for tool in ("iso_extract.py", "disc_image.py"):
+            shutil.copy2(ROOT / "tools" / tool, self.t4 / "tools" / tool)
         env = {"USERPROFILE": str(self.home), "HOME": str(self.home), "HOMEDRIVE": "", "HOMEPATH": ""}
         for p in (patch.dict(os.environ, env), patch.object(core, "ROOT", str(self.t4)),
-                  patch.object(core, "_iso_reader", []), patch.object(core, "_disc_cache", {})):
+                  patch.object(core, "_iso_reader", []), patch.object(core, "_disc_image", []),
+                  patch.object(core, "_disc_cache", {})):
             p.start()
             self.addCleanup(p.stop)
         self.assertEqual(str(self.home), os.path.expanduser("~"))
@@ -188,6 +190,88 @@ class DiscIdTests(IsoCase):
         st = os.stat(path)
         os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
         self.assertEqual(TEKKEN4, core.iso_disc_id(str(path)))
+
+
+def make_bin(path, iso, mode=1):
+    """A raw .bin (2352 bytes a sector) of the image `iso`, as a disc copy program writes it."""
+    data = Path(iso).read_bytes()
+    with open(path, "wb") as f:
+        for n in range(len(data) // 2048):
+            sub = b"\0\0\x08\0" * 2 if mode == 2 else b""
+            f.write((b"\0" + b"\xff" * 10 + b"\0" + b"\0\0\0" + bytes([mode]) + sub + data[n * 2048:n * 2048 + 2048])
+                    .ljust(2352, b"\xee"))
+    return path
+
+
+def make_cue(path, name, mode=1):
+    Path(path).write_text('FILE "%s" BINARY\n  TRACK 01 MODE%d/2352\n    INDEX 01 00:00:00\n' % (name, mode), "utf-8")
+    return path
+
+
+class DiscCopyTests(IsoCase):
+    """A .cue or .bin becomes an ISO in the folder's "disc"; every other file goes through unchanged."""
+
+    def copy(self, name="Tekken 4 (USA)", boot=TEKKEN4, mode=1):
+        iso = make_iso(self.tmp / "source.iso", boot)
+        make_bin(self.home / "Downloads" / (name + ".bin"), iso, mode)
+        return iso.read_bytes(), str(self.home / "Downloads" / (name + ".bin"))
+
+    def disc(self):
+        folder = self.t4 / "disc"
+        return sorted(p.name for p in folder.iterdir() if p.suffix != ".json" and not p.name.startswith(".")) \
+            if folder.is_dir() else []
+
+    def test_an_iso_goes_through_unchanged(self):
+        iso = str(make_iso(self.home / "Downloads" / "t4.iso"))
+        self.assertEqual(core.usable_iso(iso), iso)
+        self.assertFalse((self.t4 / "disc").exists())
+
+    def test_a_bin_and_its_cue_become_the_iso(self):
+        for mode in (1, 2):
+            data, binary = self.copy(mode=mode)
+            before = Path(binary).read_bytes()
+            cue = make_cue(binary[:-4] + ".cue", os.path.basename(binary), mode)
+            for chosen in (binary, cue):
+                self.assertFalse(core.accept_iso(chosen)[0] and chosen == cue)
+                seen = []
+                iso = core.usable_iso(chosen, lambda done, total: seen.append((done, total)))
+                self.assertEqual(Path(iso).read_bytes()[:len(data)], data)
+                self.assertEqual(Path(iso).parent, self.t4 / "disc")
+                self.assertTrue(iso.endswith(".iso"))
+                self.assertTrue(core.accept_iso(iso)[0], core.accept_iso(iso))
+            self.assertEqual(Path(binary).read_bytes(), before)
+
+    def test_another_disc_is_refused_before_anything_is_written(self):
+        _data, binary = self.copy("Tekken Tag", "SLUS_200.01")
+        with self.assertRaises(core.disc_image().DiscImageError) as caught:
+            core.usable_iso(binary)
+        self.assertEqual((caught.exception.kind, caught.exception.boot), ("not_disc", "SLUS_200.01"))
+        self.assertFalse((self.t4 / "disc").exists())
+
+    def test_the_scan_offers_a_bin_only_when_it_is_tekken4_and_after_every_iso(self):
+        (self.home / "Downloads" / "firmware.bin").write_bytes(b"\1" * 5000)
+        self.assertEqual(core.scan_isos(), ([], []))            # any other .bin is not even "another disc"
+        _data, binary = self.copy("a copy")
+        self.assertEqual(core.scan_isos(), ([binary], []))
+        iso = str(make_iso(self.home / "Downloads" / "z.iso"))
+        self.assertEqual(core.scan_isos(), ([iso, binary], []))
+
+    def test_a_bin_in_the_folder_is_never_handed_to_the_game(self):
+        iso = make_iso(self.tmp / "source.iso")
+        make_bin(self.t4 / "Tekken 4.bin", iso)
+        self.assertEqual(core.effective_iso({}), "")
+
+    def test_the_iso_of_a_refused_copy_goes_and_the_players_files_stay(self):
+        _data, binary = self.copy()
+        iso = core.usable_iso(binary)
+        core.drop_made_iso(binary, binary)
+        self.assertTrue(os.path.isfile(binary))
+        own = str(make_iso(self.home / "Downloads" / "own.iso"))
+        core.drop_made_iso(own, binary)
+        self.assertTrue(os.path.isfile(own))
+        core.drop_made_iso(iso, binary)
+        self.assertFalse(os.path.isfile(iso))
+        self.assertTrue(os.path.isfile(binary))
 
 
 class EffectiveIsoTests(IsoCase):

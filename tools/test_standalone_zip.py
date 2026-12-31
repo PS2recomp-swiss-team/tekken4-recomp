@@ -17,7 +17,7 @@ import launcher_release as lr
 from test_release_cleanup import fake_repo, fake_pe, write
 
 
-VERSION = "0.1.9"
+VERSION = "0.1.10"
 WRAPPER = f"Tekken4-Online-v{VERSION}/"
 STANDALONE = WRAPPER[:-1] + "-Windows-x64.zip"
 LINUX = f"Tekken4-Online-v{VERSION}-Linux-x64.tar.gz"

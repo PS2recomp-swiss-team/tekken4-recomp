@@ -304,6 +304,63 @@ class WindowFlowTests(unittest.TestCase):
         self.assertNotIn("iso", app.settings)
         self.assertFalse(app.build_busy)
 
+    def disc_app(self, chosen, **more):
+        """A stand-in window whose field, settings and messages can be read; posted messages arrive at once."""
+        field = types.SimpleNamespace(value=chosen)
+        app = fake_app(var_iso=types.SimpleNamespace(get=lambda: field.value, set=lambda v: setattr(field, "value", v)),
+                       btn_verify=MagicMock(), lbl_iso=MagicMock(), _build_next=None, **more)
+        app.btn_verify.__getitem__.side_effect = lambda _k: "normal"
+        app._chosen = lambda path: win.App._chosen(app, path)
+        app.post = lambda kind, *a: getattr(win.App, "ev_" + kind)(app, *a)
+        app._verify = lambda path: win.App._verify(app, path)
+        app.on_verify = lambda: win.App._verify(app, field.value)
+        app.said = lambda: [c.kwargs.get("text") for c in app.lbl_iso.config.call_args_list]
+        return app
+
+    def test_a_cue_becomes_an_iso_and_the_build_goes_on(self):
+        chosen, made = r"C:\x\Tekken 4.cue", r"C:\t4\disc\SLUS-20328.iso"
+        app = self.disc_app(chosen, on_build=MagicMock())
+
+        def usable(_path, progress=None):
+            progress(1, 4)
+            progress(4, 4)
+            return made
+        with patch.object(win.os.path, "isfile", return_value=True), patch.object(core, "usable_iso", side_effect=usable), \
+                patch.object(core, "accept_iso", return_value=(True, "ok")), \
+                patch.object(core, "verify_iso", return_value=(True, "Good.")), patch.object(win, "messagebox"):
+            app.on_verify = lambda: None                        # on_build only asks for it; the thread runs below
+            win.App.on_build(app, True)
+            self.assertIs(app._build_next, True)
+            win.App._verify(app, chosen)
+        self.assertEqual((app.var_iso.get(), app.settings["iso"]), (made, made))
+        self.assertTrue(any("25" in (s or "") for s in app.said()), app.said())
+        app.on_build.assert_called_once_with(True)
+
+    def test_a_copy_that_cannot_be_used_says_why_and_saves_nothing(self):
+        error = core.disc_image().DiscImageError
+        cases = [(error("bin_missing", "Tekken 4.bin"), "Tekken 4.bin"), (error("no_space", needed=2_900_000_000), "2901"),
+                 (error("not_disc", boot="SLUS_200.01"), "SLUS"), (error("not_disc"), "PlayStation 2"), (OSError("gone"), "gone")]
+        for problem, words in cases:
+            app = self.disc_app(r"C:\x\Tekken 4.cue", on_build=MagicMock())
+            app._build_next = False
+            with patch.object(core, "usable_iso", side_effect=problem):
+                win.App._verify(app, app.var_iso.get())
+            self.assertIn(words, app.said()[-1])
+            self.assertNotIn("iso", app.settings)
+            app.on_build.assert_not_called()
+            self.assertIsNone(app._build_next)
+
+    def test_a_made_iso_that_fails_the_full_check_is_removed_again(self):
+        app = self.disc_app(r"C:\x\Tekken 4.bin")
+        with patch.object(core, "usable_iso", return_value=r"C:\t4\disc\SLUS-20328.iso"), \
+                patch.object(core, "accept_iso", return_value=(True, "ok")), \
+                patch.object(core, "verify_iso", return_value=(False, "Not the supported disc.")), \
+                patch.object(core, "drop_made_iso") as drop:
+            win.App._verify(app, app.var_iso.get())
+        drop.assert_called_once_with(r"C:\t4\disc\SLUS-20328.iso", r"C:\x\Tekken 4.bin")
+        self.assertEqual(app.var_iso.get(), r"C:\x\Tekken 4.bin")
+        self.assertNotIn("iso", app.settings)
+
     def test_build_starts_under_wine_without_powershell(self):
         """The build is plain Python: under Wine nothing asks for PowerShell and nothing is refused."""
         def never(*_a, **_k):
