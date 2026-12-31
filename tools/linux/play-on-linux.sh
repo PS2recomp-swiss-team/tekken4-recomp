@@ -712,13 +712,15 @@ find_runtime() {        # the Steam Linux Runtime this Proton asks for: sets RUN
 }
 
 environment() {         # environment <index>: what Steam sets when it starts a Windows program with this Proton
+    ABOVE=${HERE%/*}
+    [ -n "$ABOVE" ] && [ -d "$ABOVE" ] || ABOVE=$HERE
     local place=${PLACES[$1]} lib mounts='' libs='' dir
-    for dir in "$HERE" "$DATA" "$place" "$RUNTIME" "${LIBRARIES[@]}" /run/media /media /mnt; do
+    for dir in "$ABOVE" "$DATA" "$place" "$RUNTIME" "${LIBRARIES[@]}" /run/media /media /mnt; do
         [ -d "$dir" ] && [[ $dir/ != "$HOME"/* ]] && mounts=$mounts:$dir
     done
     for lib in "${LIBRARIES[@]}"; do libs=$libs:$lib/steamapps; done
     export STEAM_COMPAT_DATA_PATH=$DATA/proton STEAM_COMPAT_CLIENT_INSTALL_PATH=${CLIENTS[$1]}
-    export STEAM_COMPAT_INSTALL_PATH=$HERE STEAM_COMPAT_LIBRARY_PATHS=${libs#:}
+    export STEAM_COMPAT_INSTALL_PATH=$ABOVE STEAM_COMPAT_LIBRARY_PATHS=${libs#:}
     export STEAM_COMPAT_TOOL_PATHS=$place${RUNTIME:+:$RUNTIME}
     mounts=${mounts#:}${STEAM_COMPAT_MOUNTS:+:$STEAM_COMPAT_MOUNTS}
     export STEAM_COMPAT_MOUNTS=${mounts#:}
@@ -745,7 +747,7 @@ stop_child() {
 
 start() {
     local kind place verb=waitforexitandrun exe code began second=no recovering=no output=$DATA/last-output.txt
-    local char text line missing='' command
+    local char text line missing='' command from=$HERE
     for char in '"' '\' ':' '*' '?' '<' '>' '|' $'\n'; do
         [[ $HERE == *"$char"* ]] && { tell "$(T badname "$char" "$HERE")"; return 4; }
     done
@@ -790,7 +792,10 @@ start() {
         find_runtime "$place"
         environment "$PICK"
         command=("$place/proton" "$verb" "$exe")
-        [ -n "$RUNTIME" ] && command=("$RUNTIME/_v2-entry-point" "--verb=$verb" -- "${command[@]}")
+        # Steam's runtime makes the current folder and the install path drives of their own. An update moves files between
+        # the program's folder and the one beside it, so both are the folder above; the program still starts in its own.
+        [ -n "$RUNTIME" ] && from=$ABOVE &&
+            command=("$RUNTIME/_v2-entry-point" "--verb=$verb" -- /bin/sh -c 'cd "$0" && exec "$@"' "$HERE" "${command[@]}")
     elif [ "$kind" = umu ]; then
         export WINEPREFIX=$DATA/umu GAMEID=${GAMEID:-umu-default} PROTON_VERB=$verb
         mkdir -p "$WINEPREFIX"
@@ -812,7 +817,7 @@ start() {
     [ "$WRITABLE" = yes ] || log "the program's folder cannot be written to"
     log "start: $exe"
 
-    cd -- "$HERE" || return 4
+    cd -- "$from" 2>/dev/null || cd -- "$HERE" || return 4
     if [ "$second" = yes ]; then
         # Proton keeps this one until the first start has ended, long after its launcher is gone. Nobody waits for it.
         have setsid && command=(setsid "${command[@]}")
