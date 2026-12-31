@@ -1,6 +1,6 @@
 # Third-party sources and credits
 
-Updated for Tekken 4 Online 0.1.8. This page lists what the project took from others, where it came from and under
+Updated for Tekken 4 Online 0.1.9. This page lists what the project took from others, where it came from and under
 which licence, as far as it is recorded in the source. It is not a legal opinion. Where a source revision or a
 notice is not recorded, the page says so.
 

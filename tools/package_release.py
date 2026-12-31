@@ -24,7 +24,9 @@ import sys
 import zipfile
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent / "linux")]
+import linux_archive
+import play_on_linux
 from release_payload import checked_input, digest, files, pe_imports, safe_name, tree_digest
 from build_release_runtime import RUNTIME_DLLS
 
@@ -517,7 +519,8 @@ def _release_archives(stage, destination, launcher):
     wrapper = f"Tekken4-Online-v{version}/"
     standalone = destination / (wrapper[:-1] + "-Windows-x64.zip")
     bundle = destination / f"OpenRecomp-Tekken4-v{version}.zip"
-    outputs = [bundle, standalone] if launcher else [standalone]
+    linux = destination / linux_archive.name_for(standalone.name)       # the same files as the standalone zip
+    outputs = [bundle, standalone, linux] if launcher else [standalone, linux]
     sums = destination / "SHA256SUMS"
     if any(p.exists() for p in [*outputs, sums, destination / "SHA256SUMS.sig"]):
         raise ValueError("release files must be new, before signing")
@@ -543,8 +546,9 @@ def _release_archives(stage, destination, launcher):
     verify_sums(hashes, receipt.read_bytes())
     info["package"] = "standalone"
     additions = {"release.json": (json.dumps(info, indent=2) + "\n").encode("utf-8"),
-                 "recomplauncher.json": (ROOT / "recomplauncher.json").read_bytes(), "README.txt": (ROOT / "README.txt").read_bytes()}
-    if "recomplauncher.json" in payload or "README.txt" in payload:
+                 "recomplauncher.json": (ROOT / "recomplauncher.json").read_bytes(), "README.txt": (ROOT / "README.txt").read_bytes(),
+                 play_on_linux.NAME: play_on_linux.text("t4")}
+    if payload.keys() & (additions.keys() - {"release.json"}):
         raise ValueError("standalone additions must not already exist in the T4 stage")
     for name, data in additions.items():
         hashes[name] = hashlib.sha256(data).hexdigest()
@@ -556,9 +560,13 @@ def _release_archives(stage, destination, launcher):
             if name not in additions:
                 z.write(path, wrapper + name)
         for name, data in additions.items():
-            z.writestr(wrapper + name, data)
+            entry = zipfile.ZipInfo(wrapper + name)
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(play_on_linux.zip_entry(entry) if name == play_on_linux.NAME else entry, data)
         z.writestr(wrapper + "SHA256SUMS", checksum_bytes(hashes))
     scan(standalone)
+    linux_archive.make(standalone, linux)
+    linux_archive.check(standalone, linux)
     with sums.open("xb") as stream:
         stream.write(checksum_bytes({p.name: digest(p) for p in outputs}))
     print("Release files:", *outputs, sums, sep="\n", flush=True)

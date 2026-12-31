@@ -1518,7 +1518,10 @@ def main():
         return 0
     if a.selftest:
         sys.exit(selftest())
-    if not a.screenshot and not updater.startup():
+    first = a.screenshot or updater.startup()
+    if not a.screenshot:
+        core.linux_start()
+    if not first:
         return 0
     enable_dpi_awareness()
     if core.IS_RELEASE and not a.screenshot and not writable_install(core.ROOT):

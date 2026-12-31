@@ -548,6 +548,47 @@ def wine_version(nt=None):
     return found
 
 
+def wine_fonts():
+    """Under Proton "Segoe UI" is drawn as Times New Roman. Arial is as wide; the game's loading page and the message
+    boxes use it from the next program start on (the launcher's own pages: theme.py)."""
+    import winreg
+    names = ("Segoe UI", "Segoe UI Semibold", "Segoe UI Light", "Segoe UI Semilight")
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Wine\Fonts\Replacements", 0, winreg.KEY_ALL_ACCESS) as key:
+        for name in names:
+            try:
+                now = winreg.QueryValueEx(key, name)[0]
+            except OSError:
+                now = ""
+            if now in ("", "Times New Roman"):
+                winreg.SetValueEx(key, name, 0, winreg.REG_SZ, "Arial")
+
+
+def linux_start(root=ROOT, run=subprocess.Popen):
+    """Under Wine / Proton: tell play-on-linux.sh that the launcher came up (a file in its log folder), and give the
+    script its execute bit again, which a file written by an update lacks. Under Windows: nothing. Nothing in here may
+    keep the launcher from opening."""
+    if not wine_version():
+        return False
+    logs = os.path.join(root, "logs", "launcher")
+    try:
+        wine_fonts()
+    except OSError:
+        pass                                    # only the look of a few texts
+    try:
+        os.makedirs(logs, exist_ok=True)
+        with open(os.path.join(logs, "linux-opened"), "w"):
+            pass
+    except OSError:
+        pass                                    # a read-only folder: the launcher says so itself
+    if os.path.isfile(os.path.join(root, "play-on-linux.sh")):
+        try:                                    # a relative name: no path to convert, no letters to quote
+            run(["start.exe", "/unix", "/bin/chmod", "755", "play-on-linux.sh"], cwd=root,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+    return True
+
+
 def check_prereqs():
     """List of dicts {id, name, ok, detail, fix}. Mirrors the prereq step of tools\\build_game.py."""
     items = []

@@ -6,7 +6,7 @@ For setup and play, see [the player guide](PLAYER_README.md).
 
 A standalone release contains one directory. Its root holds `Tekken 4 Online.exe`,
 `Tekken4.cmd`, `README.txt` and `release.json`. The manifest must have
-`"package": "standalone"` and a version such as `0.1.8`. Both entry points
+`"package": "standalone"` and a version such as `0.1.9`. Both entry points
 use the installation's `python/pythonw.exe -I launcher/t4_launcher.pyw`.
 The installation must be writable for building, saving and updating.
 The application uses the Python standard library and the included Tcl/Tk.

@@ -17,9 +17,10 @@ import launcher_release as lr
 from test_release_cleanup import fake_repo, fake_pe, write
 
 
-VERSION = "0.1.8"
+VERSION = "0.1.9"
 WRAPPER = f"Tekken4-Online-v{VERSION}/"
 STANDALONE = WRAPPER[:-1] + "-Windows-x64.zip"
+LINUX = f"Tekken4-Online-v{VERSION}-Linux-x64.tar.gz"
 BUNDLE = f"OpenRecomp-Tekken4-v{VERSION}.zip"
 
 
@@ -91,7 +92,7 @@ class ReleaseFiles(unittest.TestCase):
 
     def test_two_packages_and_checksums(self):
         self.package()
-        self.assertEqual(sorted(p.name for p in self.out.iterdir()), sorted([BUNDLE, STANDALONE, "SHA256SUMS"]))
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), sorted([BUNDLE, STANDALONE, LINUX, "SHA256SUMS"]))
         self.assertEqual((self.out / "SHA256SUMS").read_text().splitlines(),
                          [pr.digest(self.out / name) + "  " + name for name in (BUNDLE, STANDALONE)])
         with zipfile.ZipFile(self.out / BUNDLE) as bundle, zipfile.ZipFile(self.out / STANDALONE) as alone:
@@ -111,7 +112,8 @@ class ReleaseFiles(unittest.TestCase):
             self.assertIn(b"Tekken 4 Online.exe", alone.read(WRAPPER + "README.txt"))
             bundled = {n[3:]: bundle.read(n) for n in bundle.namelist() if n.startswith("T4/")}
             standalone = {n[len(WRAPPER):]: alone.read(n) for n in alone.namelist()}
-            self.assertEqual(set(standalone) - set(bundled), {"recomplauncher.json", "README.txt"})
+            self.assertEqual(set(standalone) - set(bundled), {"recomplauncher.json", "README.txt", "play-on-linux.sh"})
+            self.assertEqual(alone.getinfo(WRAPPER + "play-on-linux.sh").external_attr >> 16, 0o100755)
             for payload, kind in ((bundled, "bundle"), (standalone, "standalone")):
                 receipt = payload.pop("SHA256SUMS").decode().splitlines()
                 self.assertEqual(sorted(receipt), sorted(hashlib.sha256(b).hexdigest() + "  " + n for n, b in payload.items()))
